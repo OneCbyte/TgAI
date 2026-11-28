@@ -1,0 +1,50 @@
+@startuml
+title TgAI v3 — сервисные события: права, сбои, отвязка
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+actor "Пользователь" as User
+participant "Telegram API" as TG
+participant "TG Бот" as Bot
+database "MySQL" as DB
+queue "ARQ / Redis" as ARQ
+participant "Worker" as Worker
+participant "DeepSeek API" as DS
+== Потеря прав / удаление бота (my_chat_member, без поллинга) ==
+alt разжаловали (can_post_messages=false)
+  TG -> Bot : my_chat_member: restricted
+  Bot -> DB : channels.status=paused_no_rights;\njobs.status=paused
+  Bot -> User : "Право публикации отозвано, канал на паузе.\nВерни права и нажми кнопку" + [Перепроверить]
+else бота удалили из канала
+  TG -> Bot : my_chat_member: left / kicked
+  Bot -> DB : status=removed; job=paused
+  Bot -> User : "Меня удалили из канала, постинг остановлен.\nДобавь снова и нажми [Перепроверить]"
+end
+note over Bot, DB : Удаление канала Telegram отдельным событием НЕ сообщает.\nЛовится при публикации (400 chat not found):\nstatus=deleted, job остановить, уведомить
+== Реактивация (проверка прав — только по кнопке) ==
+User -> Bot : [Перепроверить]
+Bot -> TG : getChat + getChatMember(bot_id)
+alt права восстановлены
+  Bot -> DB : status=active; job пересоздать
+  Bot -> User : "Доступ восстановлен, продолжаю"
+else прав всё ещё нет
+  Bot -> User : "Прав по-прежнему нет / канал недоступен"
+end
+== Отвязка и смена владельца ==
+User -> Bot : /unlink
+Bot -> ARQ : удалить job
+Bot -> DB : удалить привязку (канал + настройки + темы)
+Bot -> User : "Канал отвязан"
+note over Bot, DB : Новый владелец привязывает канал через @username.\nЕсли status=removed — допускается перехват:\nclient_id перезаписывается, настройки сбрасываются
+== Сбои генерации / кластеризации ==
+Worker -> DS : generate / cluster
+ref over Worker, DS : retry x3: backoff 30с -> 2м -> 10м;\n429: уважать retry_after;\n402 (баланс): breaker + длинный cooldown
+alt успех (в т.ч. после ретраев)
+  Worker -> DB : jobs.consecutive_failures = 0
+else 3 неудачи подряд
+  Worker -> DB : consecutive_failures++, last_error,\nerror_notified_at
+  Worker -> Bot : инцидент
+  Bot -> User : "Генерация временно недоступна,\nповторим в следующем цикле"\n(один раз на инцидент, не каждый цикл)
+end
+note over Worker, DB : Circuit breaker в Redis — общий на все каналы:\nпри лежащем DeepSeek не жжём по 3 ретрая на каждый канал
+@enduml
