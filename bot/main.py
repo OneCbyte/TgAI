@@ -9,10 +9,6 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from config import settings
 
-# --- НАСТРОЙКИ ---
-CHANNEL_ID = "@ваш_канал"
-POST_INTERVAL = 900  # Проверка новых новостей каждые 15 минут
-
 logging.basicConfig(level=logging.INFO)
 
 session = AiohttpSession(proxy=settings.proxy_url)
@@ -29,8 +25,6 @@ RUBRICS = {
     "3": "🏛️ Силовые структуры",
     "7": "🎭 Культура",
 }
-
-posted_docids = set()
 
 
 class AsyncLentaParser:
@@ -209,36 +203,7 @@ async def cmd_search(message: types.Message):
         await asyncio.sleep(0.4)
 
 
-# --- ФОНОВЫЙ АВТОПОСТИНГ В КАНАЛ ---
-
-async def scheduled_autopost():
-    logging.info("Запущен фоновый автопостинг...")
-    initial_articles = await parser.get_news(size=10)
-    for item in initial_articles:
-        if "docid" in item:
-            posted_docids.add(item["docid"])
-
-    while True:
-        await asyncio.sleep(POST_INTERVAL)
-        try:
-            articles = await parser.get_news(size=5, bloc="0")
-            for item in reversed(articles):
-                docid = item.get("docid")
-                if docid and docid not in posted_docids:
-                    await send_article_safe(CHANNEL_ID, item)
-                    posted_docids.add(docid)
-                    logging.info(f"Опубликована новость ID {docid} в {CHANNEL_ID}")
-                    await asyncio.sleep(2)
-
-            if len(posted_docids) > 500:
-                posted_docids.clear()
-
-        except Exception as e:
-            logging.error(f"Ошибка при автопостинге: {e}")
-
-
 async def main():
-    asyncio.create_task(scheduled_autopost())
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 

@@ -1,7 +1,39 @@
-__pycache__/
-*.pyc
-*.vscode
-
-# Local secrets and configuration
+# Environment files and local settings
 .env
+.env.*
+!.env.example
 config.py
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments (including common Windows/conda locations)
+.venv/
+venv/
+env/
+ENV/
+.conda/
+conda-env/
+
+# Build and packaging artifacts
+dist/
+build/
+*.egg-info/
+
+# IDE settings
+.idea/
+.vscode/
+
+# Local data and logs
+*.xlsx
+*.log
+
+# Windows/macOS generated files
+Thumbs.db
+Desktop.ini
+.DS_Store
