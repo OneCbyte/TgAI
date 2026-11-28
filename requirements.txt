@@ -56,4 +56,4 @@ wcwidth==0.8.5
 Werkzeug==3.0.6
 yarl==1.15.2
 zipp==3.20.2
-python-dotenv==1.1.1
+pydantic-settings[dotenv]==2.5.2

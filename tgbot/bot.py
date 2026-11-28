@@ -7,19 +7,16 @@ from aiogram.filters import Command
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-from config import BOT_TOKEN, PROXY_URL
+from config import settings
 
 # --- НАСТРОЙКИ ---
 CHANNEL_ID = "@ваш_канал"
 POST_INTERVAL = 900  # Проверка новых новостей каждые 15 минут
 
-if not BOT_TOKEN:
-    raise RuntimeError("Не задан BOT_TOKEN. Укажите его в .env или переменных окружения.")
-
 logging.basicConfig(level=logging.INFO)
 
-session = AiohttpSession(proxy=PROXY_URL)
-bot = Bot(token=BOT_TOKEN, session=session)
+session = AiohttpSession(proxy=settings.proxy_url)
+bot = Bot(token=settings.bot_token, session=session)
 dp = Dispatcher()
 
 RUBRICS = {
