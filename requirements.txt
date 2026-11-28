@@ -57,3 +57,6 @@ Werkzeug==3.0.6
 yarl==1.15.2
 zipp==3.20.2
 pydantic-settings[dotenv]==2.5.2
+asyncmy==0.2.18
+redis~=5.0
+arq~=0.26
