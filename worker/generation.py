@@ -1,13 +1,43 @@
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
 
 from bot.previews import fanout_draft_preview
+from db import models as m
 from db import repos
 from db.session import utcnow
 from gen.generate import generate_post
+from notifications import notify_operator
+from redis_keys import channel_lock
 
 
 logger = logging.getLogger(__name__)
+
+CHANNEL_LOCK_TTL_SEC = 120
+INCIDENT_THRESHOLD = 3
+
+
+def is_quiet_now(info: dict, now: datetime | None = None) -> bool:
+    if not info.get("quiet_enabled"):
+        return False
+    quiet_from = info.get("quiet_from")
+    quiet_to = info.get("quiet_to")
+    if quiet_from is None or quiet_to is None:
+        return False
+
+    tz_name = info.get("timezone") or "Europe/Moscow"
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = ZoneInfo("Europe/Moscow")
+
+    local_now = (now or datetime.now(timezone.utc)).astimezone(tz)
+    current = local_now.time()
+    if quiet_from <= quiet_to:
+        return quiet_from <= current < quiet_to
+    return current >= quiet_from or current < quiet_to
 
 
 async def _reschedule(session, channel_id: int, interval_sec: int) -> None:
@@ -17,10 +47,65 @@ async def _reschedule(session, channel_id: int, interval_sec: int) -> None:
         status="scheduled",
         next_run_at=utcnow() + timedelta(seconds=interval_sec),
         last_run_at=utcnow(),
+        reset_incident=True,
     )
 
 
+async def _record_generation_failure(
+    ctx: dict,
+    channel_id: int,
+    error: Exception,
+) -> None:
+    session_factory = ctx["session_factory"]
+    notified = False
+    consecutive = 0
+    async with session_factory() as session:
+        job = await session.scalar(
+            select(m.Job)
+            .where(m.Job.channel_id == channel_id)
+            .with_for_update()
+        )
+        if job is None:
+            return
+
+        job.consecutive_failures = (job.consecutive_failures or 0) + 1
+        job.last_error = str(error)[:512]
+        consecutive = job.consecutive_failures
+        if consecutive >= INCIDENT_THRESHOLD and job.error_notified_at is None:
+            job.error_notified_at = utcnow()
+            notified = True
+        await session.commit()
+
+    if notified:
+        await notify_operator(
+            ctx["bot"],
+            f"⚠️ Генерация канала {channel_id} падает {consecutive} раз подряд: {error}"[
+                :4000
+            ],
+        )
+
+
 async def generate_for_channel(ctx: dict, info: dict) -> None:
+    channel_id = info["channel_id"]
+    redis = ctx.get("redis")
+    lock_key = channel_lock(channel_id)
+    lock_acquired = True
+    if redis is not None:
+        lock_acquired = bool(
+            await redis.set(lock_key, "1", nx=True, ex=CHANNEL_LOCK_TTL_SEC)
+        )
+    if not lock_acquired:
+        logger.info("цикл генерации уже выполняется channel=%s", channel_id)
+        return
+
+    try:
+        await _generate_for_channel_locked(ctx, info)
+    finally:
+        if redis is not None:
+            await redis.delete(lock_key)
+
+
+async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
     channel_id = info["channel_id"]
     interval_sec = info["generate_interval_sec"]
     drafts_limit = info["drafts_limit"]
@@ -29,6 +114,12 @@ async def generate_for_channel(ctx: dict, info: dict) -> None:
     llm_client = ctx["llm"]
 
     async with session_factory() as session:
+        if is_quiet_now(info):
+            logger.info("тихие часы, генерация пропущена channel=%s", channel_id)
+            await _reschedule(session, channel_id, interval_sec)
+            await session.commit()
+            return
+
         if mode == "manual":
             pending = await repos.count_pending_drafts(session, channel_id)
             if pending >= drafts_limit:
@@ -105,8 +196,15 @@ async def tick_generator(ctx: dict) -> None:
     for info in due_channels:
         try:
             await generate_for_channel(ctx, info)
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "generation failed channel=%s",
                 info["channel_id"],
             )
+            try:
+                await _record_generation_failure(ctx, info["channel_id"], exc)
+            except Exception:
+                logger.exception(
+                    "failed to record generation incident channel=%s",
+                    info["channel_id"],
+                )

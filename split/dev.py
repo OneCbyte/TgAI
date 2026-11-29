@@ -3,12 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from contracts.clusters import cluster_fingerprint
 from contracts.interfaces import Split
 from db import repos
-from parsers.lenta import LentaParser
-
-
-PARSERS = {
-    "lenta": LentaParser,
-}
+from parsers.registry import PARSERS
 
 
 class DevSplit(Split):

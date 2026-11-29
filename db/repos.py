@@ -56,6 +56,14 @@ async def upsert_client(
     return client_id
 
 
+async def mark_client_blocked(session: AsyncSession, tg_chat_id: int) -> None:
+    await session.execute(
+        update(m.Client)
+        .where(m.Client.tg_chat_id == tg_chat_id)
+        .values(is_bot_blocked=1)
+    )
+
+
 async def get_channel_by_tg_id(
     session: AsyncSession,
     tg_channel_id: int,
@@ -319,7 +327,10 @@ async def list_publication_notification_chats(
     chat_ids: list[int] = []
     if include_author and author_client_id is not None:
         author_chat_id = await session.scalar(
-            select(m.Client.tg_chat_id).where(m.Client.id == author_client_id)
+            select(m.Client.tg_chat_id).where(
+                m.Client.id == author_client_id,
+                m.Client.is_bot_blocked == 0,
+            )
         )
         if author_chat_id is not None:
             chat_ids.append(author_chat_id)
@@ -331,6 +342,7 @@ async def list_publication_notification_chats(
             m.ChannelMember.channel_id == channel_id,
             m.ChannelMember.notify_publications == 1,
             m.Client.tg_chat_id.is_not(None),
+            m.Client.is_bot_blocked == 0,
         )
         .order_by(m.Client.id)
     )
@@ -1402,8 +1414,13 @@ async def get_channels_due_for_generation(
             m.ChannelSetting.generate_interval_sec,
             m.ChannelSetting.drafts_limit,
             m.ChannelSetting.mode,
+            m.ChannelSetting.quiet_enabled,
+            m.ChannelSetting.quiet_from,
+            m.ChannelSetting.quiet_to,
+            m.Client.timezone.label("timezone"),
         )
         .select_from(m.Channel)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
         .join(m.Job, m.Job.channel_id == m.Channel.id)
         .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
         .where(
@@ -1424,6 +1441,7 @@ async def set_job_status(
     last_run_at: datetime | None = None,
     consecutive_failures: int | None = None,
     error_notified_at: datetime | None = None,
+    reset_incident: bool = False,
 ) -> None:
     values: dict[str, Any] = {
         "channel_id": channel_id,
@@ -1439,6 +1457,10 @@ async def set_job_status(
     values.update(
         {key: value for key, value in optional_values.items() if value is not None}
     )
+    if reset_incident:
+        values["consecutive_failures"] = 0
+        values["last_error"] = None
+        values["error_notified_at"] = None
 
     statement = mysql_insert(m.Job).values(**values)
     update_values = {
@@ -1469,6 +1491,7 @@ __all__ = [
     "NewsItem",
     "NewsSource",
     "upsert_client",
+    "mark_client_blocked",
     "get_channel_by_tg_id",
     "get_channel_by_id",
     "get_channel_by_client_id",

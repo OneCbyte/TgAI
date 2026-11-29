@@ -81,6 +81,31 @@ def mode_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def quiet_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔔 Не нужны",
+                    callback_data="quiet:off",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🌙 23:00–08:00",
+                    callback_data="quiet:2308",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🌙 00:00–07:00",
+                    callback_data="quiet:0007",
+                )
+            ],
+        ]
+    )
+
+
 def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKeyboardMarkup:
     rows = []
     for channel in channels:
@@ -128,5 +153,18 @@ def new_post_composition_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [InlineKeyboardButton(text="✅ Готово", callback_data="newpost:done")],
             [InlineKeyboardButton(text="Отмена", callback_data="newpost:cancel")],
+        ]
+    )
+
+
+def recheck_keyboard(channel_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔄 Перепроверить",
+                    callback_data=f"recheck:{channel_id}",
+                )
+            ]
         ]
     )

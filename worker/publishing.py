@@ -4,24 +4,41 @@ import logging
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
 )
 
 from aiogram.types import InputMediaPhoto
 
 from bot.render import render_post_html, utf16_len
+from db import models as m
 from db import repos
+from db.session import utcnow
 
 
 logger = logging.getLogger(__name__)
 
+MAX_SEND_RETRIES = 3
+RETRY_BACKOFF_SEC = (30, 120, 600)
+
 
 async def _send_with_retry(send):
-    try:
-        return await send()
-    except TelegramRetryAfter as exc:
-        await asyncio.sleep(exc.retry_after)
-        return await send()
+    attempt = 0
+    while True:
+        try:
+            return await send()
+        except TelegramRetryAfter as exc:
+            if attempt >= MAX_SEND_RETRIES:
+                raise
+            await asyncio.sleep(exc.retry_after)
+            attempt += 1
+        except (TelegramNetworkError, TelegramServerError):
+            if attempt >= MAX_SEND_RETRIES:
+                raise
+            delay = RETRY_BACKOFF_SEC[min(attempt, len(RETRY_BACKOFF_SEC) - 1)]
+            await asyncio.sleep(delay)
+            attempt += 1
 
 
 def _access_channel_status(exc: Exception) -> str | None:
@@ -111,9 +128,22 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
     )
 
 
+async def _mark_bot_blocked(ctx: dict, chat_id: int) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        await repos.mark_client_blocked(session, chat_id)
+        await session.commit()
+
+
 async def _notify_chat(ctx: dict, chat_id: int, text: str) -> None:
     try:
         await ctx["bot"].send_message(chat_id, text)
+    except TelegramForbiddenError:
+        logger.warning("Бот заблокирован пользователем chat=%s", chat_id)
+        try:
+            await _mark_bot_blocked(ctx, chat_id)
+        except Exception:
+            logger.exception("Не удалось пометить is_bot_blocked chat=%s", chat_id)
     except Exception:
         logger.exception("Не удалось отправить уведомление chat=%s", chat_id)
 
@@ -129,6 +159,7 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
         draft = draft_context["draft"]
         channel = draft_context["channel"]
         owner_chat_id = draft_context["owner_chat_id"]
+        owner_client_id = draft_context["owner_client_id"]
 
         if draft.status == "published":
             logger.info("черновик %s уже опубликован", draft_id)
@@ -175,6 +206,19 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             await repos.mark_publication_failed(session, publication_id, str(exc))
             channel.status = channel_status
             await repos.set_job_status(session, channel.id, status="paused")
+            session.add(
+                m.NotificationLog(
+                    client_id=owner_client_id,
+                    channel_id=channel.id,
+                    kind=(
+                        "channel_deleted"
+                        if channel_status == "deleted"
+                        else "rights_lost"
+                    ),
+                    payload={"draft_id": draft_id, "error": str(exc)[:512]},
+                    created_at=utcnow(),
+                )
+            )
             await session.commit()
             if owner_chat_id:
                 await _notify_chat(
@@ -206,6 +250,15 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             channel.id,
             author_client_id=draft.created_by_client_id,
             include_author=draft.source == "manual",
+        )
+        session.add(
+            m.NotificationLog(
+                client_id=owner_client_id,
+                channel_id=channel.id,
+                kind="published",
+                payload={"draft_id": draft_id, "message_id": message.message_id},
+                created_at=utcnow(),
+            )
         )
         await session.commit()
 

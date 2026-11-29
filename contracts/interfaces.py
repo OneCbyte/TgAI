@@ -1,6 +1,9 @@
-from typing import Protocol
+from typing import Protocol, runtime_checkable
+
+from contracts.news import NewsItem
 
 
+@runtime_checkable
 class LLMClient(Protocol):
     async def chat(
         self,
@@ -12,6 +15,7 @@ class LLMClient(Protocol):
     # messages — список {"role": ..., "content": ...}
 
 
+@runtime_checkable
 class Split(Protocol):
     async def collect(self, topic_code: str) -> int: ...
     # Возвращает число новых новостей в буфере после этого цикла.
@@ -20,4 +24,16 @@ class Split(Protocol):
     # Возвращает число созданных кластеров.
 
 
-__all__ = ["LLMClient", "Split"]
+@runtime_checkable
+class NewsParser(Protocol):
+    async def get_news(
+        self,
+        topic_code: str,
+        rubric_code: str = "0",
+        size: int | None = None,
+        query: str = "",
+    ) -> list[NewsItem]: ...
+    # rubric_code — код рубрики в терминах источника (Lenta: bloc).
+
+
+__all__ = ["LLMClient", "Split", "NewsParser"]

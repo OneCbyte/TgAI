@@ -1,5 +1,5 @@
 @startuml
-title TgAI — финальная физическая ERD v3.2 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
+title TgAI — финальная физическая ERD v3.3 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
 hide circle
 skinparam linetype ortho
 skinparam roundcorner 4
@@ -14,6 +14,10 @@ timezone : VARCHAR(64) = 'Europe/Moscow'
 is_bot_blocked : TINYINT(1) = 0
 created_at : DATETIME(3)
 updated_at : DATETIME(3)
+}
+entity "client_preferences" as client_prefs {
+client_id : BIGINT UNSIGNED <<PK, FK clients>>
+active_channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
 }
 entity "channels" as channels {
 id : BIGINT UNSIGNED AI <<PK>>
@@ -88,6 +92,18 @@ code : VARCHAR(32) <<UK>>  'lenta' | 'tg_preset' | 'news_tbd'
 kind : ENUM('web_api','telegram','tbd')
 is_enabled : TINYINT(1) = 1
 }
+entity "source_topic_rubrics" as source_topics {
+id : BIGINT UNSIGNED AI <<PK>>
+source_id : TINYINT UNSIGNED <<FK sources>>
+topic_id : INT UNSIGNED <<FK topics>>
+rubric_code : VARCHAR(64)
+is_active : TINYINT(1) = 1
+created_at : DATETIME
+updated_at : DATETIME
+..
+UK(source_id, rubric_code)
+IX(topic_id)
+}
 entity "preset_channels" as preset {
 id : INT UNSIGNED AI <<PK>>
 tg_username : VARCHAR(64) <<UK>>
@@ -126,6 +142,7 @@ url : VARCHAR(2048) NULL
 title : VARCHAR(512)
 body : MEDIUMTEXT NULL
 image_url : VARCHAR(2048) NULL
+image_urls : JSON NULL
 tg_file_id : VARCHAR(128) NULL
 published_at : DATETIME(3) NULL
 fetched_at : DATETIME(3)
@@ -159,7 +176,9 @@ source : ENUM('generated','manual') = 'generated'
 version : INT UNSIGNED = 1
 text : MEDIUMTEXT  [plain text, HTML рендерится при отправке]
 image_url : VARCHAR(2048) NULL
+image_urls : JSON NULL
 image_file_id : VARCHAR(128) NULL
+image_file_ids : JSON NULL
 status : ENUM('pending','approved','rejected','published','expired')
 preview_message_id : BIGINT NULL
 scheduled_for : DATETIME(3) NULL  [резерв, MVP не использует]
@@ -226,6 +245,10 @@ drafts ||--o| pubs
 channels ||--o{ pubs
 clients ||--o{ notif
 channels |o--o{ notif
+clients ||--|| client_preferences
+channels |o--o{ client_preferences
+sources ||--o{ source_topics
+topics ||--o{ source_topics
 preset ||--o{ ptopics
 topics ||--o{ ptopics
 note bottom of jobs

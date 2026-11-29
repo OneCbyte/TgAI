@@ -99,6 +99,43 @@ def test_cluster_response_valid() -> None:
     assert len(response.clusters) == 2
     assert response.clusters[0].item_indexes == [0, 2]
     assert response.clusters[0].items == []
+    assert response.clusters[0].facts == []
+
+
+def test_cluster_response_preserves_facts() -> None:
+    response = validate_cluster_response(
+        {
+            "clusters": [
+                {
+                    "summary": "Example event",
+                    "item_indexes": [0],
+                    "facts": ["Факт из Lenta", "Факт из TG-пресета"],
+                }
+            ]
+        },
+        batch_size=1,
+    )
+
+    assert response.clusters[0].facts == [
+        "Факт из Lenta",
+        "Факт из TG-пресета",
+    ]
+
+
+def test_cluster_response_rejects_blank_fact() -> None:
+    with pytest.raises(ClusterValidationError):
+        validate_cluster_response(
+            {
+                "clusters": [
+                    {
+                        "summary": "Example event",
+                        "item_indexes": [0],
+                        "facts": ["   "],
+                    }
+                ]
+            },
+            batch_size=1,
+        )
 
 
 def test_cluster_response_bad_index() -> None:

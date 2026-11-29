@@ -1,3 +1,5 @@
+from datetime import time
+
 from aiogram import F, Router, types
 from aiogram.fsm.context import FSMContext
 
@@ -6,6 +8,7 @@ from bot.keyboards import (
     collect_interval_keyboard,
     generate_interval_keyboard,
     mode_keyboard,
+    quiet_keyboard,
     topics_keyboard,
 )
 from bot.states import SettingsStates
@@ -113,12 +116,39 @@ async def choose_generate_interval(
 @router.callback_query(F.data.startswith("mode:"), SettingsStates.choosing_mode)
 async def choose_mode(callback: types.CallbackQuery, state: FSMContext) -> None:
     mode = callback.data.split(":")[1]
+    await state.update_data(mode=mode)
+    data = await state.get_data()
+    channel_label = data.get("channel_label", "текущий канал")
+    await state.set_state(SettingsStates.choosing_quiet)
+    await callback.message.edit_text(
+        f"Текущий канал: «{channel_label}». Включать тихие часы (не публиковать)?"
+    )
+    await callback.message.edit_reply_markup(reply_markup=quiet_keyboard())
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("quiet:"), SettingsStates.choosing_quiet)
+async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None:
+    option = callback.data.split(":")[1]
     data = await state.get_data()
     channel_id = data["channel_id"]
     channel_label = data.get("channel_label", "текущий канал")
     topic_codes = data.get("topics", [])
     collect_interval_sec = data.get("collect_interval_sec", 60)
     generate_interval_sec = data.get("generate_interval_sec", 900)
+    mode = data.get("mode", "manual")
+
+    quiet_enabled = 0
+    quiet_from = None
+    quiet_to = None
+    if option == "2308":
+        quiet_enabled = 1
+        quiet_from = time(23, 0)
+        quiet_to = time(8, 0)
+    elif option == "0007":
+        quiet_enabled = 1
+        quiet_from = time(0, 0)
+        quiet_to = time(7, 0)
 
     async with session_factory() as session:
         client_id = await repos.upsert_client(
@@ -149,14 +179,24 @@ async def choose_mode(callback: types.CallbackQuery, state: FSMContext) -> None:
             mode=mode,
             collect_interval_sec=collect_interval_sec,
             generate_interval_sec=generate_interval_sec,
+            quiet_enabled=quiet_enabled,
+            quiet_from=quiet_from,
+            quiet_to=quiet_to,
         )
         await repos.set_channel_topics(session, channel_id, topic_codes)
         await repos.upsert_job(session, channel_id, status="scheduled")
         await session.commit()
 
+    quiet_label = "тихие часы выключены"
+    if option == "2308":
+        quiet_label = "тихие часы 23:00–08:00"
+    elif option == "0007":
+        quiet_label = "тихие часы 00:00–07:00"
+
     await state.clear()
     await callback.message.edit_text(
         f"Настройка канала «{channel_label}» завершена ✅ "
+        f"Режим: {mode}, {quiet_label}. "
         "Воркер скоро начнёт сбор и генерацию по выбранным темам."
     )
     await callback.answer()

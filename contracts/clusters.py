@@ -13,6 +13,7 @@ class ClusterItem(BaseModel):
 class Cluster(BaseModel):
     summary: str
     item_indexes: list[int]
+    facts: list[str] = Field(default_factory=list)
     items: list[ClusterItem] = Field(default_factory=list)
 
 
@@ -38,6 +39,9 @@ def validate_cluster_response(
 
     seen_indexes: set[int] = set()
     for cluster in response.clusters:
+        for fact in cluster.facts:
+            if not fact.strip():
+                raise ClusterValidationError("cluster facts must not be empty")
         for item_index in cluster.item_indexes:
             if item_index < 0 or item_index >= batch_size:
                 raise ClusterValidationError(

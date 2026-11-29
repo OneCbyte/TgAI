@@ -9,9 +9,9 @@ System_Ext(tgs, "t.me/s — публичные TG-каналы", "HTML-прев�
 System_Ext(ds, "DeepSeek API", "Кластеризация (JSON) + генерация (plain text)")
 System_Ext(tbd, "Источник TBD", "Запланирован; заглушка")
 Container_Boundary(tgai, "TgAI — AI-ассистент TG-канала") {
-  Container(bot, "TG Бот", "Python 3.12, aiogram 3", "Updates: /start, привязка канала (проверка прав),\nнастройки, Approve/Reject/Edit, my_chat_member;\nHTML-рендер при отправке")
+  Container(bot, "TG Бот", "Python 3.11, aiogram 3", "Updates: /start, привязка канала (проверка прав),\nнастройки, Approve/Reject/Edit, my_chat_member;\nHTML-рендер при отправке")
   Container(worker, "Worker", "Python, ARQ", "Тик сбора 30 с (глобально на топик);\njob генерации на канал; publish; TTL-чистка.\nМодули: парсеры (Lenta, TG-пресет, TBD-заглушка), Split, Gen")
-  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "14 таблиц: clients, channels, settings, topics,\npresets, jobs, news_items (TTL 72ч),\nevent_clusters (48ч), drafts, publications, notification_log")
+  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "19 таблиц: clients, channels, channel_members,\nchannel_invites, settings, client_preferences, topics,\nsource_topic_rubrics, presets, jobs, news_items (TTL 72ч),\nevent_clusters (48ч), drafts, draft_previews, publications,\nnotification_log")
   ContainerDb(redis, "Redis", "ARQ broker + aiogram FSM", "Очередь задач; FSM редактирования;\nlock на канал; circuit breaker DeepSeek;\nпол источников")
 }
 Rel(owner, tg, "Команды, согласование", "чат Telegram")

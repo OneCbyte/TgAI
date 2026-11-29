@@ -18,6 +18,7 @@ class SettingsStates(StatesGroup):
     choosing_collect_interval = State()
     choosing_generate_interval = State()
     choosing_mode = State()
+    choosing_quiet = State()
 
 
 class EditDraft(StatesGroup):

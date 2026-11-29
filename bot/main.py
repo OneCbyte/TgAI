@@ -6,7 +6,13 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import BotCommand
 from aiogram.fsm.storage.redis import RedisStorage
 
-from bot import handlers_connect, handlers_drafts, handlers_new_post, handlers_settings
+from bot import (
+    handlers_chat_member,
+    handlers_connect,
+    handlers_drafts,
+    handlers_new_post,
+    handlers_settings,
+)
 from config import settings
 
 
@@ -43,6 +49,7 @@ dp.include_router(handlers_connect.router)
 dp.include_router(handlers_settings.router)
 dp.include_router(handlers_drafts.router)
 dp.include_router(handlers_new_post.router)
+dp.include_router(handlers_chat_member.router)
 
 
 async def main() -> None:

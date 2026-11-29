@@ -76,6 +76,7 @@ async def fanout_draft_preview(
         for member in members
         if member["notify_approvals"] == 1
         and member["client"].tg_chat_id is not None
+        and not member["client"].is_bot_blocked
     ]
     # End the read transaction before making Telegram API calls.
     await session.commit()
