@@ -2,11 +2,11 @@ import asyncio
 import json
 from pathlib import Path
 
-from parsers.lenta_dev import LentaDevParser
+from parsers.lenta import LentaParser
 
 
 async def main() -> None:
-    items = await LentaDevParser().get_news("russia", bloc="1", size=20)
+    items = await LentaParser().get_news("russia", rubric_code="1", size=20)
     fixture_path = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "lenta.json"
     fixture_path.parent.mkdir(parents=True, exist_ok=True)
 

@@ -1,39 +1,40 @@
 @startuml
 !include <C4/C4_Container.puml>
-title TgAI — C4 L2: Containers (MVP v3.1)
-Person(owner, "Владелец канала", "Настройка, согласование черновиков")
-Person(operator, "Оператор (разработчик)", "Инциденты: 402 DeepSeek, сбои источников")
+title TgAI — C4 L2: Containers (MVP v3.4)
+Person(owner, "Владелец канала", "Настройка, инвайты, согласование черновиков")
+Person(admin, "Администратор канала", "Создание черновиков и согласование")
+Person(operator, "Оператор (разработчик)", "Инциденты: 402 DeepSeek, сбои, stale")
 System_Ext(tg, "Telegram Bot API", "Updates; публикация постов; чаты")
 System_Ext(lenta, "Lenta.ru", "search/v2/process, рубрики")
 System_Ext(tgs, "t.me/s — публичные TG-каналы", "HTML-превью, пресет по темам")
 System_Ext(ds, "DeepSeek API", "Кластеризация (JSON) + генерация (plain text)")
 System_Ext(tbd, "Источник TBD", "Запланирован; заглушка")
-Container_Boundary(tgai, "TgAI — AI-ассистент TG-канала") {
-  Container(bot, "TG Бот", "Python 3.12, aiogram 3", "Updates: /start, привязка канала (проверка прав),\nнастройки, Approve/Reject/Edit, my_chat_member;\nHTML-рендер при отправке")
-  Container(worker, "Worker", "Python, ARQ", "Тик сбора 30 с (глобально на топик);\njob генерации на канал; publish; TTL-чистка.\nМодули: парсеры (Lenta, TG-пресет, TBD-заглушка), Split, Gen")
-  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "14 таблиц: clients, channels, settings, topics,\npresets, jobs, news_items (TTL 72ч),\nevent_clusters (48ч), drafts, publications, notification_log")
-  ContainerDb(redis, "Redis", "ARQ broker + aiogram FSM", "Очередь задач; FSM редактирования;\nlock на канал; circuit breaker DeepSeek;\nпол источников")
+Container_Boundary(tgai, "TgAI — AI-ассистент TG-каналов") {
+  Container(bot, "TG Бот", "Python 3.11, aiogram 3", "Updates: /start, /connect, /list, /settings,\n/length, /style, /emotions, /status, /new_post,\n/notifications, /invite, /members, /kick, /unlink;\nApprove/Reject/Edit, my_chat_member, [Перепроверить]")
+  Container(worker, "Worker", "Python, ARQ", "Тик сбора 30 с; генератор 15/45 с; TTL раз в час;\nstale-sending раз в 5 мин. Redis-lock на канал,\nтихие часы, ретраи, кэш image_cache.\nМодули: parsers, Split, Gen")
+  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "20 таблиц: clients, channels, channel_members,\nchannel_invites, settings, client_preferences, topics,\nsource_topic_rubrics, presets, jobs, news_items (TTL 72ч),\nimage_cache, event_clusters (48ч), drafts, draft_previews,\npublications, notification_log")
+  ContainerDb(redis, "Redis", "ARQ broker + aiogram FSM", "Очередь задач; FSM; lock:channel;\nfetch:{source}:{topic}; ds:breaker")
 }
 Rel(owner, tg, "Команды, согласование", "чат Telegram")
+Rel(admin, tg, "Черновики, согласование", "чат Telegram")
 Rel(tg, bot, "Updates", "long polling / webhook")
 Rel(bot, tg, "Превью, уведомления,\ngetChat/getChatMember", "Bot API / HTTPS")
 Rel(worker, tg, "sendPhoto/sendMessage в канал\n(тот же токен)", "Bot API / HTTPS")
-Rel(bot, mysql, "clients, channels, settings,\ndrafts (approve/reject/edit)", "SQL")
+Rel(bot, mysql, "clients, channels, settings,\ntopics, drafts (approve/reject/edit)", "SQL")
 Rel(bot, redis, "FSM; постановка задач ARQ", "RESP")
 Rel(worker, redis, "ARQ consume; lock;\nbreaker; throttle", "RESP")
-Rel(worker, mysql, "буфер, кластеры, drafts, jobs,\npublications, posts_count", "SQL")
+Rel(worker, mysql, "буфер, кластеры, drafts, jobs,\npublications, image_cache, notification_log", "SQL")
 Rel(worker, ds, "Кластеризация + генерация", "HTTPS; retry x3")
 Rel(worker, lenta, "Поиск новостей", "HTTPS / JSON")
 Rel(worker, tgs, "Парсинг превью", "HTTPS / HTML")
 Rel(worker, tbd, "Парсинг (запланировано)")
 Rel(bot, operator, "Инциденты", "Telegram")
 note right of worker
-  Split и Gen — модули внутри Worker
-  с интерфейсами collect(topic) / generate_post(cluster).
-  Выделение в HTTP-микросервисы — post-MVP.
+  Split и Gen — модули внутри Worker.
+  Сейчас: DevSplit (одна новость — один кластер)
+  и MockLLMClient; production-split и DeepSeek — цель.
   Публикация: Worker вызывает Bot API напрямую
-  тем же токеном (логическая стрелка Worker→Bot
-  из sequence — физически без внутреннего HTTP).
+  тем же токеном (без внутреннего HTTP).
 end note
 SHOW_LEGEND()
 @enduml

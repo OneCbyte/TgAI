@@ -255,7 +255,7 @@ class ChannelSetting(TimestampMixin, Base):
     quiet_to: Mapped[time | None] = mapped_column(Time, nullable=True)
     drafts_limit: Mapped[int] = mapped_column(
         SMALLINT_UNSIGNED_AS_TINYINT,
-        default=10,
+        default=50,
         nullable=False,
     )
     notify_publications: Mapped[int] = mapped_column(
@@ -264,6 +264,37 @@ class ChannelSetting(TimestampMixin, Base):
         server_default="1",
         nullable=False,
     )
+    post_length: Mapped[str] = mapped_column(
+        Enum("short", "medium", "long", "custom", name="post_length"),
+        default="medium",
+        server_default="medium",
+        nullable=False,
+    )
+    post_length_custom: Mapped[int | None] = mapped_column(
+        SmallInteger,
+        nullable=True,
+    )
+    post_style: Mapped[str] = mapped_column(
+        Enum("news", "digest", "mixed", "custom", name="post_style"),
+        default="news",
+        server_default="news",
+        nullable=False,
+    )
+    post_style_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    post_emotion: Mapped[str] = mapped_column(
+        Enum(
+            "neutral",
+            "aggressive",
+            "melancholic",
+            "cheerful",
+            "custom",
+            name="post_emotion",
+        ),
+        default="neutral",
+        server_default="neutral",
+        nullable=False,
+    )
+    post_emotion_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Topic(Base):
@@ -326,6 +357,41 @@ class Source(Base):
     is_enabled: Mapped[int] = mapped_column(
         SMALLINT_AS_TINYINT,
         default=1,
+        nullable=False,
+    )
+
+
+class SourceTopicRubric(TimestampMixin, Base):
+    __tablename__ = "source_topic_rubrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_id",
+            "rubric_code",
+            name="uq_source_topic_rubrics_source_rubric",
+        ),
+        Index("ix_source_topic_rubrics_topic_id", "topic_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    source_id: Mapped[int] = mapped_column(
+        SMALLINT_UNSIGNED_AS_TINYINT,
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    rubric_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
         nullable=False,
     )
 
@@ -462,6 +528,22 @@ class NewsItem(Base):
     )
 
 
+class ImageCache(TimestampMixin, Base):
+    __tablename__ = "image_cache"
+    __table_args__ = (
+        UniqueConstraint("url_hash", name="uq_image_cache_url_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    url_hash: Mapped[str] = mapped_column(CHAR_64_ASCII_BIN, nullable=False)
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    tg_file_id: Mapped[str] = mapped_column(String(128), nullable=False)
+
+
 class EventCluster(Base):
     __tablename__ = "event_clusters"
     __table_args__ = (
@@ -584,7 +666,7 @@ class DraftPreview(Base):
     )
 
 
-class Publication(Base):
+class Publication(TimestampMixin, Base):
     __tablename__ = "publications"
     __table_args__ = (
         UniqueConstraint(
@@ -648,6 +730,7 @@ class NotificationLog(Base):
             "gen_failed",
             "reactivated",
             "published",
+            "publish_stale",
             name="notification_kind",
         ),
         nullable=False,

@@ -1,8 +1,9 @@
 from datetime import datetime, time, timedelta
+import hashlib
 import secrets
 from typing import Any
 
-from sqlalchemy import delete, func, literal_column, or_, select, update
+from sqlalchemy import delete, exists, func, literal_column, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +55,14 @@ async def upsert_client(
     if client_id is None:
         raise RuntimeError("Client upsert completed without returning a client id")
     return client_id
+
+
+async def mark_client_blocked(session: AsyncSession, tg_chat_id: int) -> None:
+    await session.execute(
+        update(m.Client)
+        .where(m.Client.tg_chat_id == tg_chat_id)
+        .values(is_bot_blocked=1)
+    )
 
 
 async def get_channel_by_tg_id(
@@ -319,7 +328,10 @@ async def list_publication_notification_chats(
     chat_ids: list[int] = []
     if include_author and author_client_id is not None:
         author_chat_id = await session.scalar(
-            select(m.Client.tg_chat_id).where(m.Client.id == author_client_id)
+            select(m.Client.tg_chat_id).where(
+                m.Client.id == author_client_id,
+                m.Client.is_bot_blocked == 0,
+            )
         )
         if author_chat_id is not None:
             chat_ids.append(author_chat_id)
@@ -331,6 +343,7 @@ async def list_publication_notification_chats(
             m.ChannelMember.channel_id == channel_id,
             m.ChannelMember.notify_publications == 1,
             m.Client.tg_chat_id.is_not(None),
+            m.Client.is_bot_blocked == 0,
         )
         .order_by(m.Client.id)
     )
@@ -450,6 +463,12 @@ async def bind_channel(
                 raise ChannelAlreadyBound(
                     f"Telegram channel {tg_channel_id} belongs to another client"
                 )
+            if channel.status == "paused_no_rights":
+                await session.execute(
+                    update(m.Channel)
+                    .where(m.Channel.id == channel.id)
+                    .values(status="active")
+                )
             await add_member(session, channel.id, client_id, role="owner")
             return channel.id
 
@@ -493,6 +512,15 @@ async def save_settings(
     quiet_from: time | None = None,
     quiet_to: time | None = None,
     drafts_limit: int | None = None,
+    post_length: str | None = None,
+    post_length_custom: int | None = None,
+    post_style: str | None = None,
+    post_style_prompt: str | None = None,
+    post_emotion: str | None = None,
+    post_emotion_prompt: str | None = None,
+    clear_post_length_custom: bool = False,
+    clear_post_style_prompt: bool = False,
+    clear_post_emotion_prompt: bool = False,
 ) -> None:
     settings_values = {
         "mode": mode,
@@ -502,10 +530,22 @@ async def save_settings(
         "quiet_from": quiet_from,
         "quiet_to": quiet_to,
         "drafts_limit": drafts_limit,
+        "post_length": post_length,
+        "post_length_custom": post_length_custom,
+        "post_style": post_style,
+        "post_style_prompt": post_style_prompt,
+        "post_emotion": post_emotion,
+        "post_emotion_prompt": post_emotion_prompt,
     }
     provided_values = {
         key: value for key, value in settings_values.items() if value is not None
     }
+    if clear_post_length_custom:
+        provided_values["post_length_custom"] = None
+    if clear_post_style_prompt:
+        provided_values["post_style_prompt"] = None
+    if clear_post_emotion_prompt:
+        provided_values["post_emotion_prompt"] = None
 
     statement = mysql_insert(m.ChannelSetting).values(
         channel_id=channel_id,
@@ -573,12 +613,169 @@ async def get_topic_by_code(
     )
 
 
+TOPIC_ALIASES: dict[str, str] = {
+    "economy": "economics",
+    "tech": "science",
+    "security": "forces",
+}
+
+
 async def get_active_topics(session: AsyncSession) -> list[m.Topic]:
     result = await session.scalars(
         select(m.Topic)
-        .where(m.Topic.is_active == 1)
+        .where(
+            m.Topic.is_active == 1,
+            m.Topic.code.notin_(list(TOPIC_ALIASES)),
+        )
         .order_by(m.Topic.sort_order)
     )
+    return list(result.all())
+
+
+def resolve_topic_code(topic_code: str) -> str:
+    return TOPIC_ALIASES.get(topic_code, topic_code)
+
+
+async def create_topic(
+    session: AsyncSession,
+    code: str,
+    name_ru: str,
+    section: str = "news",
+    sort_order: int = 0,
+    is_active: int = 1,
+) -> int:
+    statement = mysql_insert(m.Topic).values(
+        code=code,
+        name_ru=name_ru,
+        section=section,
+        sort_order=sort_order,
+        is_active=is_active,
+    )
+    await session.execute(statement.prefix_with("IGNORE"))
+    topic_id = await session.scalar(select(m.Topic.id).where(m.Topic.code == code))
+    if topic_id is None:
+        raise RuntimeError(f"Topic {code} was not created")
+    return topic_id
+
+
+async def upsert_source_topic(
+    session: AsyncSession,
+    source_code: str,
+    topic_code: str,
+    rubric_code: str,
+    is_active: int = 1,
+) -> None:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == source_code)
+    )
+    if source_id is None:
+        raise ValueError(f"Unknown source code: {source_code}")
+    topic_id = await session.scalar(
+        select(m.Topic.id).where(m.Topic.code == topic_code)
+    )
+    if topic_id is None:
+        raise ValueError(f"Unknown topic code: {topic_code}")
+
+    statement = mysql_insert(m.SourceTopicRubric).values(
+        source_id=source_id,
+        topic_id=topic_id,
+        rubric_code=rubric_code,
+        is_active=is_active,
+    )
+    statement = statement.on_duplicate_key_update(
+        topic_id=statement.inserted.topic_id,
+        is_active=statement.inserted.is_active,
+        updated_at=utcnow(),
+    )
+    await session.execute(statement)
+
+
+async def remove_source_topic(
+    session: AsyncSession,
+    source_code: str,
+    rubric_code: str,
+) -> None:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == source_code)
+    )
+    if source_id is None:
+        return
+    await session.execute(
+        delete(m.SourceTopicRubric).where(
+            m.SourceTopicRubric.source_id == source_id,
+            m.SourceTopicRubric.rubric_code == rubric_code,
+        )
+    )
+
+
+async def list_topic_sources(
+    session: AsyncSession,
+    topic_code: str,
+) -> list[dict]:
+    result = await session.execute(
+        select(
+            m.Source.code,
+            m.SourceTopicRubric.rubric_code,
+            m.SourceTopicRubric.is_active,
+        )
+        .join(m.Source, m.Source.id == m.SourceTopicRubric.source_id)
+        .join(m.Topic, m.Topic.id == m.SourceTopicRubric.topic_id)
+        .where(m.Topic.code == topic_code)
+        .order_by(m.Source.code, m.SourceTopicRubric.rubric_code)
+    )
+    return [
+        {
+            "source_code": source_code,
+            "rubric_code": rubric_code,
+            "is_active": is_active,
+        }
+        for source_code, rubric_code, is_active in result.all()
+    ]
+
+
+async def list_source_topics(
+    session: AsyncSession,
+    source_code: str,
+) -> list[dict]:
+    result = await session.execute(
+        select(
+            m.Topic.code,
+            m.SourceTopicRubric.rubric_code,
+            m.SourceTopicRubric.is_active,
+        )
+        .join(m.Topic, m.Topic.id == m.SourceTopicRubric.topic_id)
+        .join(m.Source, m.Source.id == m.SourceTopicRubric.source_id)
+        .where(m.Source.code == source_code)
+        .order_by(m.Topic.code, m.SourceTopicRubric.rubric_code)
+    )
+    return [
+        {
+            "topic_code": topic_code,
+            "rubric_code": rubric_code,
+            "is_active": is_active,
+        }
+        for topic_code, rubric_code, is_active in result.all()
+    ]
+
+
+async def get_topic_rubrics(
+    session: AsyncSession,
+    topic_code: str,
+    source_code: str | None = None,
+) -> list[str]:
+    statement = (
+        select(m.SourceTopicRubric.rubric_code)
+        .join(m.Source, m.Source.id == m.SourceTopicRubric.source_id)
+        .join(m.Topic, m.Topic.id == m.SourceTopicRubric.topic_id)
+        .where(
+            m.Topic.code == topic_code,
+            m.SourceTopicRubric.is_active == 1,
+        )
+        .order_by(m.SourceTopicRubric.rubric_code)
+    )
+    if source_code is not None:
+        statement = statement.where(m.Source.code == source_code)
+    result = await session.scalars(statement)
     return list(result.all())
 
 
@@ -815,7 +1012,7 @@ async def create_draft(
             .where(m.Channel.id == channel_id)
             .with_for_update()
         )
-        drafts_limit = 10
+        drafts_limit = 50
 
     pending_count = await session.scalar(
         select(func.count(m.Draft.id))
@@ -1208,6 +1405,80 @@ async def mark_publication_sent(
     )
 
 
+async def fail_stale_publications(
+    session: AsyncSession,
+    older_than_minutes: int = 15,
+) -> list[dict]:
+    cutoff = utcnow() - timedelta(minutes=older_than_minutes)
+    result = await session.execute(
+        select(
+            m.Publication.id,
+            m.Publication.draft_id,
+            m.Publication.channel_id,
+            m.Client.id.label("owner_client_id"),
+            m.Client.tg_chat_id.label("owner_chat_id"),
+        )
+        .join(m.Channel, m.Channel.id == m.Publication.channel_id)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .where(
+            m.Publication.status == "sending",
+            m.Publication.created_at < cutoff,
+        )
+    )
+    rows = [dict(row._mapping) for row in result.all()]
+    if not rows:
+        return []
+
+    publication_ids = [row["id"] for row in rows]
+    await session.execute(
+        update(m.Publication)
+        .where(m.Publication.id.in_(publication_ids))
+        .values(status="failed", error="stale sending")
+    )
+    return rows
+
+
+def _image_url_hash(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+async def get_cached_file_ids(
+    session: AsyncSession,
+    urls: list[str],
+) -> dict[str, str]:
+    if not urls:
+        return {}
+    url_hashes = {_image_url_hash(url): url for url in urls}
+    result = await session.execute(
+        select(m.ImageCache.url, m.ImageCache.tg_file_id).where(
+            m.ImageCache.url_hash.in_(list(url_hashes))
+        )
+    )
+    return {
+        url: tg_file_id
+        for url, tg_file_id in result.all()
+        if url in urls
+    }
+
+
+async def store_image_file_id(
+    session: AsyncSession,
+    url: str,
+    tg_file_id: str,
+) -> None:
+    statement = mysql_insert(m.ImageCache).values(
+        url_hash=_image_url_hash(url),
+        url=url,
+        tg_file_id=tg_file_id,
+    )
+    statement = statement.on_duplicate_key_update(
+        url=statement.inserted.url,
+        tg_file_id=statement.inserted.tg_file_id,
+        updated_at=utcnow(),
+    )
+    await session.execute(statement)
+
+
 async def upsert_job(
     session: AsyncSession,
     channel_id: int,
@@ -1242,8 +1513,19 @@ async def get_channels_due_for_generation(
             m.ChannelSetting.generate_interval_sec,
             m.ChannelSetting.drafts_limit,
             m.ChannelSetting.mode,
+            m.ChannelSetting.quiet_enabled,
+            m.ChannelSetting.quiet_from,
+            m.ChannelSetting.quiet_to,
+            m.ChannelSetting.post_length,
+            m.ChannelSetting.post_length_custom,
+            m.ChannelSetting.post_style,
+            m.ChannelSetting.post_style_prompt,
+            m.ChannelSetting.post_emotion,
+            m.ChannelSetting.post_emotion_prompt,
+            m.Client.timezone.label("timezone"),
         )
         .select_from(m.Channel)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
         .join(m.Job, m.Job.channel_id == m.Channel.id)
         .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
         .where(
@@ -1264,8 +1546,12 @@ async def set_job_status(
     last_run_at: datetime | None = None,
     consecutive_failures: int | None = None,
     error_notified_at: datetime | None = None,
+    reset_incident: bool = False,
 ) -> None:
-    values: dict[str, Any] = {"status": status, "updated_at": utcnow()}
+    values: dict[str, Any] = {
+        "channel_id": channel_id,
+        "status": status,
+    }
     optional_values = {
         "last_error": last_error,
         "next_run_at": next_run_at,
@@ -1276,10 +1562,30 @@ async def set_job_status(
     values.update(
         {key: value for key, value in optional_values.items() if value is not None}
     )
+    if reset_incident:
+        values["consecutive_failures"] = 0
+        values["last_error"] = None
+        values["error_notified_at"] = None
 
-    await session.execute(
-        update(m.Job).where(m.Job.channel_id == channel_id).values(**values)
+    statement = mysql_insert(m.Job).values(**values)
+    update_values = {
+        key: statement.inserted[key] for key in values if key != "channel_id"
+    }
+    update_values["updated_at"] = utcnow()
+    await session.execute(statement.on_duplicate_key_update(**update_values))
+
+
+async def backfill_jobs(session: AsyncSession) -> int:
+    result = await session.execute(
+        select(m.Channel.id).where(
+            m.Channel.status == "active",
+            ~exists(select(m.Job.id).where(m.Job.channel_id == m.Channel.id)),
+        )
     )
+    channel_ids = [row[0] for row in result.all()]
+    for channel_id in channel_ids:
+        await upsert_job(session, channel_id, status="scheduled")
+    return len(channel_ids)
 
 
 __all__ = [
@@ -1290,6 +1596,7 @@ __all__ = [
     "NewsItem",
     "NewsSource",
     "upsert_client",
+    "mark_client_blocked",
     "get_channel_by_tg_id",
     "get_channel_by_id",
     "get_channel_by_client_id",
@@ -1317,6 +1624,14 @@ __all__ = [
     "get_channel_topic_codes",
     "get_topic_by_code",
     "get_active_topics",
+    "TOPIC_ALIASES",
+    "resolve_topic_code",
+    "create_topic",
+    "upsert_source_topic",
+    "remove_source_topic",
+    "list_topic_sources",
+    "list_source_topics",
+    "get_topic_rubrics",
     "upsert_news_item",
     "get_new_items",
     "count_news_by_topic",
@@ -1346,7 +1661,11 @@ __all__ = [
     "mark_publication_failed",
     "create_publication_sending",
     "mark_publication_sent",
+    "fail_stale_publications",
+    "get_cached_file_ids",
+    "store_image_file_id",
     "upsert_job",
     "get_channels_due_for_generation",
     "set_job_status",
+    "backfill_jobs",
 ]

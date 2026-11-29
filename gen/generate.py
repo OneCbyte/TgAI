@@ -6,6 +6,26 @@ import yaml
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
+LENGTH_CAPS = {"short": 400, "medium": 800, "long": 1600}
+DEFAULT_MAX_CHARS = 800
+
+STYLE_INSTRUCTIONS = {
+    "news": "Пиши строго новостным стилем: только факты, без оценок и эмоций.",
+    "digest": (
+        "Сначала название темы, затем объясни простыми словами, как другу, "
+        "что произошло."
+    ),
+    "mixed": (
+        "Напиши новость, а в конце добавь короткий эмоциональный комментарий."
+    ),
+}
+EMOTION_INSTRUCTIONS = {
+    "neutral": "",
+    "aggressive": "Тон резкий, агрессивный.",
+    "melancholic": "Тон меланхоличный, грустный.",
+    "cheerful": "Тон весёлый, оптимистичный.",
+}
+
 
 def load_prompt(prompt_id: str) -> dict:
     prompt_path = PROMPTS_DIR / f"{prompt_id}.yaml"
@@ -46,21 +66,72 @@ def trim_utf16(text: str, limit: int = 4096) -> str:
     return "".join(result).rstrip() + ellipsis
 
 
+def resolve_max_chars(
+    post_length: str | None,
+    post_length_custom: int | None,
+) -> int:
+    if post_length == "custom" and post_length_custom:
+        return int(post_length_custom)
+    return LENGTH_CAPS.get(post_length or "medium", DEFAULT_MAX_CHARS)
+
+
+def build_system_prompt(
+    base: str,
+    *,
+    post_style: str,
+    post_style_prompt: str | None,
+    post_emotion: str,
+    post_emotion_prompt: str | None,
+    max_chars: int,
+) -> str:
+    parts = [base.strip()]
+    if post_style == "custom" and post_style_prompt:
+        parts.append(post_style_prompt.strip())
+    else:
+        parts.append(STYLE_INSTRUCTIONS.get(post_style, STYLE_INSTRUCTIONS["news"]))
+
+    if post_emotion == "custom" and post_emotion_prompt:
+        parts.append(post_emotion_prompt.strip())
+    else:
+        emotion = EMOTION_INSTRUCTIONS.get(post_emotion, "")
+        if emotion:
+            parts.append(emotion)
+
+    parts.append(f"Уложись в {max_chars} символов.")
+    return "\n".join(part for part in parts if part)
+
+
 async def generate_post(
     cluster,
     llm_client,
     prompt_id: str = "generate_post_v0",
+    *,
+    post_length: str = "medium",
+    post_length_custom: int | None = None,
+    post_style: str = "news",
+    post_style_prompt: str | None = None,
+    post_emotion: str = "neutral",
+    post_emotion_prompt: str | None = None,
 ) -> str:
     prompt = load_prompt(prompt_id)
     summary = cluster.summary or ""
     facts = cluster.facts or []
     facts_str = "\n".join(f"- {fact}" for fact in facts) if facts else ""
     user_content = prompt["user"].format(summary=summary, facts=facts_str)
+    max_chars = resolve_max_chars(post_length, post_length_custom)
+    system_content = build_system_prompt(
+        prompt.get("system", ""),
+        post_style=post_style,
+        post_style_prompt=post_style_prompt,
+        post_emotion=post_emotion,
+        post_emotion_prompt=post_emotion_prompt,
+        max_chars=max_chars,
+    )
     messages = [
-        {"role": "system", "content": prompt.get("system", "")},
+        {"role": "system", "content": system_content},
         {"role": "user", "content": user_content},
     ]
 
     raw = await llm_client.chat(messages)
     text = to_plain_text(raw).strip()
-    return trim_utf16(text, 4096)
+    return trim_utf16(text, max_chars)

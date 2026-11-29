@@ -1,5 +1,5 @@
 @startuml
-title TgAI — финальная физическая ERD v3.2 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
+title TgAI — финальная физическая ERD v3.4 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
 hide circle
 skinparam linetype ortho
 skinparam roundcorner 4
@@ -14,6 +14,10 @@ timezone : VARCHAR(64) = 'Europe/Moscow'
 is_bot_blocked : TINYINT(1) = 0
 created_at : DATETIME(3)
 updated_at : DATETIME(3)
+}
+entity "client_preferences" as client_prefs {
+client_id : BIGINT UNSIGNED <<PK, FK clients>>
+active_channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
 }
 entity "channels" as channels {
 id : BIGINT UNSIGNED AI <<PK>>
@@ -60,7 +64,13 @@ generate_interval_sec : INT UNSIGNED = 900  [CHECK >= 300]
 quiet_enabled : TINYINT(1) = 0
 quiet_from : TIME NULL
 quiet_to : TIME NULL
-drafts_limit : TINYINT UNSIGNED = 10
+drafts_limit : TINYINT UNSIGNED = 50
+post_length : ENUM('short','medium','long','custom') = 'medium'
+post_length_custom : SMALLINT NULL
+post_style : ENUM('news','digest','mixed','custom') = 'news'
+post_style_prompt : TEXT NULL
+post_emotion : ENUM('neutral','aggressive','melancholic','cheerful','custom') = 'neutral'
+post_emotion_prompt : TEXT NULL
 created_at : DATETIME(3)
 updated_at : DATETIME(3)
 ..
@@ -87,6 +97,18 @@ id : TINYINT UNSIGNED AI <<PK>>
 code : VARCHAR(32) <<UK>>  'lenta' | 'tg_preset' | 'news_tbd'
 kind : ENUM('web_api','telegram','tbd')
 is_enabled : TINYINT(1) = 1
+}
+entity "source_topic_rubrics" as source_topics {
+id : BIGINT UNSIGNED AI <<PK>>
+source_id : TINYINT UNSIGNED <<FK sources>>
+topic_id : INT UNSIGNED <<FK topics>>
+rubric_code : VARCHAR(64)
+is_active : TINYINT(1) = 1
+created_at : DATETIME
+updated_at : DATETIME
+..
+UK(source_id, rubric_code)
+IX(topic_id)
 }
 entity "preset_channels" as preset {
 id : INT UNSIGNED AI <<PK>>
@@ -126,6 +148,7 @@ url : VARCHAR(2048) NULL
 title : VARCHAR(512)
 body : MEDIUMTEXT NULL
 image_url : VARCHAR(2048) NULL
+image_urls : JSON NULL
 tg_file_id : VARCHAR(128) NULL
 published_at : DATETIME(3) NULL
 fetched_at : DATETIME(3)
@@ -136,6 +159,14 @@ cluster_id : BIGINT UNSIGNED NULL <<FK event_clusters, SET NULL>>
 UK(source_id, external_id)
 IX(topic_id, status, published_at)
 IX(cluster_id), IX(expires_at), IX(dedup_hash)
+}
+entity "image_cache" as image_cache {
+id : BIGINT UNSIGNED AI <<PK>>
+url_hash : CHAR(64) ascii_bin <<UK>>
+url : VARCHAR(2048)
+tg_file_id : VARCHAR(128)
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
 }
 entity "event_clusters" as event_clusters {
 id : BIGINT UNSIGNED AI <<PK>>
@@ -159,7 +190,9 @@ source : ENUM('generated','manual') = 'generated'
 version : INT UNSIGNED = 1
 text : MEDIUMTEXT  [plain text, HTML рендерится при отправке]
 image_url : VARCHAR(2048) NULL
+image_urls : JSON NULL
 image_file_id : VARCHAR(128) NULL
+image_file_ids : JSON NULL
 status : ENUM('pending','approved','rejected','published','expired')
 preview_message_id : BIGINT NULL
 scheduled_for : DATETIME(3) NULL  [резерв, MVP не использует]
@@ -188,6 +221,8 @@ status : ENUM('sending','sent','failed') = 'sending'
 tg_message_id : BIGINT NULL
 published_at : DATETIME(3) NULL
 error : VARCHAR(512) NULL
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
 ..
 UK(channel_id, tg_message_id)
 IX(channel_id, published_at)
@@ -196,7 +231,7 @@ entity "notification_log" as notif {
 id : BIGINT UNSIGNED AI <<PK>>
 client_id : BIGINT UNSIGNED <<FK clients>>
 channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
-kind : ENUM('rights_lost','bot_removed','channel_deleted','gen_failed','reactivated','published')
+kind : ENUM('rights_lost','bot_removed','channel_deleted','gen_failed','reactivated','published','publish_stale')
 payload : JSON NULL
 created_at : DATETIME(3)
 ..
@@ -226,6 +261,10 @@ drafts ||--o| pubs
 channels ||--o{ pubs
 clients ||--o{ notif
 channels |o--o{ notif
+clients ||--|| client_preferences
+channels |o--o{ client_preferences
+sources ||--o{ source_topics
+topics ||--o{ source_topics
 preset ||--o{ ptopics
 topics ||--o{ ptopics
 note bottom of jobs
@@ -233,11 +272,11 @@ note bottom of jobs
   Сбор — один глобальный ARQ-cron каждые 30 с:
   топик созревает, когда now - last_collected_at
   >= MIN(collect_interval_sec активных подписчиков).
-  Пол на источник — в Redis (lenta 30-60с, t.me/s 2-5мин).
+  Пол на источник — в Redis (план: lenta 30-60с, t.me/s 2-5мин).
 end note
 note bottom of news
   Дедуп: UK(source_id, external_id) + INSERT IGNORE.
-  Чистка: ARQ-cron раз в час, батчами по 1000:
+  Чистка: ARQ-cron раз в час:
   news_items / event_clusters — DELETE по expires_at.
 end note
 note bottom of drafts

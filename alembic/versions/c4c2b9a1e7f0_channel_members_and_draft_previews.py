@@ -165,7 +165,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("draft_previews")
-    op.drop_index("ix_channel_members_client_id", table_name="channel_members")
     op.drop_table("channel_members")
     op.drop_constraint(
         "fk_drafts_decided_by_client_id_clients", "drafts", type_="foreignkey"

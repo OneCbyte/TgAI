@@ -18,6 +18,13 @@ class SettingsStates(StatesGroup):
     choosing_collect_interval = State()
     choosing_generate_interval = State()
     choosing_mode = State()
+    choosing_quiet = State()
+
+
+class ContentStates(StatesGroup):
+    waiting_length_custom = State()
+    waiting_style_prompt = State()
+    waiting_emotion_prompt = State()
 
 
 class EditDraft(StatesGroup):

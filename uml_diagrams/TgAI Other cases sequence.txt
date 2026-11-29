@@ -1,9 +1,10 @@
 @startuml
-title TgAI v3 — сервисные события: права, сбои, отвязка
+title TgAI v3.4 — сервисные события: права, сбои, отвязка
 autonumber
 skinparam responseMessageBelowArrow true
 skinparam maxMessageSize 230
 actor "Пользователь" as User
+actor "Оператор" as Operator
 participant "Telegram API" as TG
 participant "TG Бот" as Bot
 database "MySQL" as DB
@@ -13,38 +14,43 @@ participant "DeepSeek API" as DS
 == Потеря прав / удаление бота (my_chat_member, без поллинга) ==
 alt разжаловали (can_post_messages=false)
   TG -> Bot : my_chat_member: restricted
-  Bot -> DB : channels.status=paused_no_rights;\njobs.status=paused
+  Bot -> DB : channels.status=paused_no_rights;\njobs.status=paused; notification_log(rights_lost)
   Bot -> User : "Право публикации отозвано, канал на паузе.\nВерни права и нажми кнопку" + [Перепроверить]
 else бота удалили из канала
   TG -> Bot : my_chat_member: left / kicked
-  Bot -> DB : status=removed; job=paused
+  Bot -> DB : status=removed; job=paused; notification_log(bot_removed)
   Bot -> User : "Меня удалили из канала, постинг остановлен.\nДобавь снова и нажми [Перепроверить]"
 end
-note over Bot, DB : Удаление канала Telegram отдельным событием НЕ сообщает.\nЛовится при публикации (400 chat not found):\nstatus=deleted, job остановить, уведомить
+note over Bot, DB : Удаление канала Telegram отдельным событием НЕ сообщает.\nЛовится при публикации (400 chat not found):\nstatus=deleted, job=paused, notification_log(channel_deleted)
 == Реактивация (проверка прав — только по кнопке) ==
 User -> Bot : [Перепроверить]
-Bot -> TG : getChat + getChatMember(bot_id)
+Bot -> TG : getChatMember(bot_id)
 alt права восстановлены
-  Bot -> DB : status=active; job пересоздать
+  Bot -> DB : status=active; upsert job(scheduled);\nnotification_log(reactivated)
   Bot -> User : "Доступ восстановлен, продолжаю"
 else прав всё ещё нет
   Bot -> User : "Прав по-прежнему нет / канал недоступен"
 end
-== Отвязка и смена владельца ==
+== Отвязка: владелец удаляет канал, админ выходит ==
 User -> Bot : /unlink
-Bot -> ARQ : удалить job
-Bot -> DB : удалить привязку (канал + настройки + темы)
-Bot -> User : "Канал отвязан"
-note over Bot, DB : Новый владелец привязывает канал через @username.\nЕсли status=removed — допускается перехват:\nclient_id перезаписывается, настройки сбрасываются
+Bot -> DB : owner → DELETE channel (каскад);\nadmin → DELETE channel_members(client, channel)
+Bot -> DB : пересчитать active_channel_id\n(первый доступный или NULL)
+Bot -> User : "Канал отвязан / вы вышли из канала"
+note over Bot, DB : Новый владелец привязывает канал через @username.\nЕсли status=removed — перехват: client_id перезаписывается.
 == Сбои генерации / кластеризации ==
 Worker -> DS : generate / cluster
 ref over Worker, DS : retry x3: backoff 30с -> 2м -> 10м;\n429: уважать retry_after;\n402 (баланс): breaker + длинный cooldown
 alt успех (в т.ч. после ретраев)
-  Worker -> DB : jobs.consecutive_failures = 0
+  Worker -> DB : jobs.consecutive_failures = 0;\nlast_error/error_notified_at очищены
 else 3 неудачи подряд
   Worker -> DB : consecutive_failures++, last_error,\nerror_notified_at
-  Worker -> Bot : инцидент
-  Bot -> User : "Генерация временно недоступна,\nповторим в следующем цикле"\n(один раз на инцидент, не каждый цикл)
+  Worker -> Bot : notify_operator (OPERATOR_CHAT_ID)
+  Bot -> Operator : "Генерация канала N падает 3 раза подряд"
 end
 note over Worker, DB : Circuit breaker в Redis — общий на все каналы:\nпри лежащем DeepSeek не жжём по 3 ретрая на каждый канал
+== Зависшая публикация (stale sending) ==
+ARQ -> Worker : recover_stale_publications (каждые 5 мин)
+Worker -> DB : sending старше 15 мин → failed;\nnotification_log(publish_stale)
+Worker -> Bot : уведомить владельца
+note over Worker, DB : Авто-повтор не делаем —\nриск двойного поста; владелец проверяет канал.
 @enduml

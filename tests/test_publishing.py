@@ -1,0 +1,175 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from sqlalchemy import select
+
+from db import models as m
+from db import repos
+from worker.publishing import _send_post, publish_draft
+
+
+def _ctx(session_factory, mock_bot):
+    return {"session_factory": session_factory, "bot": mock_bot}
+
+
+@pytest.mark.asyncio
+async def test_publish_already_sent_no_resend(
+    session_factory, make_channel, make_draft, mock_bot
+):
+    async with session_factory() as session:
+        channel = await make_channel(session, tg_user_id=830001, tg_channel_id=-100830000001)
+        draft = await make_draft(session, channel.id, status="approved")
+        publication_id = await repos.create_publication_sending(session, draft.id, channel.id)
+        await repos.mark_publication_sent(session, publication_id, 90001)
+        await session.commit()
+        draft_id = draft.id
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    mock_bot.send_message.assert_not_awaited()
+    mock_bot.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_publish_sending_status_skips(
+    session_factory, make_channel, make_draft, mock_bot
+):
+    async with session_factory() as session:
+        channel = await make_channel(session, tg_user_id=830002, tg_channel_id=-100830000002)
+        draft = await make_draft(session, channel.id, status="approved")
+        await repos.create_publication_sending(session, draft.id, channel.id)
+        await session.commit()
+        draft_id = draft.id
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    mock_bot.send_message.assert_not_awaited()
+    mock_bot.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_publish_forbidden_pauses_channel_and_job(
+    session_factory, make_channel, make_draft, mock_bot
+):
+    async with session_factory() as session:
+        channel = await make_channel(session, tg_user_id=830003, tg_channel_id=-100830000003)
+        draft = await make_draft(session, channel.id, status="approved")
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        await session.commit()
+        channel_id = channel.id
+        draft_id = draft.id
+
+    calls = {"n": 0}
+
+    async def send_message(chat_id, text, parse_mode=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TelegramForbiddenError(None, "Forbidden: bot is not an admin")
+        return SimpleNamespace(message_id=1)
+
+    mock_bot.send_message = AsyncMock(side_effect=send_message)
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    async with session_factory() as session:
+        status = await session.scalar(
+            select(m.Channel.status).where(m.Channel.id == channel_id)
+        )
+        job_status = await session.scalar(
+            select(m.Job.status).where(m.Job.channel_id == channel_id)
+        )
+        await session.commit()
+    assert status == "paused_no_rights"
+    assert job_status == "paused"
+
+
+@pytest.mark.asyncio
+async def test_publish_chat_not_found_marks_deleted(
+    session_factory, make_channel, make_draft, mock_bot
+):
+    async with session_factory() as session:
+        channel = await make_channel(session, tg_user_id=830004, tg_channel_id=-100830000004)
+        draft = await make_draft(session, channel.id, status="approved")
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        await session.commit()
+        channel_id = channel.id
+        draft_id = draft.id
+
+    mock_bot.send_message = AsyncMock(
+        side_effect=TelegramBadRequest(None, "Bad Request: chat not found")
+    )
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    async with session_factory() as session:
+        status = await session.scalar(
+            select(m.Channel.status).where(m.Channel.id == channel_id)
+        )
+        await session.commit()
+    assert status == "deleted"
+
+
+@pytest.mark.asyncio
+async def test_send_post_retries_once_on_flood_control(mock_bot):
+    counter = {"n": 0}
+
+    async def send_message(chat_id, text, parse_mode=None):
+        counter["n"] += 1
+        if counter["n"] == 1:
+            raise TelegramRetryAfter(None, "Flood control", retry_after=0.001)
+        return SimpleNamespace(message_id=7)
+
+    mock_bot.send_message = AsyncMock(side_effect=send_message)
+    draft = SimpleNamespace(
+        id=1,
+        text="post text",
+        image_file_ids=None,
+        image_file_id=None,
+        image_urls=None,
+        image_url=None,
+    )
+    channel = SimpleNamespace(tg_channel_id=-1001)
+
+    result = await _send_post({"bot": mock_bot}, draft, channel, "post text", "text")
+    assert result.message_id == 7
+    assert mock_bot.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_publish_uses_photo_for_short_image_draft(
+    session_factory, make_channel, mock_bot
+):
+    async with session_factory() as session:
+        channel = await make_channel(session, tg_user_id=830005, tg_channel_id=-100830000005)
+        draft_id = await repos.create_draft(
+            session,
+            channel.id,
+            None,
+            "short",
+            source="manual",
+            image_file_ids=["file-1"],
+        )
+        await repos.set_draft_status(session, draft_id, "approved")
+        await session.commit()
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    mock_bot.send_photo.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_publish_uses_text_without_image(
+    session_factory, make_channel, make_draft, mock_bot
+):
+    async with session_factory() as session:
+        channel = await make_channel(session, tg_user_id=830006, tg_channel_id=-100830000006)
+        draft = await make_draft(session, channel.id, status="approved", text="just text")
+        await session.commit()
+        draft_id = draft.id
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    mock_bot.send_photo.assert_not_awaited()
+    assert mock_bot.send_message.await_count >= 1

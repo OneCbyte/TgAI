@@ -4,24 +4,41 @@ import logging
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
 )
 
 from aiogram.types import InputMediaPhoto
 
 from bot.render import render_post_html, utf16_len
+from db import models as m
 from db import repos
+from db.session import utcnow
 
 
 logger = logging.getLogger(__name__)
 
+MAX_SEND_RETRIES = 3
+RETRY_BACKOFF_SEC = (30, 120, 600)
+
 
 async def _send_with_retry(send):
-    try:
-        return await send()
-    except TelegramRetryAfter as exc:
-        await asyncio.sleep(exc.retry_after)
-        return await send()
+    attempt = 0
+    while True:
+        try:
+            return await send()
+        except TelegramRetryAfter as exc:
+            if attempt >= MAX_SEND_RETRIES:
+                raise
+            await asyncio.sleep(exc.retry_after)
+            attempt += 1
+        except (TelegramNetworkError, TelegramServerError):
+            if attempt >= MAX_SEND_RETRIES:
+                raise
+            delay = RETRY_BACKOFF_SEC[min(attempt, len(RETRY_BACKOFF_SEC) - 1)]
+            await asyncio.sleep(delay)
+            attempt += 1
 
 
 def _access_channel_status(exc: Exception) -> str | None:
@@ -39,7 +56,28 @@ def _draft_images(draft) -> list[str]:
     return list(dict.fromkeys([*file_ids, *image_urls]))
 
 
-async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
+async def _cache_uploaded_photos(session, urls: list[str], messages) -> None:
+    for url, message in zip(urls, messages):
+        if not isinstance(url, str) or not url.startswith("http"):
+            continue
+        photo = getattr(message, "photo", None)
+        if not photo:
+            continue
+        try:
+            file_id = photo[-1].file_id
+        except (AttributeError, IndexError):
+            continue
+        await repos.store_image_file_id(session, url, file_id)
+
+
+async def _send_post(
+    ctx: dict,
+    draft,
+    channel,
+    html_text: str,
+    mode: str,
+    session=None,
+):
     bot = ctx["bot"]
     chat_id = channel.tg_channel_id
     images = _draft_images(draft)
@@ -47,6 +85,14 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
         return await _send_with_retry(
             lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
         )
+
+    original_images = list(images)
+    if session is not None:
+        cached = await repos.get_cached_file_ids(
+            session,
+            [url for url in images if isinstance(url, str) and url.startswith("http")],
+        )
+        images = [cached.get(url, url) for url in images]
 
     caption = html_text if utf16_len(html_text) <= 1024 else None
     first_message = None
@@ -58,6 +104,7 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
 
         for offset in range(0, len(images), 10):
             batch = images[offset : offset + 10]
+            original_batch = original_images[offset : offset + 10]
             batch_caption = caption if offset == 0 else None
             if len(batch) == 1:
                 sent = [
@@ -82,6 +129,8 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
                 sent = await _send_with_retry(
                     lambda: bot.send_media_group(chat_id, media=media)
                 )
+            if session is not None:
+                await _cache_uploaded_photos(session, original_batch, sent)
             if first_message is None:
                 first_message = sent[0]
         return first_message
@@ -111,9 +160,22 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
     )
 
 
+async def _mark_bot_blocked(ctx: dict, chat_id: int) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        await repos.mark_client_blocked(session, chat_id)
+        await session.commit()
+
+
 async def _notify_chat(ctx: dict, chat_id: int, text: str) -> None:
     try:
         await ctx["bot"].send_message(chat_id, text)
+    except TelegramForbiddenError:
+        logger.warning("Бот заблокирован пользователем chat=%s", chat_id)
+        try:
+            await _mark_bot_blocked(ctx, chat_id)
+        except Exception:
+            logger.exception("Не удалось пометить is_bot_blocked chat=%s", chat_id)
     except Exception:
         logger.exception("Не удалось отправить уведомление chat=%s", chat_id)
 
@@ -129,6 +191,7 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
         draft = draft_context["draft"]
         channel = draft_context["channel"]
         owner_chat_id = draft_context["owner_chat_id"]
+        owner_client_id = draft_context["owner_client_id"]
 
         if draft.status == "published":
             logger.info("черновик %s уже опубликован", draft_id)
@@ -163,7 +226,9 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             mode = "text"
 
         try:
-            message = await _send_post(ctx, draft, channel, html_text, mode)
+            message = await _send_post(
+                ctx, draft, channel, html_text, mode, session=session
+            )
         except (TelegramForbiddenError, TelegramBadRequest) as exc:
             channel_status = _access_channel_status(exc)
             if channel_status is None:
@@ -175,6 +240,19 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             await repos.mark_publication_failed(session, publication_id, str(exc))
             channel.status = channel_status
             await repos.set_job_status(session, channel.id, status="paused")
+            session.add(
+                m.NotificationLog(
+                    client_id=owner_client_id,
+                    channel_id=channel.id,
+                    kind=(
+                        "channel_deleted"
+                        if channel_status == "deleted"
+                        else "rights_lost"
+                    ),
+                    payload={"draft_id": draft_id, "error": str(exc)[:512]},
+                    created_at=utcnow(),
+                )
+            )
             await session.commit()
             if owner_chat_id:
                 await _notify_chat(
@@ -206,6 +284,15 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             channel.id,
             author_client_id=draft.created_by_client_id,
             include_author=draft.source == "manual",
+        )
+        session.add(
+            m.NotificationLog(
+                client_id=owner_client_id,
+                channel_id=channel.id,
+                kind="published",
+                payload={"draft_id": draft_id, "message_id": message.message_id},
+                created_at=utcnow(),
+            )
         )
         await session.commit()
 
