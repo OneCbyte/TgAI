@@ -58,7 +58,7 @@ Lenta.ru ──> parsers/lenta_dev.py ──> split/dev.py
 
 ## Требования
 
-- Python 3.12.
+- Python 3.11 (в проверенном окружении установлен Python 3.11.18; это согласуется с `numpy==1.24.4` и `pandas==2.0.3` в `requirements.txt`).
 - Conda (рекомендуемый способ запуска локальной разработки на Windows).
 - Docker Desktop с работающим Linux Engine — для MySQL и Redis.
 - MySQL 8.0, Redis 7.
@@ -72,7 +72,7 @@ Lenta.ru ──> parsers/lenta_dev.py ──> split/dev.py
 В PowerShell из корня проекта:
 
 ```powershell
-conda create -n tgai python=3.12
+conda create -n tgai python=3.11
 conda activate tgai
 python -m pip install -r requirements.txt
 ```
