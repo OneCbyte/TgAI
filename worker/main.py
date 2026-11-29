@@ -1,0 +1,95 @@
+import logging
+from urllib.parse import urlparse
+
+from arq import cron
+from arq.connections import RedisSettings
+
+from config import settings
+from db import repos
+from db.session import make_engine, make_session_factory
+from split.stub import SplitStub
+
+
+logger = logging.getLogger(__name__)
+split_impl = SplitStub()
+
+
+def _redis_settings() -> RedisSettings:
+    parsed = urlparse(settings.redis_url)
+    database = parsed.path.lstrip("/")
+
+    return RedisSettings(
+        host=parsed.hostname or "localhost",
+        port=parsed.port or 6379,
+        database=int(database) if database else 0,
+    )
+
+
+async def on_startup(ctx: dict) -> None:
+    engine = make_engine()
+    ctx["engine"] = engine
+    ctx["session_factory"] = make_session_factory(engine)
+
+
+async def on_shutdown(ctx: dict) -> None:
+    await ctx["engine"].dispose()
+
+
+async def tick_collector(ctx: dict) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        try:
+            ripe_topics = await repos.get_ripe_topics(session)
+        except Exception:
+            await session.rollback()
+            logger.exception("Не удалось получить созревшие топики")
+            return
+
+        if not ripe_topics:
+            logger.info("нет созревших топиков")
+            return
+
+        for topic_code in ripe_topics:
+            try:
+                new_count = await split_impl.collect(topic_code)
+                cluster_count = await split_impl.cluster(topic_code)
+                await repos.update_topic_last_collected(session, topic_code)
+                await session.commit()
+                logger.info(
+                    "topic=%s new=%s clusters=%s",
+                    topic_code,
+                    new_count,
+                    cluster_count,
+                )
+            except Exception:
+                await session.rollback()
+                logger.exception("Ошибка сбора топика %s", topic_code)
+
+
+async def cleanup_ttl(ctx: dict) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        new_deleted = await repos.delete_expired_news(session)
+        clusters_deleted = await repos.delete_expired_clusters(session)
+        drafts_expired = await repos.expire_pending_drafts(session)
+        await session.commit()
+
+    logger.info(
+        "TTL cleanup: deleted_news=%s deleted_clusters=%s expired_drafts=%s",
+        new_deleted,
+        clusters_deleted,
+        drafts_expired,
+    )
+
+
+class WorkerSettings:
+    functions = []
+    cron_jobs = [
+        cron(tick_collector, second={0, 30}, run_at_startup=True),
+        cron(cleanup_ttl, minute={0}),
+    ]
+    on_startup = on_startup
+    on_shutdown = on_shutdown
+    redis_settings = _redis_settings()
+    job_timeout = 60
+    allow_abort_jobs = True
