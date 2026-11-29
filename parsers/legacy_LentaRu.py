@@ -1,7 +1,7 @@
 import requests as rq
-from bs4 import BeautifulSoup as bs
+from bs4 import BeautifulSoup as bs  # noqa: F401
 import pandas as pd
-import numpy as np
+import numpy as np  # noqa: F401
 from datetime import datetime, timedelta
 from IPython import display
 

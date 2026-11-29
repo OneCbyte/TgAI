@@ -12,6 +12,7 @@ EXPECTED_TABLES = {
     "topics",
     "channel_topics",
     "sources",
+    "source_topic_rubrics",
     "preset_channels",
     "preset_channel_topics",
     "jobs",
@@ -45,6 +46,7 @@ async def test_key_unique_constraints(engine):
                     "drafts",
                     "publications",
                     "news_items",
+                    "source_topic_rubrics",
                 )
             }
 
@@ -55,6 +57,7 @@ async def test_key_unique_constraints(engine):
     assert ("channel_id", "cluster_id") in uniques["drafts"]
     assert any(cols == ("draft_id",) for cols in uniques["publications"])
     assert ("source_id", "external_id") in uniques["news_items"]
+    assert ("source_id", "rubric_code") in uniques["source_topic_rubrics"]
 
 
 @pytest.mark.asyncio

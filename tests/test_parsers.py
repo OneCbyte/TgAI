@@ -1,7 +1,7 @@
 import pytest
 
 from contracts.news import NewsItem
-from parsers.lenta_dev import LentaDevParser
+from parsers.lenta import LentaParser
 
 
 class FakeResponse:
@@ -63,10 +63,11 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
         ]
     }
     _patch_client_session(
-        monkeypatch, lambda timeout=None: FakeSession(FakeResponse(payload))
+        monkeypatch,
+        lambda timeout=None, headers=None: FakeSession(FakeResponse(payload)),
     )
 
-    items = await LentaDevParser().get_news("russia")
+    items = await LentaParser().get_news("russia")
 
     assert len(items) == 2
     assert all(isinstance(item, NewsItem) for item in items)
@@ -77,16 +78,37 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
 @pytest.mark.asyncio
 async def test_lenta_non_200_returns_empty(monkeypatch):
     _patch_client_session(
-        monkeypatch, lambda timeout=None: FakeSession(FakeResponse({}, status=404))
+        monkeypatch,
+        lambda timeout=None, headers=None: FakeSession(FakeResponse({}, status=404)),
     )
-    items = await LentaDevParser().get_news("russia")
+    items = await LentaParser().get_news("russia")
     assert items == []
 
 
 @pytest.mark.asyncio
 async def test_lenta_exception_returns_empty_without_raise(monkeypatch):
     _patch_client_session(
-        monkeypatch, lambda timeout=None: FailingSession()
+        monkeypatch,
+        lambda timeout=None, headers=None: FailingSession(),
     )
-    items = await LentaDevParser().get_news("russia")
+    items = await LentaParser().get_news("russia")
     assert items == []
+
+
+@pytest.mark.asyncio
+async def test_lenta_paginates_up_to_max_pages(monkeypatch):
+    payload = {
+        "matches": [
+            {"docid": "1", "url": "https://lenta.ru/1", "title": "One"},
+            {"docid": "2", "url": "https://lenta.ru/2", "title": "Two"},
+        ]
+    }
+    _patch_client_session(
+        monkeypatch,
+        lambda timeout=None, headers=None: FakeSession(FakeResponse(payload)),
+    )
+
+    items = await LentaParser(page_size=2, max_pages=3).get_news(
+        "russia", rubric_code="1"
+    )
+    assert len(items) == 6

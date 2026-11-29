@@ -588,6 +588,160 @@ async def get_active_topics(session: AsyncSession) -> list[m.Topic]:
     return list(result.all())
 
 
+TOPIC_ALIASES: dict[str, str] = {
+    "economy": "economics",
+    "tech": "science",
+    "security": "forces",
+}
+
+
+def resolve_topic_code(topic_code: str) -> str:
+    return TOPIC_ALIASES.get(topic_code, topic_code)
+
+
+async def create_topic(
+    session: AsyncSession,
+    code: str,
+    name_ru: str,
+    section: str = "news",
+    sort_order: int = 0,
+    is_active: int = 1,
+) -> int:
+    statement = mysql_insert(m.Topic).values(
+        code=code,
+        name_ru=name_ru,
+        section=section,
+        sort_order=sort_order,
+        is_active=is_active,
+    )
+    await session.execute(statement.prefix_with("IGNORE"))
+    topic_id = await session.scalar(select(m.Topic.id).where(m.Topic.code == code))
+    if topic_id is None:
+        raise RuntimeError(f"Topic {code} was not created")
+    return topic_id
+
+
+async def upsert_source_topic(
+    session: AsyncSession,
+    source_code: str,
+    topic_code: str,
+    rubric_code: str,
+    is_active: int = 1,
+) -> None:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == source_code)
+    )
+    if source_id is None:
+        raise ValueError(f"Unknown source code: {source_code}")
+    topic_id = await session.scalar(
+        select(m.Topic.id).where(m.Topic.code == topic_code)
+    )
+    if topic_id is None:
+        raise ValueError(f"Unknown topic code: {topic_code}")
+
+    statement = mysql_insert(m.SourceTopicRubric).values(
+        source_id=source_id,
+        topic_id=topic_id,
+        rubric_code=rubric_code,
+        is_active=is_active,
+    )
+    statement = statement.on_duplicate_key_update(
+        topic_id=statement.inserted.topic_id,
+        is_active=statement.inserted.is_active,
+        updated_at=utcnow(),
+    )
+    await session.execute(statement)
+
+
+async def remove_source_topic(
+    session: AsyncSession,
+    source_code: str,
+    rubric_code: str,
+) -> None:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == source_code)
+    )
+    if source_id is None:
+        return
+    await session.execute(
+        delete(m.SourceTopicRubric).where(
+            m.SourceTopicRubric.source_id == source_id,
+            m.SourceTopicRubric.rubric_code == rubric_code,
+        )
+    )
+
+
+async def list_topic_sources(
+    session: AsyncSession,
+    topic_code: str,
+) -> list[dict]:
+    result = await session.execute(
+        select(
+            m.Source.code,
+            m.SourceTopicRubric.rubric_code,
+            m.SourceTopicRubric.is_active,
+        )
+        .join(m.Source, m.Source.id == m.SourceTopicRubric.source_id)
+        .join(m.Topic, m.Topic.id == m.SourceTopicRubric.topic_id)
+        .where(m.Topic.code == topic_code)
+        .order_by(m.Source.code, m.SourceTopicRubric.rubric_code)
+    )
+    return [
+        {
+            "source_code": source_code,
+            "rubric_code": rubric_code,
+            "is_active": is_active,
+        }
+        for source_code, rubric_code, is_active in result.all()
+    ]
+
+
+async def list_source_topics(
+    session: AsyncSession,
+    source_code: str,
+) -> list[dict]:
+    result = await session.execute(
+        select(
+            m.Topic.code,
+            m.SourceTopicRubric.rubric_code,
+            m.SourceTopicRubric.is_active,
+        )
+        .join(m.Topic, m.Topic.id == m.SourceTopicRubric.topic_id)
+        .join(m.Source, m.Source.id == m.SourceTopicRubric.source_id)
+        .where(m.Source.code == source_code)
+        .order_by(m.Topic.code, m.SourceTopicRubric.rubric_code)
+    )
+    return [
+        {
+            "topic_code": topic_code,
+            "rubric_code": rubric_code,
+            "is_active": is_active,
+        }
+        for topic_code, rubric_code, is_active in result.all()
+    ]
+
+
+async def get_topic_rubrics(
+    session: AsyncSession,
+    topic_code: str,
+    source_code: str | None = None,
+) -> list[str]:
+    statement = (
+        select(m.SourceTopicRubric.rubric_code)
+        .join(m.Source, m.Source.id == m.SourceTopicRubric.source_id)
+        .join(m.Topic, m.Topic.id == m.SourceTopicRubric.topic_id)
+        .where(
+            m.Topic.code == topic_code,
+            m.SourceTopicRubric.is_active == 1,
+        )
+        .order_by(m.SourceTopicRubric.rubric_code)
+    )
+    if source_code is not None:
+        statement = statement.where(m.Source.code == source_code)
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
 async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
     source_code = item.source_code.value
     source_id = await session.scalar(
@@ -1342,6 +1496,14 @@ __all__ = [
     "get_channel_topic_codes",
     "get_topic_by_code",
     "get_active_topics",
+    "TOPIC_ALIASES",
+    "resolve_topic_code",
+    "create_topic",
+    "upsert_source_topic",
+    "remove_source_topic",
+    "list_topic_sources",
+    "list_source_topics",
+    "get_topic_rubrics",
     "upsert_news_item",
     "get_new_items",
     "count_news_by_topic",

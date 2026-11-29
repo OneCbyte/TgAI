@@ -3,38 +3,61 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from contracts.clusters import cluster_fingerprint
 from contracts.interfaces import Split
 from db import repos
-from parsers.lenta_dev import LentaDevParser
+from parsers.lenta import LentaParser
+
+
+PARSERS = {
+    "lenta": LentaParser,
+}
 
 
 class DevSplit(Split):
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        parsers: dict | None = None,
+    ) -> None:
         self.session_factory = session_factory
-        self.parser = LentaDevParser()
+        registry = parsers or PARSERS
+        self.parsers = {
+            source_code: parser_factory()
+            for source_code, parser_factory in registry.items()
+        }
 
     async def collect(self, topic_code: str) -> int:
+        canonical = repos.resolve_topic_code(topic_code)
         async with self.session_factory() as session:
-            topic = await repos.get_topic_by_code(session, topic_code)
-            bloc = topic.lenta_rubric if topic and topic.lenta_rubric else "0"
-            items = await self.parser.get_news(topic_code, bloc=bloc, size=20)
-
+            mappings = await repos.list_topic_sources(session, canonical)
             new_count = 0
-            for item in items:
-                if await repos.upsert_news_item(session, item):
-                    new_count += 1
+            for mapping in mappings:
+                if not mapping["is_active"]:
+                    continue
+                parser = self.parsers.get(mapping["source_code"])
+                if parser is None:
+                    continue
+                items = await parser.get_news(
+                    canonical,
+                    rubric_code=mapping["rubric_code"],
+                    size=20,
+                )
+                for item in items:
+                    if await repos.upsert_news_item(session, item):
+                        new_count += 1
 
             await session.commit()
             return new_count
 
     async def cluster(self, topic_code: str) -> int:
+        canonical = repos.resolve_topic_code(topic_code)
         async with self.session_factory() as session:
-            rows = await repos.get_new_items(session, topic_code)
+            rows = await repos.get_new_items(session, canonical)
 
             count = 0
             for row in rows:
-                fingerprint = cluster_fingerprint(topic_code, [row.external_id])
+                fingerprint = cluster_fingerprint(canonical, [row.external_id])
                 cluster_id = await repos.insert_cluster(
                     session,
-                    topic_code,
+                    canonical,
                     fingerprint,
                     summary=row.title,
                 )
@@ -46,4 +69,4 @@ class DevSplit(Split):
             return count
 
 
-__all__ = ["DevSplit"]
+__all__ = ["DevSplit", "PARSERS"]

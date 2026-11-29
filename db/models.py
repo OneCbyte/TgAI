@@ -330,6 +330,41 @@ class Source(Base):
     )
 
 
+class SourceTopicRubric(TimestampMixin, Base):
+    __tablename__ = "source_topic_rubrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_id",
+            "rubric_code",
+            name="uq_source_topic_rubrics_source_rubric",
+        ),
+        Index("ix_source_topic_rubrics_topic_id", "topic_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    source_id: Mapped[int] = mapped_column(
+        SMALLINT_UNSIGNED_AS_TINYINT,
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    rubric_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+
+
 class PresetChannel(Base):
     __tablename__ = "preset_channels"
 

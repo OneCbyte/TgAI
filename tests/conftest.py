@@ -33,7 +33,7 @@ from db.repos import (
 )
 from db.session import make_engine, make_session_factory
 from llm.mock import MockLLMClient
-from scripts.seed_data import seed_sources, seed_topics
+from scripts.seed_data import seed_source_topic_rubrics, seed_sources, seed_topics
 
 
 @pytest_asyncio.fixture
@@ -56,6 +56,7 @@ async def reset_test_database(session_factory):
         # Remove dependants before their referenced rows; include notification_log,
         # which is intentionally not part of the minimal test seed.
         for table in (
+            m.SourceTopicRubric,
             m.NotificationLog,
             m.DraftPreview,
             m.Publication,
@@ -74,6 +75,7 @@ async def reset_test_database(session_factory):
             await session.execute(delete(table))
         await seed_sources(session)
         await seed_topics(session)
+        await seed_source_topic_rubrics(session)
         await session.commit()
 
 
