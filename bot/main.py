@@ -14,6 +14,8 @@ from bot import (
     handlers_new_post,
     handlers_settings,
 )
+from bot.deps import session_factory
+from bot.startup import notify_startup
 from config import settings
 
 
@@ -68,6 +70,12 @@ async def main() -> None:
         logger.exception("Не удалось обновить описание или команды бота")
 
     await bot.delete_webhook(drop_pending_updates=True)
+
+    try:
+        await notify_startup(bot, session_factory)
+    except Exception:
+        logger.exception("Не удалось отправить сообщение о запуске")
+
     await dp.start_polling(bot)
 
 

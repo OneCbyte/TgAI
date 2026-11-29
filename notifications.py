@@ -17,7 +17,7 @@ async def notify_chat(bot, chat_id: int, text: str) -> bool:
 
 async def notify_operator(bot, text: str) -> bool:
     if settings.operator_chat_id is None:
-        logger.warning("OPERATOR_CHAT_ID не задан; инцидент не отправлен")
+        logger.warning("OPERATOR_CHAT_ID не задан; уведомление оператору не отправлено")
         return False
     return await notify_chat(bot, settings.operator_chat_id, text)
 
