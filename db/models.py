@@ -446,6 +446,7 @@ class NewsItem(Base):
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     tg_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
@@ -524,7 +525,9 @@ class Draft(TimestampMixin, Base):
     version: Mapped[int] = mapped_column(INTEGER_UNSIGNED, default=1, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     image_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    image_file_ids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(
         Enum("pending", "approved", "rejected", "published", "expired", name="draft_status"),
         nullable=False,

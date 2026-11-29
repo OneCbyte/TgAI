@@ -7,6 +7,8 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
 )
 
+from aiogram.types import InputMediaPhoto
+
 from bot.render import render_post_html, utf16_len
 from db import repos
 
@@ -31,31 +33,65 @@ def _access_channel_status(exc: Exception) -> str | None:
     return None
 
 
+def _draft_images(draft) -> list[str]:
+    file_ids = draft.image_file_ids or ([draft.image_file_id] if draft.image_file_id else [])
+    image_urls = draft.image_urls or ([draft.image_url] if draft.image_url else [])
+    return list(dict.fromkeys([*file_ids, *image_urls]))
+
+
 async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
     bot = ctx["bot"]
     chat_id = channel.tg_channel_id
-    if mode == "text":
+    images = _draft_images(draft)
+    if not images:
         return await _send_with_retry(
             lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
         )
 
-    photo = draft.image_file_id or draft.image_url
+    caption = html_text if utf16_len(html_text) <= 1024 else None
+    first_message = None
     try:
-        return await _send_with_retry(
-            lambda: bot.send_photo(
-                chat_id,
-                photo=photo,
-                caption=html_text or None,
-                parse_mode="HTML" if html_text else None,
+        if caption is None and html_text:
+            first_message = await _send_with_retry(
+                lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
             )
-        )
+
+        for offset in range(0, len(images), 10):
+            batch = images[offset : offset + 10]
+            batch_caption = caption if offset == 0 else None
+            if len(batch) == 1:
+                sent = [
+                    await _send_with_retry(
+                        lambda: bot.send_photo(
+                            chat_id,
+                            photo=batch[0],
+                            caption=batch_caption,
+                            parse_mode="HTML" if batch_caption else None,
+                        )
+                    )
+                ]
+            else:
+                media = [
+                    InputMediaPhoto(
+                        media=image,
+                        caption=batch_caption if index == 0 else None,
+                        parse_mode="HTML" if index == 0 and batch_caption else None,
+                    )
+                    for index, image in enumerate(batch)
+                ]
+                sent = await _send_with_retry(
+                    lambda: bot.send_media_group(chat_id, media=media)
+                )
+            if first_message is None:
+                first_message = sent[0]
+        return first_message
     except TelegramRetryAfter:
         raise
     except (TelegramForbiddenError, TelegramBadRequest) as exc:
         if _access_channel_status(exc) is not None or not draft.text.strip():
             raise
         logger.warning(
-            "Не удалось отправить изображение публикации draft=%s; отправляю текст",
+            "Не удалось отправить изображения публикации draft=%s; отправляю текст",
             draft.id,
             exc_info=True,
         )
@@ -63,11 +99,13 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
         if not draft.text.strip():
             raise
         logger.warning(
-            "Не удалось отправить изображение публикации draft=%s; отправляю текст",
+            "Не удалось отправить изображения публикации draft=%s; отправляю текст",
             draft.id,
             exc_info=True,
         )
 
+    if first_message is not None:
+        return first_message
     return await _send_with_retry(
         lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
     )
@@ -116,7 +154,7 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
         )
         await session.commit()
 
-        has_image = bool(draft.image_file_id or draft.image_url)
+        has_image = bool(_draft_images(draft))
         if has_image and utf16_len(draft.text) <= 1024:
             html_text = render_post_html(draft.text, None, limit=1024)
             mode = "photo"

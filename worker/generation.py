@@ -46,11 +46,13 @@ async def generate_for_channel(ctx: dict, info: dict) -> None:
 
         text = await generate_post(cluster, llm_client)
         try:
+            image_urls = await repos.get_cluster_image_urls(session, cluster.id)
             draft_id = await repos.create_draft(
                 session,
                 channel_id,
                 cluster.id,
                 text,
+                image_urls=image_urls,
             )
         except repos.DraftLimitExceeded:
             logger.info("очередь черновиков полна channel=%s", channel_id)

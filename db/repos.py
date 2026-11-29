@@ -606,6 +606,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         title=item.title,
         body=item.body,
         image_url=item.image_url,
+        image_urls=item.image_urls or ([item.image_url] if item.image_url else None),
         tg_file_id=None,
         published_at=item.published_at,
         fetched_at=fetched_at,
@@ -628,6 +629,24 @@ async def get_new_items(
         .order_by(m.NewsItem.published_at.desc(), m.NewsItem.fetched_at.desc())
     )
     return list(result.all())
+
+
+async def get_cluster_image_urls(
+    session: AsyncSession,
+    cluster_id: int,
+) -> list[str]:
+    rows = await session.scalars(
+        select(m.NewsItem)
+        .where(m.NewsItem.cluster_id == cluster_id)
+        .order_by(m.NewsItem.id)
+    )
+    image_urls: list[str] = []
+    for row in rows:
+        candidates = row.image_urls or ([row.image_url] if row.image_url else [])
+        for image_url in candidates:
+            if isinstance(image_url, str) and image_url and image_url not in image_urls:
+                image_urls.append(image_url)
+    return image_urls
 
 
 async def count_news_by_topic(session: AsyncSession) -> dict[str, int]:
@@ -781,6 +800,8 @@ async def create_draft(
     image_file_id: str | None = None,
     created_by_client_id: int | None = None,
     source: str = "generated",
+    image_urls: list[str] | None = None,
+    image_file_ids: list[str] | None = None,
 ) -> int:
     drafts_limit = await session.scalar(
         select(m.ChannelSetting.drafts_limit)
@@ -807,13 +828,22 @@ async def create_draft(
     if (pending_count or 0) >= drafts_limit:
         raise DraftLimitExceeded(f"Pending draft limit reached for channel {channel_id}")
 
+    normalized_image_urls = list(dict.fromkeys(image_urls or []))
+    if image_url and image_url not in normalized_image_urls:
+        normalized_image_urls.insert(0, image_url)
+    normalized_image_file_ids = list(dict.fromkeys(image_file_ids or []))
+    if image_file_id and image_file_id not in normalized_image_file_ids:
+        normalized_image_file_ids.insert(0, image_file_id)
+
     draft = m.Draft(
         channel_id=channel_id,
         cluster_id=cluster_id,
         version=1,
         text=text,
-        image_url=image_url,
-        image_file_id=image_file_id,
+        image_url=normalized_image_urls[0] if normalized_image_urls else None,
+        image_urls=normalized_image_urls or None,
+        image_file_id=normalized_image_file_ids[0] if normalized_image_file_ids else None,
+        image_file_ids=normalized_image_file_ids or None,
         created_by_client_id=created_by_client_id,
         source=source,
         status="pending",
@@ -1043,6 +1073,8 @@ async def update_draft_cas(
     draft_id: int,
     text: str | None = None,
     image_file_id: str | None = None,
+    image_file_ids: list[str] | None = None,
+    image_urls: list[str] | None = None,
 ) -> bool:
     values: dict[str, Any] = {
         "version": m.Draft.version + 1,
@@ -1050,8 +1082,17 @@ async def update_draft_cas(
     }
     if text is not None:
         values["text"] = text
-    if image_file_id is not None:
+    if image_file_ids is not None:
+        normalized_file_ids = list(dict.fromkeys(image_file_ids))
+        values["image_file_ids"] = normalized_file_ids or None
+        values["image_file_id"] = normalized_file_ids[0] if normalized_file_ids else None
+    elif image_file_id is not None:
         values["image_file_id"] = image_file_id
+        values["image_file_ids"] = [image_file_id]
+    if image_urls is not None:
+        normalized_urls = list(dict.fromkeys(image_urls))
+        values["image_urls"] = normalized_urls or None
+        values["image_url"] = normalized_urls[0] if normalized_urls else None
 
     result = await session.execute(
         update(m.Draft)

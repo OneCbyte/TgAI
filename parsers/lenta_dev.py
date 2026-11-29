@@ -81,6 +81,11 @@ class LentaDevParser:
                         title=match.get("title", "Без заголовка"),
                         body=None,
                         image_url=match.get("image_url"),
+                        image_urls=(
+                            match.get("image_urls")
+                            or match.get("images")
+                            or match.get("image_url")
+                        ),
                         published_at=published_at,
                         fetched_at=utcnow(),
                     )

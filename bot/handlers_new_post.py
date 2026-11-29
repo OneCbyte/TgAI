@@ -53,7 +53,7 @@ async def cmd_new_post(message: types.Message, state: FSMContext) -> None:
         new_post_channel_id=channel.id,
         new_post_channel_label=channel_label,
         new_post_text_parts=[],
-        new_post_image_file_id=None,
+        new_post_image_file_ids=[],
     )
     await state.set_state(NewPostStates.collecting_content)
     await message.answer(
@@ -78,10 +78,14 @@ async def collect_new_post_content(
         return
 
     text_parts = data.get("new_post_text_parts", [])
-    image_file_id = data.get("new_post_image_file_id")
+    image_file_ids = data.get("new_post_image_file_ids", [])
+    if not image_file_ids and data.get("new_post_image_file_id"):
+        image_file_ids = [data["new_post_image_file_id"]]
 
     if message.photo:
         image_file_id = message.photo[-1].file_id
+        if image_file_id not in image_file_ids:
+            image_file_ids.append(image_file_id)
         content = message.caption
     else:
         content = message.text
@@ -98,10 +102,14 @@ async def collect_new_post_content(
 
     await state.update_data(
         new_post_text_parts=text_parts,
-        new_post_image_file_id=image_file_id,
+        new_post_image_file_ids=image_file_ids,
     )
     text_summary = f"Текста: {len(text_parts)} фрагм." if text_parts else "Текст не добавлен"
-    image_summary = "фото добавлено" if image_file_id else "фото не добавлено"
+    image_summary = (
+        f"добавлено фото: {len(image_file_ids)}"
+        if image_file_ids
+        else "фото не добавлено"
+    )
     await message.answer(
         f"Канал «{channel_title}»: принято — {text_summary}, {image_summary}. "
         "Можешь отправить ещё или нажать «Готово».",
@@ -128,9 +136,11 @@ async def finish_new_post(
     channel_id = data.get("new_post_channel_id")
     channel_title = data.get("new_post_channel_label", "текущий канал")
     text = "\n\n".join(data.get("new_post_text_parts", []))
-    image_file_id = data.get("new_post_image_file_id")
+    image_file_ids = data.get("new_post_image_file_ids", [])
+    if not image_file_ids and data.get("new_post_image_file_id"):
+        image_file_ids = [data["new_post_image_file_id"]]
 
-    if not text.strip() and not image_file_id:
+    if not text.strip() and not image_file_ids:
         await callback.answer(
             f"Канал «{channel_title}»: добавь текст или фото перед завершением",
             show_alert=True,
@@ -184,7 +194,7 @@ async def finish_new_post(
                 channel_id,
                 cluster_id=None,
                 text=text,
-                image_file_id=image_file_id,
+                image_file_ids=image_file_ids,
                 created_by_client_id=client_id,
                 source="manual",
             )

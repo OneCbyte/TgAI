@@ -283,6 +283,8 @@ async def receive_draft_content(
             draft_id,
             text=new_text if new_text.strip() else None,
             image_file_id=image_file_id,
+            image_file_ids=[image_file_id] if image_file_id else [],
+            image_urls=[],
         )
         if not updated:
             await session.rollback()
