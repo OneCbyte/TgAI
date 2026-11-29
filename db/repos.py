@@ -1,10 +1,10 @@
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from contracts.news import NewsItem
 from db.models import (
     Client,
     Draft,
@@ -14,18 +14,6 @@ from db.models import (
     Source,
     Topic,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class NewsItem:
-    source_code: str
-    external_id: str
-    topic_code: str
-    url: str | None
-    title: str
-    body: str | None
-    image_url: str | None
-    published_at: datetime | None
 
 
 async def upsert_client(
@@ -59,10 +47,10 @@ async def upsert_client(
 
 async def upsert_news_item(session: AsyncSession, news_item: NewsItem) -> bool:
     source_id = await session.scalar(
-        select(Source.id).where(Source.code == news_item.source_code)
+        select(Source.id).where(Source.code == news_item.source_code.value)
     )
     if source_id is None:
-        raise ValueError(f"Unknown source code: {news_item.source_code}")
+        raise ValueError(f"Unknown source code: {news_item.source_code.value}")
 
     topic_id = await session.scalar(
         select(Topic.id).where(Topic.code == news_item.topic_code)
@@ -70,12 +58,12 @@ async def upsert_news_item(session: AsyncSession, news_item: NewsItem) -> bool:
     if topic_id is None:
         raise ValueError(f"Unknown topic code: {news_item.topic_code}")
 
-    fetched_at = datetime.utcnow()
+    fetched_at = news_item.fetched_at
     statement = mysql_insert(NewsItemModel).values(
         source_id=source_id,
         topic_id=topic_id,
         external_id=news_item.external_id,
-        dedup_hash=None,
+        dedup_hash=news_item.dedup_hash(),
         url=news_item.url,
         title=news_item.title,
         body=news_item.body,
