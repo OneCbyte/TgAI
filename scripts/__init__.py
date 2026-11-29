@@ -1,0 +1,1 @@
+"""Standalone project scripts package."""

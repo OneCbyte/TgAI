@@ -1,0 +1,231 @@
+@startuml
+title TgAI — финальная физическая ERD v3.1 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 4
+entity "clients" as clients {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+tg_user_id : BIGINT <<UK>>
+tg_chat_id : BIGINT
+username : VARCHAR(64) NULL
+first_name : VARCHAR(128) NULL
+language_code : CHAR(2) = 'ru'
+timezone : VARCHAR(64) = 'Europe/Moscow'
+is_bot_blocked : TINYINT(1) = 0
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
+}
+entity "channels" as channels {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+client_id : BIGINT UNSIGNED <<FK clients>>
+tg_channel_id : BIGINT <<UK>>
+username : VARCHAR(64) NULL
+title : VARCHAR(255) NULL
+status : ENUM('active','paused_no_rights','removed','deleted')
+rights_checked_at : DATETIME(3) NULL
+posts_count : INT UNSIGNED = 0
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
+..
+IX(client_id), IX(status)
+}
+entity "channel_settings" as settings {
+channel_id : BIGINT UNSIGNED <<PK, FK channels>>
+--
+mode : ENUM('manual','auto') = 'manual'
+collect_interval_sec : INT UNSIGNED = 60  [CHECK >= 30]
+generate_interval_sec : INT UNSIGNED = 900  [CHECK >= 300]
+quiet_enabled : TINYINT(1) = 0
+quiet_from : TIME NULL
+quiet_to : TIME NULL
+drafts_limit : TINYINT UNSIGNED = 10
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
+..
+CHECK: quiet_from и quiet_to — оба NULL или оба заданы
+}
+entity "topics" as topics {
+id : INT UNSIGNED AI <<PK>>
+--
+code : VARCHAR(64) <<UK>>
+name_ru : VARCHAR(128)
+section : ENUM('news') = 'news'  [резерв под разделы]
+lenta_rubric : VARCHAR(64) NULL
+sort_order : SMALLINT = 0
+is_active : TINYINT(1) = 1
+last_collected_at : DATETIME(3) NULL
+}
+entity "channel_topics" as chtopics {
+channel_id : BIGINT UNSIGNED <<PK, FK channels>>
+topic_id : INT UNSIGNED <<PK, FK topics>>
+..
+IX(topic_id)
+}
+entity "sources" as sources {
+id : TINYINT UNSIGNED AI <<PK>>
+--
+code : VARCHAR(32) <<UK>>  'lenta' | 'tg_preset' | 'news_tbd'
+kind : ENUM('web_api','telegram','tbd')
+is_enabled : TINYINT(1) = 1
+}
+entity "preset_channels" as preset {
+id : INT UNSIGNED AI <<PK>>
+--
+tg_username : VARCHAR(64) <<UK>>
+tg_channel_id : BIGINT NULL <<UK>>
+title : VARCHAR(255) NULL
+is_active : TINYINT(1) = 1
+}
+entity "preset_channel_topics" as ptopics {
+preset_channel_id : INT UNSIGNED <<PK, FK preset_channels>>
+topic_id : INT UNSIGNED <<PK, FK topics>>
+..
+IX(topic_id)
+}
+entity "jobs" as jobs {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+channel_id : BIGINT UNSIGNED <<UK, FK channels>>
+arq_job_id : VARCHAR(64) NULL <<UK>>
+status : ENUM('scheduled','running','paused','error')
+next_run_at : DATETIME(3) NULL
+last_run_at : DATETIME(3) NULL
+consecutive_failures : TINYINT UNSIGNED = 0
+last_error : VARCHAR(512) NULL
+error_notified_at : DATETIME(3) NULL
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
+..
+IX(status, next_run_at)
+}
+entity "news_items" as news {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+source_id : TINYINT UNSIGNED <<FK sources>>
+topic_id : INT UNSIGNED <<FK topics>>
+external_id : VARCHAR(191)
+dedup_hash : CHAR(64) ascii_bin NULL
+url : VARCHAR(2048) NULL
+title : VARCHAR(512)
+body : MEDIUMTEXT NULL
+image_url : VARCHAR(2048) NULL
+tg_file_id : VARCHAR(128) NULL
+published_at : DATETIME(3) NULL
+fetched_at : DATETIME(3)
+expires_at : DATETIME(3)  [TTL 72 ч]
+status : ENUM('new','clustered','expired')
+cluster_id : BIGINT UNSIGNED NULL <<FK event_clusters, SET NULL>>
+..
+UK(source_id, external_id)
+IX(topic_id, status, published_at)
+IX(cluster_id), IX(expires_at), IX(dedup_hash)
+}
+entity "event_clusters" as event_clusters {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+topic_id : INT UNSIGNED <<FK topics>>
+fingerprint : CHAR(64) ascii_bin <<UK>>
+summary : VARCHAR(1024)
+facts : JSON NULL
+status : ENUM('fresh','expired') = 'fresh'
+created_at : DATETIME(3)
+expires_at : DATETIME(3)  [TTL 48 ч]
+..
+IX(topic_id, status, created_at), IX(expires_at)
+}
+entity "drafts" as drafts {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+channel_id : BIGINT UNSIGNED <<FK channels>>
+cluster_id : BIGINT UNSIGNED NULL <<FK event_clusters, SET NULL>>
+version : INT UNSIGNED = 1
+text : MEDIUMTEXT  [plain text, HTML рендерится при отправке]
+image_url : VARCHAR(2048) NULL
+image_file_id : VARCHAR(128) NULL
+status : ENUM('pending','approved','rejected','published','expired')
+preview_message_id : BIGINT NULL
+scheduled_for : DATETIME(3) NULL  [резерв, MVP не использует]
+created_at : DATETIME(3)  [pending TTL 24 ч]
+updated_at : DATETIME(3)
+decided_at : DATETIME(3) NULL
+..
+UK(channel_id, cluster_id)
+IX(channel_id, status)
+}
+entity "publications" as pubs {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+draft_id : BIGINT UNSIGNED <<UK, FK drafts>>
+channel_id : BIGINT UNSIGNED <<FK channels>>
+status : ENUM('sending','sent','failed') = 'sending'
+tg_message_id : BIGINT NULL
+published_at : DATETIME(3) NULL
+error : VARCHAR(512) NULL
+..
+UK(channel_id, tg_message_id)
+IX(channel_id, published_at)
+}
+entity "notification_log" as notif {
+id : BIGINT UNSIGNED AI <<PK>>
+--
+client_id : BIGINT UNSIGNED <<FK clients>>
+channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
+kind : ENUM('rights_lost','bot_removed','channel_deleted','gen_failed','reactivated','published')
+payload : JSON NULL
+created_at : DATETIME(3)
+..
+IX(client_id, created_at)
+}
+clients ||--o{ channels
+channels ||--|| settings
+channels ||--o{ chtopics
+topics ||--o{ chtopics
+channels ||--o| jobs
+sources ||--o{ news
+topics ||--o{ news
+event_clusters |o--o{ news
+topics ||--o{ event_clusters
+channels ||--o{ drafts
+event_clusters |o--o{ drafts
+drafts ||--o| pubs
+channels ||--o{ pubs
+clients ||--o{ notif
+channels |o--o{ notif
+preset ||--o{ ptopics
+topics ||--o{ ptopics
+note bottom of jobs
+  job = ГЕНЕРАЦИОННЫЙ (на канал).
+  Сбор — один глобальный ARQ-cron каждые 30 с:
+  топик созревает, когда now - last_collected_at
+  >= MIN(collect_interval_sec активных подписчиков).
+  Пол на источник — в Redis (lenta 30-60с, t.me/s 2-5мин).
+end note
+note bottom of news
+  Дедуп: UK(source_id, external_id) + INSERT IGNORE.
+  Чистка: ARQ-cron раз в час, батчами по 1000:
+  news_items / event_clusters — DELETE по expires_at.
+end note
+note bottom of drafts
+  Инварианты (не выразить CHECK'ом):
+pending на канал <= drafts_limit: транзакция приложения
+UK(channel_id, cluster_id): событие не предлагается
+каналу повторно (даже после Reject)
+по TTL гасим ТОЛЬКО pending -> expired;
+rejected / published не удаляем (иначе UK-защита протечёт)
+FSM редактирования — в Redis, не в MySQL
+end note
+note bottom of pubs
+  Анти-дубль постинга: UK(draft_id) +
+  двухфазная запись sending -> sent.
+  posts_count++ в одной транзакции с sent.
+end note
+note as policies
+  ON DELETE:
+  clients -> channels: CASCADE
+  channels -> settings / channel_topics / jobs / drafts / publications: CASCADE
+  event_clusters -> news_items.cluster_id / drafts.cluster_id: SET NULL
+  channels -> notification_log.channel_id: SET NULL
+end note
+@enduml
