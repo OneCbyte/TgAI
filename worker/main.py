@@ -7,11 +7,9 @@ from arq.connections import RedisSettings
 from config import settings
 from db import repos
 from db.session import make_engine, make_session_factory
-from split.stub import SplitStub
 
 
 logger = logging.getLogger(__name__)
-split_impl = SplitStub()
 
 
 def _redis_settings() -> RedisSettings:
@@ -29,6 +27,9 @@ async def on_startup(ctx: dict) -> None:
     engine = make_engine()
     ctx["engine"] = engine
     ctx["session_factory"] = make_session_factory(engine)
+    from split.dev import DevSplit
+
+    ctx["split"] = DevSplit(ctx["session_factory"])
 
 
 async def on_shutdown(ctx: dict) -> None:
@@ -37,6 +38,7 @@ async def on_shutdown(ctx: dict) -> None:
 
 async def tick_collector(ctx: dict) -> None:
     session_factory = ctx["session_factory"]
+    split = ctx["split"]
     async with session_factory() as session:
         try:
             ripe_topics = await repos.get_ripe_topics(session)
@@ -51,8 +53,8 @@ async def tick_collector(ctx: dict) -> None:
 
         for topic_code in ripe_topics:
             try:
-                new_count = await split_impl.collect(topic_code)
-                cluster_count = await split_impl.cluster(topic_code)
+                new_count = await split.collect(topic_code)
+                cluster_count = await split.cluster(topic_code)
                 await repos.update_topic_last_collected(session, topic_code)
                 await session.commit()
                 logger.info(

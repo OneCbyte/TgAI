@@ -185,6 +185,15 @@ async def get_channel_topic_codes(
     return list(result.all())
 
 
+async def get_topic_by_code(
+    session: AsyncSession,
+    topic_code: str,
+) -> m.Topic | None:
+    return await session.scalar(
+        select(m.Topic).where(m.Topic.code == topic_code)
+    )
+
+
 async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
     source_code = item.source_code.value
     source_id = await session.scalar(
@@ -560,6 +569,7 @@ __all__ = [
     "save_settings",
     "set_channel_topics",
     "get_channel_topic_codes",
+    "get_topic_by_code",
     "upsert_news_item",
     "get_new_items",
     "count_news_by_topic",
