@@ -224,3 +224,4 @@ python -m pytest tests/test_repos.py -v
 - Заглушки, владельцы и правила замены — `STUBS.md`.
 - Redis-ключи и их владельцы — `docs/REDIS_KEYS.md`.
 - Диаграммы процесса и схемы — в `uml_diagrams/`.
+
