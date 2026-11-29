@@ -7,6 +7,7 @@ from arq.connections import RedisSettings
 from config import settings
 from db import repos
 from db.session import make_engine, make_session_factory
+from worker.generation import tick_generator
 
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,13 @@ async def on_startup(ctx: dict) -> None:
     from split.dev import DevSplit
 
     ctx["split"] = DevSplit(ctx["session_factory"])
+
+    if settings.use_stubs:
+        from llm.mock import MockLLMClient
+
+        ctx["llm"] = MockLLMClient()
+    else:
+        raise NotImplementedError("реальный DeepSeek-клиент добавит Миша")
 
 
 async def on_shutdown(ctx: dict) -> None:
@@ -88,6 +96,7 @@ class WorkerSettings:
     functions = []
     cron_jobs = [
         cron(tick_collector, second={0, 30}, run_at_startup=True),
+        cron(tick_generator, second={15, 45}),
         cron(cleanup_ttl, minute={0}),
     ]
     on_startup = on_startup

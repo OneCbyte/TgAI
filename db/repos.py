@@ -552,6 +552,29 @@ async def upsert_job(
     return job_id
 
 
+async def get_channels_due_for_generation(
+    session: AsyncSession,
+) -> list[dict]:
+    now = utcnow()
+    result = await session.execute(
+        select(
+            m.Channel.id.label("channel_id"),
+            m.ChannelSetting.generate_interval_sec,
+            m.ChannelSetting.drafts_limit,
+            m.ChannelSetting.mode,
+        )
+        .select_from(m.Channel)
+        .join(m.Job, m.Job.channel_id == m.Channel.id)
+        .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
+        .where(
+            m.Channel.status == "active",
+            m.Job.status == "scheduled",
+            or_(m.Job.next_run_at.is_(None), m.Job.next_run_at <= now),
+        )
+    )
+    return [dict(row._mapping) for row in result.all()]
+
+
 async def set_job_status(
     session: AsyncSession,
     channel_id: int,
@@ -611,5 +634,6 @@ __all__ = [
     "create_publication_sending",
     "mark_publication_sent",
     "upsert_job",
+    "get_channels_due_for_generation",
     "set_job_status",
 ]

@@ -44,6 +44,7 @@ async def main() -> None:
                 channel_id,
                 ["russia", "economy"],
             )
+            await repos.upsert_job(session, channel_id, status="scheduled")
             await session.commit()
 
         print(f"Тестовый канал готов: channel_id={channel_id}")

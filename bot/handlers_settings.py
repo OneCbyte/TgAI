@@ -21,10 +21,17 @@ async def toggle_topic(callback: types.CallbackQuery, state: FSMContext) -> None
     data = await state.get_data()
     selected = set(data.get("topics", []))
 
-    if topic_code in selected:
-        selected.remove(topic_code)
+    if topic_code == "all":
+        if topic_code in selected:
+            selected.remove(topic_code)
+        else:
+            selected = {topic_code}
     else:
-        selected.add(topic_code)
+        selected.discard("all")
+        if topic_code in selected:
+            selected.remove(topic_code)
+        else:
+            selected.add(topic_code)
     await state.update_data(topics=list(selected))
 
     async with session_factory() as session:
