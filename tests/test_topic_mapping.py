@@ -1,5 +1,9 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
+from bot import handlers_connect
 from contracts.news import NewsItem, NewsSource
 from db import repos
 from db.session import utcnow
@@ -85,6 +89,62 @@ async def test_list_topic_sources_and_source_topics(session_factory):
             entry["topic_code"] == "russia" and entry["rubric_code"] == "1"
             for entry in source_topics
         )
+
+
+@pytest.mark.asyncio
+async def test_get_active_topics_hides_aliases(session_factory):
+    async with session_factory() as session:
+        topics = await repos.get_active_topics(session)
+        await session.commit()
+
+    codes = {topic.code for topic in topics}
+    assert "economy" not in codes
+    assert "tech" not in codes
+    assert "security" not in codes
+    assert "economics" in codes
+    assert "science" in codes
+    assert "ussr" in codes
+
+
+@pytest.mark.asyncio
+async def test_start_settings_marks_existing_topics(
+    session_factory, make_channel, monkeypatch
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=970001, tg_channel_id=-100970000001
+        )
+        await repos.set_channel_topics(
+            session,
+            channel.id,
+            ["russia", "economy"],
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(handlers_connect, "session_factory", session_factory)
+    state = AsyncMock()
+    state.update_data = AsyncMock()
+    state.set_state = AsyncMock()
+    message = SimpleNamespace(answer=AsyncMock())
+
+    await handlers_connect._start_settings(
+        message, state, channel_id, "Test channel"
+    )
+
+    keyboard = message.answer.await_args.kwargs["reply_markup"]
+    buttons = {
+        button.callback_data: button.text
+        for row in keyboard.inline_keyboard
+        for button in row
+    }
+    assert buttons["topic:russia"].startswith("✅")
+    assert buttons["topic:economics"].startswith("✅")
+    assert "topic:economy" not in buttons
+    assert state.update_data.await_args.kwargs["topics"] == [
+        "russia",
+        "economics",
+    ]
 
 
 @pytest.mark.asyncio

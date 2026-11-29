@@ -1,5 +1,5 @@
 @startuml
-title TgAI — финальная физическая ERD v3.3 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
+title TgAI — финальная физическая ERD v3.4 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
 hide circle
 skinparam linetype ortho
 skinparam roundcorner 4
@@ -64,7 +64,13 @@ generate_interval_sec : INT UNSIGNED = 900  [CHECK >= 300]
 quiet_enabled : TINYINT(1) = 0
 quiet_from : TIME NULL
 quiet_to : TIME NULL
-drafts_limit : TINYINT UNSIGNED = 10
+drafts_limit : TINYINT UNSIGNED = 50
+post_length : ENUM('short','medium','long','custom') = 'medium'
+post_length_custom : SMALLINT NULL
+post_style : ENUM('news','digest','mixed','custom') = 'news'
+post_style_prompt : TEXT NULL
+post_emotion : ENUM('neutral','aggressive','melancholic','cheerful','custom') = 'neutral'
+post_emotion_prompt : TEXT NULL
 created_at : DATETIME(3)
 updated_at : DATETIME(3)
 ..
@@ -154,6 +160,14 @@ UK(source_id, external_id)
 IX(topic_id, status, published_at)
 IX(cluster_id), IX(expires_at), IX(dedup_hash)
 }
+entity "image_cache" as image_cache {
+id : BIGINT UNSIGNED AI <<PK>>
+url_hash : CHAR(64) ascii_bin <<UK>>
+url : VARCHAR(2048)
+tg_file_id : VARCHAR(128)
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
+}
 entity "event_clusters" as event_clusters {
 id : BIGINT UNSIGNED AI <<PK>>
 topic_id : INT UNSIGNED <<FK topics>>
@@ -207,6 +221,8 @@ status : ENUM('sending','sent','failed') = 'sending'
 tg_message_id : BIGINT NULL
 published_at : DATETIME(3) NULL
 error : VARCHAR(512) NULL
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
 ..
 UK(channel_id, tg_message_id)
 IX(channel_id, published_at)
@@ -215,7 +231,7 @@ entity "notification_log" as notif {
 id : BIGINT UNSIGNED AI <<PK>>
 client_id : BIGINT UNSIGNED <<FK clients>>
 channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
-kind : ENUM('rights_lost','bot_removed','channel_deleted','gen_failed','reactivated','published')
+kind : ENUM('rights_lost','bot_removed','channel_deleted','gen_failed','reactivated','published','publish_stale')
 payload : JSON NULL
 created_at : DATETIME(3)
 ..
@@ -256,11 +272,11 @@ note bottom of jobs
   Сбор — один глобальный ARQ-cron каждые 30 с:
   топик созревает, когда now - last_collected_at
   >= MIN(collect_interval_sec активных подписчиков).
-  Пол на источник — в Redis (lenta 30-60с, t.me/s 2-5мин).
+  Пол на источник — в Redis (план: lenta 30-60с, t.me/s 2-5мин).
 end note
 note bottom of news
   Дедуп: UK(source_id, external_id) + INSERT IGNORE.
-  Чистка: ARQ-cron раз в час, батчами по 1000:
+  Чистка: ARQ-cron раз в час:
   news_items / event_clusters — DELETE по expires_at.
 end note
 note bottom of drafts

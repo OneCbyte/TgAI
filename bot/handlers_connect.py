@@ -67,18 +67,31 @@ async def _start_settings(
     channel_id: int,
     channel_label: str,
 ) -> None:
-    await state.update_data(
-        channel_id=channel_id,
-        channel_label=channel_label,
-    )
     await state.set_state(SettingsStates.choosing_topics)
 
     async with session_factory() as session:
         topics = await repos.get_active_topics(session)
+        active_codes = {topic.code for topic in topics}
+        raw_codes = await repos.get_channel_topic_codes(session, channel_id)
+        selected_codes = []
+        for code in raw_codes:
+            resolved = repos.resolve_topic_code(code)
+            if resolved in active_codes and resolved not in selected_codes:
+                selected_codes.append(resolved)
+        await session.commit()
+
+    await state.update_data(
+        channel_id=channel_id,
+        channel_label=channel_label,
+        topics=selected_codes,
+    )
 
     await message.answer(
         f"Настраиваем активный канал «{channel_label}». Выбери темы (можно несколько):",
-        reply_markup=topics_keyboard(selected_codes=set(), topics=topics),
+        reply_markup=topics_keyboard(
+            selected_codes=set(selected_codes),
+            topics=topics,
+        ),
     )
 
 
@@ -179,6 +192,9 @@ async def cmd_start(message: types.Message) -> None:
         "/connect — подключить канал и настроить его\n"
         "/list — каналы и выбор текущего\n"
         "/settings — настройки текущего канала\n"
+        "/length — длина поста\n"
+        "/style — оформление поста\n"
+        "/emotions — эмоциональный тон\n"
         "/status — состояние текущего канала\n"
         "/new_post — создать черновик для согласования\n"
         "/notifications — настроить личные уведомления\n"
@@ -861,7 +877,14 @@ async def cmd_status(message: types.Message) -> None:
             generate_interval_sec = (
                 channel_settings.generate_interval_sec if channel_settings else 900
             )
-            drafts_limit = channel_settings.drafts_limit if channel_settings else 10
+            drafts_limit = channel_settings.drafts_limit if channel_settings else 50
+            post_length = (
+                channel_settings.post_length if channel_settings else "medium"
+            )
+            post_style = channel_settings.post_style if channel_settings else "news"
+            post_emotion = (
+                channel_settings.post_emotion if channel_settings else "neutral"
+            )
             approvals_notifications = (
                 "включены" if membership.notify_approvals else "выключены"
             )
@@ -876,6 +899,7 @@ async def cmd_status(message: types.Message) -> None:
                 f"Сбор: {collect_interval_sec} сек, генерация: "
                 f"{generate_interval_sec} сек\n"
                 f"Черновики: {pending}/{drafts_limit}\n"
+                f"Длина: {post_length}, стиль: {post_style}, тон: {post_emotion}\n"
                 f"Опубликовано постов: {channel.posts_count}\n"
                 f"Уведомления о согласованиях: {approvals_notifications}\n"
                 f"Уведомления о публикациях: {publication_notifications}"

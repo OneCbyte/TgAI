@@ -21,5 +21,11 @@ class SettingsStates(StatesGroup):
     choosing_quiet = State()
 
 
+class ContentStates(StatesGroup):
+    waiting_length_custom = State()
+    waiting_style_prompt = State()
+    waiting_emotion_prompt = State()
+
+
 class EditDraft(StatesGroup):
     waiting_content = State()

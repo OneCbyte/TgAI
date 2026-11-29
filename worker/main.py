@@ -5,8 +5,10 @@ from arq import cron
 from arq.connections import RedisSettings
 
 from config import settings
+from db import models as m
 from db import repos
-from db.session import make_engine, make_session_factory
+from db.session import make_engine, make_session_factory, utcnow
+from notifications import notify_chat
 from worker.generation import tick_generator
 from worker.publishing import publish_draft
 
@@ -110,12 +112,46 @@ async def cleanup_ttl(ctx: dict) -> None:
     )
 
 
+async def recover_stale_publications(ctx: dict) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        stale = await repos.fail_stale_publications(
+            session,
+            older_than_minutes=15,
+        )
+        for item in stale:
+            session.add(
+                m.NotificationLog(
+                    client_id=item["owner_client_id"],
+                    channel_id=item["channel_id"],
+                    kind="publish_stale",
+                    payload={"draft_id": item["draft_id"]},
+                    created_at=utcnow(),
+                )
+            )
+        await session.commit()
+
+    for item in stale:
+        if item["owner_chat_id"] is None:
+            continue
+        await notify_chat(
+            ctx["bot"],
+            item["owner_chat_id"],
+            f"⚠️ Публикация черновика {item['draft_id']} зависла "
+            "и помечена failed. Проверьте канал.",
+        )
+
+    if stale:
+        logger.warning("stale publications found: %s", len(stale))
+
+
 class WorkerSettings:
     functions = [publish_draft]
     cron_jobs = [
         cron(tick_collector, second={0, 30}, run_at_startup=True),
         cron(tick_generator, second={15, 45}),
         cron(cleanup_ttl, minute={0}),
+        cron(recover_stale_publications, minute=set(range(0, 60, 5))),
     ]
     on_startup = on_startup
     on_shutdown = on_shutdown

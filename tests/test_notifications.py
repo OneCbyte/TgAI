@@ -96,9 +96,21 @@ async def test_author_and_members_deduplicated(session_factory, make_channel, ma
     assert chats == [AUTHOR_CHAT, MEMBER_CHAT]
 
 
-@pytest.mark.skip(
-    reason="подавление уведомлений по decided_by IS NULL не реализовано "
-    "в list_publication_notification_chats — требует решения по спецификации"
-)
-async def test_decided_by_suppression_not_implemented():
-    pass
+@pytest.mark.asyncio
+async def test_decided_by_does_not_change_recipients(
+    session_factory, make_channel, make_client
+):
+    channel_id, author_id = await _setup(
+        session_factory, make_channel, make_client, notify=0
+    )
+    async with session_factory() as session:
+        chats = await repos.list_publication_notification_chats(
+            session,
+            channel_id,
+            author_client_id=author_id,
+            include_author=True,
+        )
+        await session.commit()
+
+    # Current matrix: manual author always + members with notify_publications=1.
+    assert chats == [AUTHOR_CHAT]

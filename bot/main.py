@@ -9,6 +9,7 @@ from aiogram.fsm.storage.redis import RedisStorage
 from bot import (
     handlers_chat_member,
     handlers_connect,
+    handlers_content,
     handlers_drafts,
     handlers_new_post,
     handlers_settings,
@@ -31,6 +32,9 @@ BOT_COMMANDS = [
     BotCommand(command="connect", description="Подключить канал"),
     BotCommand(command="list", description="Каналы и выбор текущего"),
     BotCommand(command="settings", description="Настройки текущего канала"),
+    BotCommand(command="length", description="Длина поста"),
+    BotCommand(command="style", description="Оформление поста"),
+    BotCommand(command="emotions", description="Эмоциональный тон"),
     BotCommand(command="status", description="Статус текущего канала"),
     BotCommand(command="new_post", description="Создать черновик поста"),
     BotCommand(command="notifications", description="Ваши уведомления"),
@@ -47,6 +51,7 @@ dp = Dispatcher(storage=storage)
 
 dp.include_router(handlers_connect.router)
 dp.include_router(handlers_settings.router)
+dp.include_router(handlers_content.router)
 dp.include_router(handlers_drafts.router)
 dp.include_router(handlers_new_post.router)
 dp.include_router(handlers_chat_member.router)

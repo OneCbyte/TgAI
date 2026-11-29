@@ -52,6 +52,19 @@ async def test_news_dedup_by_source_external(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_default_drafts_limit_is_50(session_factory, make_client):
+    async with session_factory() as session:
+        client_id = await make_client(session, tg_user_id=810105)
+        channel_id = await repos.bind_channel(
+            session, client_id, -100810000105
+        )
+        await repos.save_settings(session, channel_id, mode="manual")
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.drafts_limit == 50
+
+
+@pytest.mark.asyncio
 async def test_pick_fresh_cluster_skips_used(session_factory, make_channel, make_cluster):
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=810101, tg_channel_id=-100810000101)

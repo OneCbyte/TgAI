@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta
+import hashlib
 import secrets
 from typing import Any
 
@@ -511,6 +512,15 @@ async def save_settings(
     quiet_from: time | None = None,
     quiet_to: time | None = None,
     drafts_limit: int | None = None,
+    post_length: str | None = None,
+    post_length_custom: int | None = None,
+    post_style: str | None = None,
+    post_style_prompt: str | None = None,
+    post_emotion: str | None = None,
+    post_emotion_prompt: str | None = None,
+    clear_post_length_custom: bool = False,
+    clear_post_style_prompt: bool = False,
+    clear_post_emotion_prompt: bool = False,
 ) -> None:
     settings_values = {
         "mode": mode,
@@ -520,10 +530,22 @@ async def save_settings(
         "quiet_from": quiet_from,
         "quiet_to": quiet_to,
         "drafts_limit": drafts_limit,
+        "post_length": post_length,
+        "post_length_custom": post_length_custom,
+        "post_style": post_style,
+        "post_style_prompt": post_style_prompt,
+        "post_emotion": post_emotion,
+        "post_emotion_prompt": post_emotion_prompt,
     }
     provided_values = {
         key: value for key, value in settings_values.items() if value is not None
     }
+    if clear_post_length_custom:
+        provided_values["post_length_custom"] = None
+    if clear_post_style_prompt:
+        provided_values["post_style_prompt"] = None
+    if clear_post_emotion_prompt:
+        provided_values["post_emotion_prompt"] = None
 
     statement = mysql_insert(m.ChannelSetting).values(
         channel_id=channel_id,
@@ -591,20 +613,23 @@ async def get_topic_by_code(
     )
 
 
-async def get_active_topics(session: AsyncSession) -> list[m.Topic]:
-    result = await session.scalars(
-        select(m.Topic)
-        .where(m.Topic.is_active == 1)
-        .order_by(m.Topic.sort_order)
-    )
-    return list(result.all())
-
-
 TOPIC_ALIASES: dict[str, str] = {
     "economy": "economics",
     "tech": "science",
     "security": "forces",
 }
+
+
+async def get_active_topics(session: AsyncSession) -> list[m.Topic]:
+    result = await session.scalars(
+        select(m.Topic)
+        .where(
+            m.Topic.is_active == 1,
+            m.Topic.code.notin_(list(TOPIC_ALIASES)),
+        )
+        .order_by(m.Topic.sort_order)
+    )
+    return list(result.all())
 
 
 def resolve_topic_code(topic_code: str) -> str:
@@ -987,7 +1012,7 @@ async def create_draft(
             .where(m.Channel.id == channel_id)
             .with_for_update()
         )
-        drafts_limit = 10
+        drafts_limit = 50
 
     pending_count = await session.scalar(
         select(func.count(m.Draft.id))
@@ -1380,6 +1405,80 @@ async def mark_publication_sent(
     )
 
 
+async def fail_stale_publications(
+    session: AsyncSession,
+    older_than_minutes: int = 15,
+) -> list[dict]:
+    cutoff = utcnow() - timedelta(minutes=older_than_minutes)
+    result = await session.execute(
+        select(
+            m.Publication.id,
+            m.Publication.draft_id,
+            m.Publication.channel_id,
+            m.Client.id.label("owner_client_id"),
+            m.Client.tg_chat_id.label("owner_chat_id"),
+        )
+        .join(m.Channel, m.Channel.id == m.Publication.channel_id)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .where(
+            m.Publication.status == "sending",
+            m.Publication.created_at < cutoff,
+        )
+    )
+    rows = [dict(row._mapping) for row in result.all()]
+    if not rows:
+        return []
+
+    publication_ids = [row["id"] for row in rows]
+    await session.execute(
+        update(m.Publication)
+        .where(m.Publication.id.in_(publication_ids))
+        .values(status="failed", error="stale sending")
+    )
+    return rows
+
+
+def _image_url_hash(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+async def get_cached_file_ids(
+    session: AsyncSession,
+    urls: list[str],
+) -> dict[str, str]:
+    if not urls:
+        return {}
+    url_hashes = {_image_url_hash(url): url for url in urls}
+    result = await session.execute(
+        select(m.ImageCache.url, m.ImageCache.tg_file_id).where(
+            m.ImageCache.url_hash.in_(list(url_hashes))
+        )
+    )
+    return {
+        url: tg_file_id
+        for url, tg_file_id in result.all()
+        if url in urls
+    }
+
+
+async def store_image_file_id(
+    session: AsyncSession,
+    url: str,
+    tg_file_id: str,
+) -> None:
+    statement = mysql_insert(m.ImageCache).values(
+        url_hash=_image_url_hash(url),
+        url=url,
+        tg_file_id=tg_file_id,
+    )
+    statement = statement.on_duplicate_key_update(
+        url=statement.inserted.url,
+        tg_file_id=statement.inserted.tg_file_id,
+        updated_at=utcnow(),
+    )
+    await session.execute(statement)
+
+
 async def upsert_job(
     session: AsyncSession,
     channel_id: int,
@@ -1417,6 +1516,12 @@ async def get_channels_due_for_generation(
             m.ChannelSetting.quiet_enabled,
             m.ChannelSetting.quiet_from,
             m.ChannelSetting.quiet_to,
+            m.ChannelSetting.post_length,
+            m.ChannelSetting.post_length_custom,
+            m.ChannelSetting.post_style,
+            m.ChannelSetting.post_style_prompt,
+            m.ChannelSetting.post_emotion,
+            m.ChannelSetting.post_emotion_prompt,
             m.Client.timezone.label("timezone"),
         )
         .select_from(m.Channel)
@@ -1556,6 +1661,9 @@ __all__ = [
     "mark_publication_failed",
     "create_publication_sending",
     "mark_publication_sent",
+    "fail_stale_publications",
+    "get_cached_file_ids",
+    "store_image_file_id",
     "upsert_job",
     "get_channels_due_for_generation",
     "set_job_status",

@@ -57,6 +57,7 @@ async def reset_test_database(session_factory):
         # which is intentionally not part of the minimal test seed.
         for table in (
             m.SourceTopicRubric,
+            m.ImageCache,
             m.NotificationLog,
             m.DraftPreview,
             m.Publication,
@@ -102,7 +103,7 @@ def make_channel(make_client):
         tg_channel_id=-100700000001,
         title="Test channel",
         username="test_channel",
-        drafts_limit=10,
+        drafts_limit=50,
         mode="manual",
     ):
         if owner_client_id is None:

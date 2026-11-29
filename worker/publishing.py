@@ -56,7 +56,28 @@ def _draft_images(draft) -> list[str]:
     return list(dict.fromkeys([*file_ids, *image_urls]))
 
 
-async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
+async def _cache_uploaded_photos(session, urls: list[str], messages) -> None:
+    for url, message in zip(urls, messages):
+        if not isinstance(url, str) or not url.startswith("http"):
+            continue
+        photo = getattr(message, "photo", None)
+        if not photo:
+            continue
+        try:
+            file_id = photo[-1].file_id
+        except (AttributeError, IndexError):
+            continue
+        await repos.store_image_file_id(session, url, file_id)
+
+
+async def _send_post(
+    ctx: dict,
+    draft,
+    channel,
+    html_text: str,
+    mode: str,
+    session=None,
+):
     bot = ctx["bot"]
     chat_id = channel.tg_channel_id
     images = _draft_images(draft)
@@ -64,6 +85,14 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
         return await _send_with_retry(
             lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
         )
+
+    original_images = list(images)
+    if session is not None:
+        cached = await repos.get_cached_file_ids(
+            session,
+            [url for url in images if isinstance(url, str) and url.startswith("http")],
+        )
+        images = [cached.get(url, url) for url in images]
 
     caption = html_text if utf16_len(html_text) <= 1024 else None
     first_message = None
@@ -75,6 +104,7 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
 
         for offset in range(0, len(images), 10):
             batch = images[offset : offset + 10]
+            original_batch = original_images[offset : offset + 10]
             batch_caption = caption if offset == 0 else None
             if len(batch) == 1:
                 sent = [
@@ -99,6 +129,8 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
                 sent = await _send_with_retry(
                     lambda: bot.send_media_group(chat_id, media=media)
                 )
+            if session is not None:
+                await _cache_uploaded_photos(session, original_batch, sent)
             if first_message is None:
                 first_message = sent[0]
         return first_message
@@ -194,7 +226,9 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             mode = "text"
 
         try:
-            message = await _send_post(ctx, draft, channel, html_text, mode)
+            message = await _send_post(
+                ctx, draft, channel, html_text, mode, session=session
+            )
         except (TelegramForbiddenError, TelegramBadRequest) as exc:
             channel_status = _access_channel_status(exc)
             if channel_status is None:

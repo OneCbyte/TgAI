@@ -1,5 +1,5 @@
 @startuml
-title AI-ассистент TG-канала — v3 (MVP: happy path + ключевые развилки)
+title AI-ассистент TG-каналов — v3.4 (MVP: happy path + ключевые развилки)
 autonumber
 skinparam responseMessageBelowArrow true
 skinparam maxMessageSize 230
@@ -46,55 +46,67 @@ Bot -> User : Режим: авто / ручной
 User -> Bot : режим
 Bot -> User : Тихие часы? (напр. 23:00-08:00, твоя таймзона)
 User -> Bot : from/to или "выкл"
-Bot -> DB : сохранить channel_topics + channel_settings
-Bot -> ARQ : создать job(channel_id)
-note right : Смена настроек = удалить старый job\n+ создать новый (jobs.arq_job_id обновляется)
+Bot -> User : Длина: короткий / средний / длинный / свой
+User -> Bot : длина
+Bot -> User : Оформление: новостной / выжимка / смешанный / свой промпт
+User -> Bot : стиль
+Bot -> User : Тон: нейтрально / агрессивно / меланхолично / весело / свой промпт
+User -> Bot : тон
+Bot -> DB : сохранить channel_topics + channel_settings\n(mode, intervals, quiet, post_length/style/emotion)
+Bot -> ARQ : upsert job(channel_id)
+note right : Смена настроек = upsert job\n(status=scheduled, next_run_at)
 Bot -> User : "Настройка завершена, запускаю"
-== 4. Фоновый сбор — ОБЩИЙ на топик (каждые ~5 мин, не на канал!) ==
+== 4. Фоновый сбор — ОБЩИЙ на топик (не на канал) ==
 loop для каждого активного топика
-  ARQ -> Worker : collect_topic(topic_id)
+  ARQ -> Worker : collect_topic(topic_code)
+  Worker -> DB : source_topic_rubrics → (source, rubric)
   Worker -> Split : collect(topic)
-  par Лента РУ
-    Split -> Lenta : parse(topic)
+  par Lenta (сейчас)
+    Split -> Lenta : LentaParser.get_news(topic, rubric_code,\n  size=20, до 3 страниц)
     Lenta --> Split : NewsItem[]
-  else ТГ-пресет
+  else TG-пресет (план)
     Split -> TgParse : parse(topic, каналы пресета по теме)
     TgParse --> Split : NewsItem[]
-  else Источник TBD
+  else Источник TBD (заглушка)
     Split -> NewsParse : parse(topic)
-    NewsParse --> Split : 
+    NewsParse --> Split :
   end
   Split -> DB : UPSERT news_items (TTL)\nUK(source_id, external_id) — дедупликация
-  Split -> DS : кластеризация внутри топика:\n1 событие = факты из N источников (строгий JSON)
-  DS --> Split : кластеры событий
+  Split -> DB : DevSplit: наивная кластеризация\n(одна новость — один кластер)
+  note right : цель — DeepSeek strict JSON +\nфакты из N источников
   Split -> DB : INSERT event_clusters (UK fingerprint)\nUPDATE news_items SET clustered, cluster_id
 end
-note over Split, DB : Сбор и кластеризация — общие для всех каналов:\nтопик парсится и кластеризуется один раз.\nКартинки: image_url + кэш tg_file_id после первой отправки
+note over Split, DB : Сбор и кластеризация общие для каналов;\nтопики кросс-источниковые (source_topic_rubrics).\nКартинки: image_url + кэш image_cache (URL → tg_file_id)
 == 5. Цикл канала (каждые N, job на канал) ==
 loop каждые N
   ARQ -> Worker : run_channel(channel_id)
-  Worker -> DB : channel + settings + job\n(redis-lock: цикл ещё выполняется -> пропуск)
-  alt канал не active ИЛИ тихие часы
-    Worker -> Worker : пропуск цикла (генерация не тратится)
-  else ручной режим И pending-черновиков >= 10
-    Worker -> Worker : пропуск (очередь черновиков полна)
+  Worker -> Redis : SET lock:channel:{id} NX EX 120
+  alt лок уже занят
+    Worker -> Worker : пропуск (цикл уже выполняется)
   else
-    Worker -> DB : свежий кластер по темам канала,\nкоторому ещё нет черновика этого канала
-    alt нет свежих событий
-      Worker -> Worker : тихий пропуск (без спама пользователю)
-    else есть событие
-      Worker -> Gen : generate_post(cluster)
-      Gen -> DS : промпт: единый пост, без воды,\nplain text, факты только из источников
-      DS --> Gen : текст
-      Gen --> Worker : пост + картинка
-      Worker -> Worker : обрезка до лимита (UTF-16: 4096 / 1024)\n+ экранирование HTML + вёрстка
-      Worker -> DB : INSERT drafts(pending, version=1)
-      alt режим = РУЧНОЙ
-        Worker -> Bot : draft_id
-        Bot -> User : превью + [Approve] [Reject] [Редактировать]
-      else режим = АВТО
-        Worker -> DB : draft=approved (авто)
-        Worker -> ARQ : publish(draft_id)
+    Worker -> DB : channel + settings + job
+    alt канал не active ИЛИ тихие часы (clients.timezone)
+      Worker -> Worker : пропуск цикла (генерация не тратится)
+    else ручной режим И pending-черновиков >= 50
+      Worker -> Worker : пропуск (очередь черновиков полна)
+    else
+      Worker -> DB : свежий кластер по темам канала,\nкоторому ещё нет черновика этого канала
+      alt нет свежих событий
+        Worker -> Worker : тихий пропуск
+      else есть событие
+        Worker -> Gen : generate_post(cluster, settings)
+        Gen -> DS : system = роль + style + emotion + max_chars;\nuser = summary + facts
+        DS --> Gen : текст
+        Gen --> Worker : пост + картинки
+        Worker -> Worker : trim_utf16(max_chars: 400/800/1600/custom)
+        Worker -> DB : INSERT drafts(pending, version=1, image_urls)
+        alt режим = РУЧНОЙ
+          Worker -> Bot : draft_id
+          Bot -> User : превью + [Approve] [Reject] [Редактировать]
+        else режим = АВТО
+          Worker -> DB : draft=approved (авто)
+          Worker -> ARQ : publish(draft_id)
+        end
       end
     end
   end
@@ -120,23 +132,30 @@ loop до решения (TTL черновика 24 ч -> expired)
 end
 == 7. Публикация (сразу после approve; отложенные посты — резерв) ==
 ARQ -> Worker : publish(draft_id)
-Worker -> DB : INSERT publications(status=sending)\nUK(draft_id) — защита от повторного постинга
-Worker -> Bot : отправить пост
-alt есть картинка И текст <= 1024
-  Bot -> TG : sendPhoto(channel_id, caption)
+Worker -> DB : INSERT publications(status=sending, created_at)\nUK(draft_id) — защита от повторного постинга
+Worker -> DB : image_cache lookup (URL → tg_file_id)
+Worker -> Bot : отправить пост (file_id или URL)
+alt есть картинки И text <= 1024
+  Bot -> TG : sendPhoto / sendMediaGroup(channel_id, caption)
 else иначе
-  Bot -> TG : sendMessage(channel_id, <= 4096, link preview)
+  Bot -> TG : sendMessage(channel_id, <= 4096, link preview)\n  + sendPhoto/sendMediaGroup
 end
-ref over Bot, TG : 429: ждать retry_after и повторить;\nсеть/5xx: 3 попытки, backoff 30с -> 2м -> 10м
+Worker -> DB : сохранить полученные tg_file_id в image_cache
+ref over Bot, TG : 429: ждать retry_after;\nсеть/5xx: до 3 попыток, backoff 30с -> 2м -> 10м
 alt успех
   TG --> Bot : message_id
-  Bot -> DB : publication=sent + message_id;\ndraft=published; posts_count+1 (одна транзакция)
-  Bot -> User : "Пост опубликован" + ссылка\n(в АВТО — информационная копия)
+  Bot -> DB : publication=sent + message_id;\ndraft=published; posts_count+1;\nnotification_log(kind=published) — одна транзакция
+  Bot -> User : "Пост опубликован" + ссылка\n(по матрице уведомлений)
 else 403 / 400 chat not found
-  Bot -> DB : channel=paused_no_rights / deleted;\njob=paused
+  Bot -> DB : channel=paused_no_rights / deleted;\njob=paused; notification_log(rights_lost/channel_deleted)
   Bot -> User : "Нет доступа к каналу, постинг на паузе"\n+ [Перепроверить]
 end
-== 8. Очистка (раз в час) ==
+== 7.1. Восстановление зависших публикаций (каждые 5 мин) ==
+ARQ -> Worker : recover_stale_publications()
+Worker -> DB : sending старше 15 мин → failed("stale sending");\nnotification_log(kind=publish_stale)
+Worker -> User : "Публикация зависла, проверьте канал"
+== 8. Очистка TTL (раз в час) ==
 ARQ -> Worker : cleanup_ttl()
-Worker -> DB : DELETE news_items / event_clusters / drafts\nWHERE expires_at < NOW()
+Worker -> DB : DELETE news_items / event_clusters WHERE expires_at < NOW();\nUPDATE pending drafts старше 24ч → expired
+note right : rejected/published не удаляются —\nUK(channel_id, cluster_id) должен сохраняться
 @enduml

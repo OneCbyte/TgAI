@@ -135,7 +135,16 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
             await session.commit()
             return
 
-        text = await generate_post(cluster, llm_client)
+        text = await generate_post(
+            cluster,
+            llm_client,
+            post_length=info.get("post_length", "medium"),
+            post_length_custom=info.get("post_length_custom"),
+            post_style=info.get("post_style", "news"),
+            post_style_prompt=info.get("post_style_prompt"),
+            post_emotion=info.get("post_emotion", "neutral"),
+            post_emotion_prompt=info.get("post_emotion_prompt"),
+        )
         try:
             image_urls = await repos.get_cluster_image_urls(session, cluster.id)
             draft_id = await repos.create_draft(

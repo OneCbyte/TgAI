@@ -42,7 +42,7 @@ async def main() -> None:
             await repos.set_channel_topics(
                 session,
                 channel_id,
-                ["russia", "economy"],
+                ["russia", "economics"],
             )
             await repos.upsert_job(session, channel_id, status="scheduled")
             await session.commit()

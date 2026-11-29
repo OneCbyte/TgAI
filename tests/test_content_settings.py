@@ -1,0 +1,225 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from bot import handlers_content
+from bot.keyboards import emotion_keyboard, length_keyboard, style_keyboard
+from db import repos
+from gen.generate import generate_post, resolve_max_chars, utf16_len
+
+
+class FakeLLM:
+    def __init__(self, reply: str):
+        self.reply = reply
+        self.messages = []
+
+    async def chat(self, messages, **kwargs):
+        self.messages = messages
+        return self.reply
+
+
+def _callbacks(keyboard):
+    return [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    ]
+
+
+def _callback(data: str, user_id: int):
+    return SimpleNamespace(
+        data=data,
+        from_user=SimpleNamespace(id=user_id, username=None, first_name="A"),
+        message=SimpleNamespace(
+            chat=SimpleNamespace(id=user_id),
+            answer=AsyncMock(),
+            edit_text=AsyncMock(),
+        ),
+        answer=AsyncMock(),
+    )
+
+
+def test_resolve_max_chars():
+    assert resolve_max_chars("short", None) == 400
+    assert resolve_max_chars("medium", None) == 800
+    assert resolve_max_chars("long", None) == 1600
+    assert resolve_max_chars("custom", 1234) == 1234
+    assert resolve_max_chars("custom", None) == 800
+
+
+@pytest.mark.asyncio
+async def test_generate_post_applies_style_emotion_and_length():
+    llm = FakeLLM("x" * 1000)
+    cluster = SimpleNamespace(summary="Event", facts=["f1"])
+
+    text = await generate_post(
+        cluster,
+        llm,
+        post_length="short",
+        post_style="mixed",
+        post_emotion="cheerful",
+    )
+
+    system = llm.messages[0]["content"]
+    assert "эмоциональный комментарий" in system
+    assert "весёлый" in system
+    assert "400" in system
+    assert utf16_len(text) <= 400
+
+
+@pytest.mark.asyncio
+async def test_generate_post_custom_prompts():
+    llm = FakeLLM("post")
+    cluster = SimpleNamespace(summary="Event", facts=[])
+
+    await generate_post(
+        cluster,
+        llm,
+        post_style="custom",
+        post_style_prompt="МОЙ СТИЛЬ",
+        post_emotion="custom",
+        post_emotion_prompt="МОЙ ТОН",
+    )
+
+    system = llm.messages[0]["content"]
+    assert "МОЙ СТИЛЬ" in system
+    assert "МОЙ ТОН" in system
+
+
+def test_style_keyboard_delete_only_for_custom():
+    assert "style:delete_custom" in _callbacks(style_keyboard("custom", True))
+    assert "style:delete_custom" not in _callbacks(style_keyboard("news", False))
+
+
+def test_emotion_keyboard_delete_only_for_custom():
+    assert "emotion:delete_custom" in _callbacks(
+        emotion_keyboard("custom", True)
+    )
+    assert "emotion:delete_custom" not in _callbacks(
+        emotion_keyboard("neutral", False)
+    )
+
+
+def test_length_keyboard_delete_only_for_custom():
+    assert "length:delete_custom" in _callbacks(length_keyboard("custom", True))
+    assert "length:delete_custom" not in _callbacks(
+        length_keyboard("medium", False)
+    )
+
+
+@pytest.mark.asyncio
+async def test_save_and_clear_content_settings(session_factory, make_channel):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=960001, tg_channel_id=-100960000001
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            post_length="custom",
+            post_length_custom=1234,
+            post_style="custom",
+            post_style_prompt="STYLE",
+            post_emotion="custom",
+            post_emotion_prompt="EMO",
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+        assert settings.post_length == "custom"
+        assert settings.post_length_custom == 1234
+        assert settings.post_style_prompt == "STYLE"
+        assert settings.post_emotion_prompt == "EMO"
+
+        await repos.save_settings(
+            session,
+            channel.id,
+            post_length="medium",
+            clear_post_length_custom=True,
+            post_style="news",
+            clear_post_style_prompt=True,
+            post_emotion="neutral",
+            clear_post_emotion_prompt=True,
+        )
+        await session.commit()
+        await session.refresh(settings)
+        assert settings.post_length_custom is None
+        assert settings.post_style_prompt is None
+        assert settings.post_emotion_prompt is None
+
+
+@pytest.mark.asyncio
+async def test_set_length_preset_saves(
+    session_factory, make_channel, monkeypatch
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=960002, tg_channel_id=-100960000002
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(handlers_content, "session_factory", session_factory)
+    callback = _callback("length:set:short", 960002)
+
+    await handlers_content.set_length(callback, AsyncMock())
+
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.post_length == "short"
+
+
+@pytest.mark.asyncio
+async def test_delete_custom_length_resets_to_default(
+    session_factory, make_channel, monkeypatch
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=960003, tg_channel_id=-100960000003
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            post_length="custom",
+            post_length_custom=500,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(handlers_content, "session_factory", session_factory)
+    callback = _callback("length:delete_custom", 960003)
+
+    await handlers_content.delete_length_custom(callback)
+
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.post_length == "medium"
+    assert settings.post_length_custom is None
+
+
+@pytest.mark.asyncio
+async def test_receive_custom_length(session_factory, make_channel, monkeypatch):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=960004, tg_channel_id=-100960000004
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(handlers_content, "session_factory", session_factory)
+    state = AsyncMock()
+    state.clear = AsyncMock()
+    message = SimpleNamespace(
+        text="1234",
+        from_user=SimpleNamespace(id=960004, username=None, first_name="A"),
+        chat=SimpleNamespace(id=960004),
+        answer=AsyncMock(),
+    )
+
+    await handlers_content.receive_length_custom(message, state)
+
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.post_length == "custom"
+    assert settings.post_length_custom == 1234
+    state.clear.assert_awaited_once()

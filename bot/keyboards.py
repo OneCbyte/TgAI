@@ -168,3 +168,85 @@ def recheck_keyboard(channel_id: int) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def _choice_rows(prefix: str, current: str, options: list[tuple[str, str]]):
+    return [
+        [
+            InlineKeyboardButton(
+                text=("✅ " if current == value else "") + label,
+                callback_data=f"{prefix}:set:{value}",
+            )
+        ]
+        for label, value in options
+    ]
+
+
+def length_keyboard(current: str, has_custom: bool) -> InlineKeyboardMarkup:
+    rows = _choice_rows(
+        "length",
+        current,
+        [
+            ("Короткий (<400)", "short"),
+            ("Средний (<800)", "medium"),
+            ("Длинный (<1600)", "long"),
+            ("Свой размер…", "custom"),
+        ],
+    )
+    if has_custom:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🗑 Удалить свой размер",
+                    callback_data="length:delete_custom",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def style_keyboard(current: str, has_custom: bool) -> InlineKeyboardMarkup:
+    rows = _choice_rows(
+        "style",
+        current,
+        [
+            ("Новостной", "news"),
+            ("Выжимка", "digest"),
+            ("Смешанный", "mixed"),
+            ("Свой промпт…", "custom"),
+        ],
+    )
+    if has_custom:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🗑 Удалить свой стиль",
+                    callback_data="style:delete_custom",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def emotion_keyboard(current: str, has_custom: bool) -> InlineKeyboardMarkup:
+    rows = _choice_rows(
+        "emotion",
+        current,
+        [
+            ("Нейтрально", "neutral"),
+            ("Агрессивно", "aggressive"),
+            ("Меланхолично", "melancholic"),
+            ("Весело", "cheerful"),
+            ("Свой промпт…", "custom"),
+        ],
+    )
+    if has_custom:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🗑 Удалить свой тон",
+                    callback_data="emotion:delete_custom",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
