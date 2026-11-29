@@ -115,3 +115,69 @@ Named volumes не удаляются этой командой, поэтому 
 - `python -m scripts.smoke_db` записывает тестовые строки в БД.
 - `tests/test_repos.py` очищает таблицы приложения перед тестами — запускайте её только против локальной тестовой БД.
 - Для DB-команд и миграций также требуется корректный `.env`, поскольку они импортируют `config.settings`.
+
+## Управление MySQL и проверка регистрации
+
+Команды выполняются из корня проекта.
+
+### Состояние и управление контейнером
+
+```powershell
+# Запустить только MySQL
+docker compose up -d mysql
+
+# Проверить состояние
+docker compose ps mysql
+
+# Посмотреть логи (Ctrl+C — выйти из просмотра)
+docker compose logs -f mysql
+
+# Перезапустить, остановить или снова запустить MySQL
+docker compose restart mysql
+docker compose stop mysql
+docker compose start mysql
+```
+
+### Подключиться к MySQL
+
+```powershell
+docker exec -it tgai-mysql mysql -utgai -p tgai
+```
+
+На запрос `Enter password:` введи `tgai`. При вводе символы и звёздочки **не отображаются** — набери пароль вслепую и нажми Enter.
+
+В консоли MySQL можно проверить подключение и таблицы:
+
+```sql
+SELECT VERSION();
+SHOW TABLES;
+```
+
+Проверить последние регистрации через `/start`:
+
+```sql
+SELECT id, tg_user_id, tg_chat_id, username, first_name, created_at, updated_at
+FROM clients
+ORDER BY updated_at DESC
+LIMIT 10;
+```
+
+Найти конкретного пользователя по Telegram ID:
+
+```sql
+SELECT id, tg_user_id, tg_chat_id, username, first_name
+FROM clients
+WHERE tg_user_id = 123456789; -- замените на свой Telegram ID
+```
+
+Выйти из MySQL:
+
+```sql
+exit
+```
+
+Для разового запроса без интерактивного ввода можно использовать команду ниже. Она передаёт локальный пароль в аргументах процесса и подходит только для dev-конфигурации:
+
+```powershell
+docker exec tgai-mysql mysql -utgai -ptgai tgai -e "SELECT id, tg_user_id, tg_chat_id, username, first_name, created_at, updated_at FROM clients ORDER BY updated_at DESC LIMIT 10;"
+```
