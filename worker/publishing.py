@@ -73,11 +73,11 @@ async def _send_post(ctx: dict, draft, channel, html_text: str, mode: str):
     )
 
 
-async def _notify_owner(ctx: dict, owner_chat_id: int, text: str) -> None:
+async def _notify_chat(ctx: dict, chat_id: int, text: str) -> None:
     try:
-        await ctx["bot"].send_message(owner_chat_id, text)
+        await ctx["bot"].send_message(chat_id, text)
     except Exception:
-        logger.exception("Не удалось отправить уведомление владельцу")
+        logger.exception("Не удалось отправить уведомление chat=%s", chat_id)
 
 
 async def publish_draft(ctx: dict, draft_id: int) -> None:
@@ -91,7 +91,6 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
         draft = draft_context["draft"]
         channel = draft_context["channel"]
         owner_chat_id = draft_context["owner_chat_id"]
-        channel_settings = await repos.get_channel_settings(session, channel.id)
 
         if draft.status == "published":
             logger.info("черновик %s уже опубликован", draft_id)
@@ -140,7 +139,7 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             await repos.set_job_status(session, channel.id, status="paused")
             await session.commit()
             if owner_chat_id:
-                await _notify_owner(
+                await _notify_chat(
                     ctx,
                     owner_chat_id,
                     f"⚠️ Потерян доступ к каналу «{channel.title or channel.username or channel.id}». "
@@ -164,18 +163,24 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
 
         await repos.mark_publication_sent(session, publication_id, message.message_id)
         await repos.set_draft_status(session, draft_id, "published")
+        notification_chat_ids = await repos.list_publication_notification_chats(
+            session,
+            channel.id,
+            author_client_id=draft.created_by_client_id,
+            include_author=draft.source == "manual",
+        )
         await session.commit()
 
-        is_scheduled_auto_post = draft.cluster_id is not None and (
-            channel_settings is not None and channel_settings.mode == "auto"
+        channel_label = channel.title or channel.username or f"ID {channel.id}"
+        if channel.username:
+            username = channel.username.lstrip("@")
+            post_url = f"https://t.me/{username}/{message.message_id}"
+        else:
+            telegram_channel_id = str(channel.tg_channel_id)
+            internal_channel_id = telegram_channel_id.removeprefix("-100")
+            post_url = f"https://t.me/c/{internal_channel_id}/{message.message_id}"
+        notification = (
+            f"✅ Опубликовано в канале «{channel_label}»\n{post_url}"
         )
-        notifications_enabled = (
-            channel_settings is None or bool(channel_settings.notify_publications)
-        )
-        if owner_chat_id and (not is_scheduled_auto_post or notifications_enabled):
-            channel_label = channel.title or channel.username or f"ID {channel.id}"
-            notification = f"✅ Опубликовано в канале «{channel_label}»"
-            if channel.username:
-                username = channel.username.lstrip("@")
-                notification += f"\nhttps://t.me/{username}/{message.message_id}"
-            await _notify_owner(ctx, owner_chat_id, notification)
+        for chat_id in notification_chat_ids:
+            await _notify_chat(ctx, chat_id, notification)

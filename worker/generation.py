@@ -1,6 +1,7 @@
 import logging
 from datetime import timedelta
 
+from bot.previews import fanout_draft_preview
 from db import repos
 from db.session import utcnow
 from gen.generate import generate_post
@@ -60,41 +61,38 @@ async def generate_for_channel(ctx: dict, info: dict) -> None:
         if mode == "auto":
             await repos.set_draft_status(session, draft_id, "approved")
 
+        channel = await repos.get_channel_by_id(session, channel_id)
+        channel_label = (
+            channel.title or channel.username or str(channel.id)
+            if channel is not None
+            else str(channel_id)
+        )
         await _reschedule(session, channel_id, interval_sec)
         await session.commit()
+
+    logger.info(
+        "создан черновик %s из кластера %s",
+        draft_id,
+        cluster.id,
+    )
+
+    if mode == "auto":
+        await ctx["redis"].enqueue_job("publish_draft", draft_id)
+    elif mode == "manual":
+        async with session_factory() as preview_session:
+            sent_count = await fanout_draft_preview(
+                ctx["bot"],
+                preview_session,
+                draft_id,
+                text,
+                version=1,
+                channel_title=channel_label,
+            )
         logger.info(
-            "создан черновик %s из кластера %s",
+            "превью черновика %s отправлено участникам: %s",
             draft_id,
-            cluster.id,
+            sent_count,
         )
-
-        if mode == "auto":
-            await ctx["redis"].enqueue_job("publish_draft", draft_id)
-        elif mode == "manual":
-            try:
-                ctx_d = await repos.get_draft_context(session, draft_id)
-                if ctx_d and ctx_d["owner_chat_id"]:
-                    from bot.keyboards_draft import draft_keyboard
-                    from bot.render import preview_text
-
-                    channel = ctx_d["channel"]
-                    channel_label = channel.title or channel.username or str(channel.id)
-                    message = await ctx["bot"].send_message(
-                        ctx_d["owner_chat_id"],
-                        f"Канал: {channel_label}\n\n{preview_text(text, 1)}",
-                        reply_markup=draft_keyboard(draft_id),
-                    )
-                    await repos.set_draft_preview_id(
-                        session,
-                        draft_id,
-                        message.message_id,
-                    )
-                    await session.commit()
-            except Exception:
-                logger.exception(
-                    "Не удалось отправить превью черновика %s",
-                    draft_id,
-                )
 
 
 async def tick_generator(ctx: dict) -> None:

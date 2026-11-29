@@ -12,22 +12,25 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 BOT_DESCRIPTION = (
-    "TgAI собирает новости по выбранным темам, готовит посты для вашего "
-    "Telegram-канала и публикует их автоматически или после согласования. "
-    "Напиши /start для начала работы."
+    "TgAI помогает управлять несколькими Telegram-каналами: собирает новости, "
+    "создаёт черновики и публикует их после согласования или автоматически. "
+    "В каждом канале есть владелец и администраторы; администраторов приглашают "
+    "по ссылке. Выбирай текущий канал командой /list. Начни с /start."
 )
 BOT_SHORT_DESCRIPTION = (
-    "Новости и посты для Telegram-канала. Напиши /start для начала работы."
+    "Несколько каналов, черновики с согласованием и автопубликация."
 )
 BOT_COMMANDS = [
-    BotCommand(command="start", description="Описание и помощь"),
+    BotCommand(command="start", description="Описание и список команд"),
     BotCommand(command="connect", description="Подключить канал"),
     BotCommand(command="list", description="Каналы и выбор текущего"),
     BotCommand(command="settings", description="Настройки текущего канала"),
     BotCommand(command="status", description="Статус текущего канала"),
-    BotCommand(command="new_post", description="Создать пост на согласование"),
-    BotCommand(command="notifications", description="Уведомления об автопостах"),
-    BotCommand(command="unlink", description="Отключить канал"),
+    BotCommand(command="new_post", description="Создать черновик поста"),
+    BotCommand(command="notifications", description="Ваши уведомления"),
+    BotCommand(command="invite", description="Ссылка для администратора"),
+    BotCommand(command="members", description="Участники текущего канала"),
+    BotCommand(command="unlink", description="Отключить канал или выйти"),
 ]
 
 

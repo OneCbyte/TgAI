@@ -50,11 +50,14 @@ async def finish_topic_selection(
 ) -> None:
     data = await state.get_data()
     selected = set(data.get("topics", []))
+    channel_label = data.get("channel_label", "текущий канал")
     if not selected:
-        await callback.answer("Выбери хотя бы одну тему", show_alert=True)
+        await callback.answer(
+            f"Канал «{channel_label}»: выбери хотя бы одну тему",
+            show_alert=True,
+        )
         return
 
-    channel_label = data.get("channel_label", "текущий канал")
     await state.set_state(SettingsStates.choosing_collect_interval)
     await callback.message.edit_text(
         f"Текущий канал: «{channel_label}». Как часто СОБИРАТЬ новости?"
@@ -118,6 +121,28 @@ async def choose_mode(callback: types.CallbackQuery, state: FSMContext) -> None:
     generate_interval_sec = data.get("generate_interval_sec", 900)
 
     async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=callback.from_user.id,
+            tg_chat_id=callback.message.chat.id,
+            username=callback.from_user.username,
+            first_name=callback.from_user.first_name,
+        )
+        try:
+            await repos.require_role(
+                session,
+                client_id,
+                channel_id,
+                roles=("owner",),
+            )
+        except repos.AccessDenied:
+            await session.rollback()
+            await state.clear()
+            await callback.answer(
+                f"Канал «{channel_label}»: изменять настройки может только владелец.",
+                show_alert=True,
+            )
+            return
         await repos.save_settings(
             session,
             channel_id,

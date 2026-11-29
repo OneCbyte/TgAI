@@ -8,7 +8,7 @@ def topics_keyboard(
     rows = [
         [
             InlineKeyboardButton(
-                text=("✅ " if topic.code in selected_codes else "  ") + topic.name_ru,
+                text=("✅ " if topic.code in selected_codes else " ") + topic.name_ru,
                 callback_data="topic:" + topic.code,
             )
         ]
@@ -96,6 +96,31 @@ def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKey
             ]
         )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def notification_settings_keyboard(
+    notify_approvals: int,
+    notify_publications: int,
+    channel_id: int,
+) -> InlineKeyboardMarkup:
+    approval_state = "вкл" if notify_approvals else "выкл"
+    publication_state = "вкл" if notify_publications else "выкл"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"{('✅' if notify_approvals else '🔕')} Согласования: {approval_state}",
+                    callback_data=f"notify:toggle:{channel_id}:approvals",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"{('✅' if notify_publications else '🔕')} Публикации: {publication_state}",
+                    callback_data=f"notify:toggle:{channel_id}:publications",
+                )
+            ],
+        ]
+    )
 
 
 def new_post_composition_keyboard() -> InlineKeyboardMarkup:

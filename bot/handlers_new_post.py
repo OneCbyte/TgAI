@@ -1,18 +1,14 @@
-import logging
-
-from aiogram import F, Router, types
+from aiogram import Bot, F, Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
 from bot.deps import session_factory
 from bot.keyboards import new_post_composition_keyboard
-from bot.keyboards_draft import draft_keyboard
-from bot.render import preview_text, utf16_len
+from bot.previews import fanout_draft_preview
 from bot.states import NewPostStates
 from db import repos
 
 
-logger = logging.getLogger(__name__)
 router = Router()
 
 
@@ -27,9 +23,21 @@ async def cmd_new_post(message: types.Message, state: FSMContext) -> None:
             username=message.from_user.username,
             first_name=message.from_user.first_name,
         )
-        channel = await repos.get_active_channel(session, client_id)
+        channel = await repos.resolve_active_channel(session, client_id)
+        access_denied = False
+        if channel is not None:
+            try:
+                await repos.require_role(session, client_id, channel.id)
+            except repos.AccessDenied:
+                access_denied = True
         await session.commit()
 
+    if access_denied:
+        channel_label = channel.title or channel.username or str(channel.id)
+        await message.answer(
+            f"Канал «{channel_label}»: нет доступа. Обратись к владельцу."
+        )
+        return
     if channel is None:
         await message.answer("Сначала подключи канал: /connect")
         return
@@ -60,13 +68,15 @@ async def collect_new_post_content(
     message: types.Message,
     state: FSMContext,
 ) -> None:
+    data = await state.get_data()
+    channel_title = data.get("new_post_channel_label", "текущий канал")
     if message.text and message.text.startswith("/"):
         await message.answer(
-            "Сначала заверши создание поста кнопкой «Готово» или нажми «Отмена»."
+            f"Канал «{channel_title}»: сначала заверши создание поста "
+            "кнопкой «Готово» или нажми «Отмена»."
         )
         return
 
-    data = await state.get_data()
     text_parts = data.get("new_post_text_parts", [])
     image_file_id = data.get("new_post_image_file_id")
 
@@ -81,7 +91,8 @@ async def collect_new_post_content(
 
     if not message.photo and not (content and content.strip()):
         await message.answer(
-            "Пришли текст или фото с подписью. Фото без подписи тоже подходит."
+            f"Канал «{channel_title}»: пришли текст или фото с подписью. "
+            "Фото без подписи тоже подходит."
         )
         return
 
@@ -92,34 +103,48 @@ async def collect_new_post_content(
     text_summary = f"Текста: {len(text_parts)} фрагм." if text_parts else "Текст не добавлен"
     image_summary = "фото добавлено" if image_file_id else "фото не добавлено"
     await message.answer(
-        f"Принято: {text_summary}, {image_summary}. Можешь отправить ещё или нажать «Готово».",
+        f"Канал «{channel_title}»: принято — {text_summary}, {image_summary}. "
+        "Можешь отправить ещё или нажать «Готово».",
         reply_markup=new_post_composition_keyboard(),
     )
 
 
 @router.callback_query(F.data == "newpost:cancel", NewPostStates.collecting_content)
 async def cancel_new_post(callback: types.CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    channel_title = data.get("new_post_channel_label", "текущий канал")
     await state.clear()
-    await callback.answer("Создание поста отменено")
-    await callback.message.answer("Создание поста отменено.")
+    await callback.answer(f"Канал «{channel_title}»: создание отменено")
+    await callback.message.answer(f"Канал «{channel_title}»: создание поста отменено.")
 
 
 @router.callback_query(F.data == "newpost:done", NewPostStates.collecting_content)
-async def finish_new_post(callback: types.CallbackQuery, state: FSMContext) -> None:
+async def finish_new_post(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+) -> None:
     data = await state.get_data()
     channel_id = data.get("new_post_channel_id")
+    channel_title = data.get("new_post_channel_label", "текущий канал")
     text = "\n\n".join(data.get("new_post_text_parts", []))
     image_file_id = data.get("new_post_image_file_id")
 
     if not text.strip() and not image_file_id:
-        await callback.answer("Добавь текст или фото перед завершением", show_alert=True)
+        await callback.answer(
+            f"Канал «{channel_title}»: добавь текст или фото перед завершением",
+            show_alert=True,
+        )
         return
     if channel_id is None:
         await state.clear()
-        await callback.answer("Сценарий устарел — запусти /new_post заново", show_alert=True)
+        await callback.answer(
+            f"Канал «{channel_title}»: сценарий устарел — запусти /new_post заново",
+            show_alert=True,
+        )
         return
 
-    await callback.answer("Создаю черновик…")
+    await callback.answer(f"Канал «{channel_title}»: создаю черновик…")
     async with session_factory() as session:
         client_id = await repos.upsert_client(
             session,
@@ -128,13 +153,28 @@ async def finish_new_post(callback: types.CallbackQuery, state: FSMContext) -> N
             username=callback.from_user.username,
             first_name=callback.from_user.first_name,
         )
-        channels = await repos.get_channels_by_client_id(session, client_id)
-        channel = next((item for item in channels if item.id == channel_id), None)
+        try:
+            await repos.require_role(session, client_id, channel_id)
+        except repos.AccessDenied:
+            await session.rollback()
+            await state.clear()
+            await callback.message.answer(
+                f"Канал «{channel_title}»: нет доступа. Выбери доступный канал "
+                "через /list и начни заново."
+            )
+            return
+        memberships = await repos.list_client_channels(session, client_id)
+        membership_entry = next(
+            (item for item in memberships if item["channel"].id == channel_id),
+            None,
+        )
+        channel = membership_entry["channel"] if membership_entry else None
         if channel is None or channel.status != "active":
             await session.rollback()
             await state.clear()
             await callback.message.answer(
-                "Текущий канал больше недоступен. Выбери канал через /list и начни заново: /new_post."
+                f"Канал «{channel_title}» больше недоступен. Выбери доступный "
+                "канал через /list и начни заново: /new_post."
             )
             return
 
@@ -145,48 +185,33 @@ async def finish_new_post(callback: types.CallbackQuery, state: FSMContext) -> N
                 cluster_id=None,
                 text=text,
                 image_file_id=image_file_id,
+                created_by_client_id=client_id,
+                source="manual",
             )
             await session.commit()
         except repos.DraftLimitExceeded:
             await session.rollback()
             await state.clear()
             await callback.message.answer(
-                "Достигнут лимит ожидающих черновиков для этого канала."
+                f"Канал «{channel_title}»: достигнут общий лимит ожидающих черновиков."
             )
             return
 
-        draft = await repos.get_draft(session, draft_id)
         channel_label = channel.title or channel.username or str(channel.id)
 
-    preview = f"Канал: {channel_label}\n\n{preview_text(draft.text, draft.version)}"
-    preview_message = None
-    if image_file_id and utf16_len(preview) <= 1024:
-        try:
-            preview_message = await callback.message.answer_photo(
-                photo=image_file_id,
-                caption=preview,
-                reply_markup=draft_keyboard(draft_id),
-            )
-        except Exception:
-            logger.exception("Не удалось показать фото в превью draft=%s", draft_id)
-
-    if preview_message is None:
-        if image_file_id:
-            try:
-                await callback.message.answer_photo(photo=image_file_id)
-            except Exception:
-                logger.exception("Не удалось показать фото в превью draft=%s", draft_id)
-        preview_message = await callback.message.answer(
-            preview,
-            reply_markup=draft_keyboard(draft_id),
-        )
-
-    async with session_factory() as session:
-        await repos.set_draft_preview_id(
-            session,
+    async with session_factory() as preview_session:
+        sent_count = await fanout_draft_preview(
+            bot,
+            preview_session,
             draft_id,
-            preview_message.message_id,
+            text,
+            version=1,
+            channel_title=channel_label,
         )
-        await session.commit()
 
+    if sent_count == 0:
+        await callback.message.answer(
+            f"Канал «{channel_label}»: черновик создан, но нет участников "
+            "с включёнными уведомлениями о согласовании."
+        )
     await state.clear()
