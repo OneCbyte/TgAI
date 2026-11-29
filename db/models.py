@@ -1,0 +1,494 @@
+from datetime import datetime, time
+
+from sqlalchemy import (
+    BigInteger,
+    CHAR,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    SmallInteger,
+    String,
+    Text,
+    Time,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.mysql import BIGINT as MySQLBigInteger
+from sqlalchemy.dialects.mysql import CHAR as MySQLChar
+from sqlalchemy.dialects.mysql import DATETIME as MySQLDateTime
+from sqlalchemy.dialects.mysql import INTEGER as MySQLInteger
+from sqlalchemy.dialects.mysql import TINYINT as MySQLTinyInteger
+from sqlalchemy.orm import Mapped, mapped_column
+
+from db.base import Base, TimestampMixin
+
+
+BIGINT_UNSIGNED = BigInteger().with_variant(
+    MySQLBigInteger(unsigned=True), "mysql"
+)
+INTEGER_UNSIGNED = Integer().with_variant(
+    MySQLInteger(unsigned=True), "mysql"
+)
+SMALLINT_AS_TINYINT = SmallInteger().with_variant(MySQLTinyInteger(), "mysql")
+SMALLINT_UNSIGNED_AS_TINYINT = SmallInteger().with_variant(
+    MySQLTinyInteger(unsigned=True), "mysql"
+)
+DATETIME_3 = DateTime(timezone=False).with_variant(
+    MySQLDateTime(fsp=3), "mysql"
+)
+CHAR_64_ASCII_BIN = CHAR(64).with_variant(
+    MySQLChar(64, collation="ascii_bin"), "mysql"
+)
+
+
+class Client(TimestampMixin, Base):
+    __tablename__ = "clients"
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    tg_user_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
+    tg_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    first_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    language_code: Mapped[str] = mapped_column(CHAR(2), default="ru", nullable=False)
+    timezone: Mapped[str] = mapped_column(
+        String(64), default="Europe/Moscow", nullable=False
+    )
+    is_bot_blocked: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=0,
+        nullable=False,
+    )
+
+
+class Channel(TimestampMixin, Base):
+    __tablename__ = "channels"
+    __table_args__ = (
+        Index("ix_channels_client_id", "client_id"),
+        Index("ix_channels_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    client_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    tg_channel_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(
+        Enum("active", "paused_no_rights", "removed", "deleted", name="channel_status"),
+        nullable=False,
+    )
+    rights_checked_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
+    posts_count: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=0,
+        nullable=False,
+    )
+
+
+class ChannelSetting(TimestampMixin, Base):
+    __tablename__ = "channel_settings"
+    __table_args__ = (
+        CheckConstraint(
+            "collect_interval_sec >= 30",
+            name="ck_channel_settings_collect_interval_min",
+        ),
+        CheckConstraint(
+            "generate_interval_sec >= 300",
+            name="ck_channel_settings_generate_interval_min",
+        ),
+        CheckConstraint(
+            "(quiet_from IS NULL AND quiet_to IS NULL) "
+            "OR (quiet_from IS NOT NULL AND quiet_to IS NOT NULL)",
+            name="ck_channel_settings_quiet_pair",
+        ),
+    )
+
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    mode: Mapped[str] = mapped_column(
+        Enum("manual", "auto", name="channel_mode"),
+        default="manual",
+        nullable=False,
+    )
+    collect_interval_sec: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=60,
+        nullable=False,
+    )
+    generate_interval_sec: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=900,
+        nullable=False,
+    )
+    quiet_enabled: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=0,
+        nullable=False,
+    )
+    quiet_from: Mapped[time | None] = mapped_column(Time, nullable=True)
+    quiet_to: Mapped[time | None] = mapped_column(Time, nullable=True)
+    drafts_limit: Mapped[int] = mapped_column(
+        SMALLINT_UNSIGNED_AS_TINYINT,
+        default=10,
+        nullable=False,
+    )
+
+
+class Topic(Base):
+    __tablename__ = "topics"
+
+    id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    name_ru: Mapped[str] = mapped_column(String(128), nullable=False)
+    section: Mapped[str] = mapped_column(
+        Enum("news", name="topic_section"),
+        default="news",
+        nullable=False,
+    )
+    lenta_rubric: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sort_order: Mapped[int] = mapped_column(SmallInteger, default=0, nullable=False)
+    is_active: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        nullable=False,
+    )
+    last_collected_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
+
+
+class ChannelTopic(Base):
+    __tablename__ = "channel_topics"
+    __table_args__ = (Index("ix_channel_topics_topic_id", "topic_id"),)
+
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id"),
+        primary_key=True,
+    )
+
+
+class Source(Base):
+    __tablename__ = "sources"
+
+    id: Mapped[int] = mapped_column(
+        SMALLINT_UNSIGNED_AS_TINYINT,
+        primary_key=True,
+        autoincrement=True,
+    )
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    kind: Mapped[str] = mapped_column(
+        Enum("web_api", "telegram", "tbd", name="source_kind"),
+        nullable=False,
+    )
+    is_enabled: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        nullable=False,
+    )
+
+
+class PresetChannel(Base):
+    __tablename__ = "preset_channels"
+
+    id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    tg_username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    tg_channel_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        unique=True,
+        nullable=True,
+    )
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        nullable=False,
+    )
+
+
+class PresetChannelTopic(Base):
+    __tablename__ = "preset_channel_topics"
+    __table_args__ = (Index("ix_preset_channel_topics_topic_id", "topic_id"),)
+
+    preset_channel_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("preset_channels.id"),
+        primary_key=True,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id"),
+        primary_key=True,
+    )
+
+
+class Job(TimestampMixin, Base):
+    __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_status_next_run_at", "status", "next_run_at"),)
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    arq_job_id: Mapped[str | None] = mapped_column(
+        String(64),
+        unique=True,
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(
+        Enum("scheduled", "running", "paused", "error", name="job_status"),
+        nullable=False,
+    )
+    next_run_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(
+        SMALLINT_UNSIGNED_AS_TINYINT,
+        default=0,
+        nullable=False,
+    )
+    last_error: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    error_notified_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
+
+
+class NewsItem(Base):
+    __tablename__ = "news_items"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_id",
+            "external_id",
+            name="uq_news_items_source_external_id",
+        ),
+        Index(
+            "ix_news_items_topic_status_published_at",
+            "topic_id",
+            "status",
+            "published_at",
+        ),
+        Index("ix_news_items_cluster_id", "cluster_id"),
+        Index("ix_news_items_expires_at", "expires_at"),
+        Index("ix_news_items_dedup_hash", "dedup_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    source_id: Mapped[int] = mapped_column(
+        SMALLINT_UNSIGNED_AS_TINYINT,
+        ForeignKey("sources.id"),
+        nullable=False,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id"),
+        nullable=False,
+    )
+    external_id: Mapped[str] = mapped_column(String(191), nullable=False)
+    dedup_hash: Mapped[str | None] = mapped_column(CHAR_64_ASCII_BIN, nullable=True)
+    url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    tg_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum("new", "clustered", "expired", name="news_item_status"),
+        nullable=False,
+    )
+    cluster_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("event_clusters.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class EventCluster(Base):
+    __tablename__ = "event_clusters"
+    __table_args__ = (
+        Index(
+            "ix_event_clusters_topic_status_created_at",
+            "topic_id",
+            "status",
+            "created_at",
+        ),
+        Index("ix_event_clusters_expires_at", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id"),
+        nullable=False,
+    )
+    fingerprint: Mapped[str] = mapped_column(
+        CHAR_64_ASCII_BIN,
+        unique=True,
+        nullable=False,
+    )
+    summary: Mapped[str] = mapped_column(String(1024), nullable=False)
+    facts: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(
+        Enum("fresh", "expired", name="event_cluster_status"),
+        default="fresh",
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+
+
+class Draft(TimestampMixin, Base):
+    __tablename__ = "drafts"
+    __table_args__ = (
+        UniqueConstraint("channel_id", "cluster_id", name="uq_drafts_channel_cluster"),
+        Index("ix_drafts_channel_status", "channel_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    cluster_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("event_clusters.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    version: Mapped[int] = mapped_column(INTEGER_UNSIGNED, default=1, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    image_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(
+        Enum("pending", "approved", "rejected", "published", "expired", name="draft_status"),
+        nullable=False,
+    )
+    preview_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    scheduled_for: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+
+
+class Publication(Base):
+    __tablename__ = "publications"
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_id",
+            "tg_message_id",
+            name="uq_publications_channel_tg_message_id",
+        ),
+        Index("ix_publications_channel_published_at", "channel_id", "published_at"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    draft_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("drafts.id"),
+        unique=True,
+        nullable=False,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        Enum("sending", "sent", "failed", name="publication_status"),
+        default="sending",
+        nullable=False,
+    )
+    tg_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
+
+class NotificationLog(Base):
+    __tablename__ = "notification_log"
+    __table_args__ = (Index("ix_notification_log_client_created_at", "client_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    client_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id"),
+        nullable=False,
+    )
+    channel_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    kind: Mapped[str] = mapped_column(
+        Enum(
+            "rights_lost",
+            "bot_removed",
+            "channel_deleted",
+            "gen_failed",
+            "reactivated",
+            "published",
+            name="notification_kind",
+        ),
+        nullable=False,
+    )
+    payload: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)

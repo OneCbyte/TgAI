@@ -46,7 +46,7 @@ pytz==2026.6
 requests==2.32.4
 six==1.17.0
 soupsieve==2.7
-SQLAlchemy==2.0.55
+SQLAlchemy[asyncio]~=2.0.55
 stack-data==0.6.3
 traitlets==5.14.3
 typing_extensions==4.13.2
@@ -56,7 +56,9 @@ wcwidth==0.8.5
 Werkzeug==3.0.6
 yarl==1.15.2
 zipp==3.20.2
-pydantic-settings[dotenv]==2.5.2
-asyncmy==0.2.18
+pydantic-settings~=2.4
+aiomysql~=0.2
+alembic~=1.13
+python-dotenv~=1.1
 redis~=5.0
 arq~=0.26
