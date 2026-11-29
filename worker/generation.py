@@ -57,6 +57,9 @@ async def generate_for_channel(ctx: dict, info: dict) -> None:
             await session.commit()
             return
 
+        if mode == "auto":
+            await repos.set_draft_status(session, draft_id, "approved")
+
         await _reschedule(session, channel_id, interval_sec)
         await session.commit()
         logger.info(
@@ -64,6 +67,34 @@ async def generate_for_channel(ctx: dict, info: dict) -> None:
             draft_id,
             cluster.id,
         )
+
+        if mode == "auto":
+            await ctx["redis"].enqueue_job("publish_draft", draft_id)
+        elif mode == "manual":
+            try:
+                ctx_d = await repos.get_draft_context(session, draft_id)
+                if ctx_d and ctx_d["owner_chat_id"]:
+                    from bot.keyboards_draft import draft_keyboard
+                    from bot.render import preview_text
+
+                    channel = ctx_d["channel"]
+                    channel_label = channel.title or channel.username or str(channel.id)
+                    message = await ctx["bot"].send_message(
+                        ctx_d["owner_chat_id"],
+                        f"Канал: {channel_label}\n\n{preview_text(text, 1)}",
+                        reply_markup=draft_keyboard(draft_id),
+                    )
+                    await repos.set_draft_preview_id(
+                        session,
+                        draft_id,
+                        message.message_id,
+                    )
+                    await session.commit()
+            except Exception:
+                logger.exception(
+                    "Не удалось отправить превью черновика %s",
+                    draft_id,
+                )
 
 
 async def tick_generator(ctx: dict) -> None:

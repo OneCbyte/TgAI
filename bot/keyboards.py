@@ -8,7 +8,7 @@ def topics_keyboard(
     rows = [
         [
             InlineKeyboardButton(
-                text=("✅ " if topic.code in selected_codes else "⬜ ") + topic.name_ru,
+                text=("✅ " if topic.code in selected_codes else "  ") + topic.name_ru,
                 callback_data="topic:" + topic.code,
             )
         ]
@@ -77,5 +77,31 @@ def mode_keyboard() -> InlineKeyboardMarkup:
                     callback_data="mode:auto",
                 )
             ],
+        ]
+    )
+
+
+def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKeyboardMarkup:
+    rows = []
+    for channel in channels:
+        title = channel.title or channel.username or f"Канал {channel.id}"
+        username = f" ({channel.username})" if channel.username else ""
+        marker = "✅ " if channel.id == active_channel_id else ""
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{marker}{title}{username}"[:64],
+                    callback_data=f"channel:activate:{channel.id}",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def new_post_composition_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Готово", callback_data="newpost:done")],
+            [InlineKeyboardButton(text="Отмена", callback_data="newpost:cancel")],
         ]
     )

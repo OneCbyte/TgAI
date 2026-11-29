@@ -102,6 +102,21 @@ class Channel(TimestampMixin, Base):
     )
 
 
+class ClientPreference(Base):
+    __tablename__ = "client_preferences"
+
+    client_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    active_channel_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
 class ChannelSetting(TimestampMixin, Base):
     __tablename__ = "channel_settings"
     __table_args__ = (
@@ -150,6 +165,12 @@ class ChannelSetting(TimestampMixin, Base):
     drafts_limit: Mapped[int] = mapped_column(
         SMALLINT_UNSIGNED_AS_TINYINT,
         default=10,
+        nullable=False,
+    )
+    notify_publications: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
         nullable=False,
     )
 

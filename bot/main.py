@@ -3,10 +3,32 @@ import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.types import BotCommand
 from aiogram.fsm.storage.redis import RedisStorage
 
-from bot import handlers_connect, handlers_settings
+from bot import handlers_connect, handlers_drafts, handlers_new_post, handlers_settings
 from config import settings
+
+
+logger = logging.getLogger(__name__)
+BOT_DESCRIPTION = (
+    "TgAI собирает новости по выбранным темам, готовит посты для вашего "
+    "Telegram-канала и публикует их автоматически или после согласования. "
+    "Напиши /start для начала работы."
+)
+BOT_SHORT_DESCRIPTION = (
+    "Новости и посты для Telegram-канала. Напиши /start для начала работы."
+)
+BOT_COMMANDS = [
+    BotCommand(command="start", description="Описание и помощь"),
+    BotCommand(command="connect", description="Подключить канал"),
+    BotCommand(command="list", description="Каналы и выбор текущего"),
+    BotCommand(command="settings", description="Настройки текущего канала"),
+    BotCommand(command="status", description="Статус текущего канала"),
+    BotCommand(command="new_post", description="Создать пост на согласование"),
+    BotCommand(command="notifications", description="Уведомления об автопостах"),
+    BotCommand(command="unlink", description="Отключить канал"),
+]
 
 
 session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None
@@ -16,9 +38,20 @@ dp = Dispatcher(storage=storage)
 
 dp.include_router(handlers_connect.router)
 dp.include_router(handlers_settings.router)
+dp.include_router(handlers_drafts.router)
+dp.include_router(handlers_new_post.router)
 
 
 async def main() -> None:
+    try:
+        await bot.set_my_description(description=BOT_DESCRIPTION)
+        await bot.set_my_short_description(
+            short_description=BOT_SHORT_DESCRIPTION
+        )
+        await bot.set_my_commands(BOT_COMMANDS)
+    except Exception:
+        logger.exception("Не удалось обновить описание или команды бота")
+
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 

@@ -68,6 +68,89 @@ async def get_channel_by_client_id(
     )
 
 
+async def get_channels_by_client_id(
+    session: AsyncSession,
+    client_id: int,
+) -> list[m.Channel]:
+    result = await session.scalars(
+        select(m.Channel)
+        .where(m.Channel.client_id == client_id)
+        .order_by(m.Channel.id)
+    )
+    return list(result.all())
+
+
+async def get_channel_settings(
+    session: AsyncSession,
+    channel_id: int,
+) -> m.ChannelSetting | None:
+    return await session.scalar(
+        select(m.ChannelSetting).where(m.ChannelSetting.channel_id == channel_id)
+    )
+
+
+async def set_active_channel(
+    session: AsyncSession,
+    client_id: int,
+    channel_id: int | None,
+) -> bool:
+    if channel_id is not None:
+        owned_channel_id = await session.scalar(
+            select(m.Channel.id).where(
+                m.Channel.id == channel_id,
+                m.Channel.client_id == client_id,
+            )
+        )
+        if owned_channel_id is None:
+            return False
+
+    statement = mysql_insert(m.ClientPreference).values(
+        client_id=client_id,
+        active_channel_id=channel_id,
+    )
+    statement = statement.on_duplicate_key_update(
+        active_channel_id=statement.inserted.active_channel_id
+    )
+    await session.execute(statement)
+    return True
+
+
+async def get_active_channel(
+    session: AsyncSession,
+    client_id: int,
+) -> m.Channel | None:
+    preference = await session.get(m.ClientPreference, client_id)
+    if preference is not None and preference.active_channel_id is not None:
+        channel = await session.scalar(
+            select(m.Channel).where(
+                m.Channel.id == preference.active_channel_id,
+                m.Channel.client_id == client_id,
+            )
+        )
+        if channel is not None:
+            return channel
+
+    channels = await get_channels_by_client_id(session, client_id)
+    if not channels:
+        await set_active_channel(session, client_id, None)
+        return None
+
+    await set_active_channel(session, client_id, channels[0].id)
+    return channels[0]
+
+
+async def set_channel_notifications(
+    session: AsyncSession,
+    channel_id: int,
+    enabled: bool,
+) -> None:
+    await session.execute(
+        update(m.ChannelSetting)
+        .where(m.ChannelSetting.channel_id == channel_id)
+        .values(notify_publications=int(enabled), updated_at=utcnow())
+    )
+
+
 async def bind_channel(
     session: AsyncSession,
     client_id: int,
@@ -408,9 +491,10 @@ async def count_pending_drafts(session: AsyncSession, channel_id: int) -> int:
 async def create_draft(
     session: AsyncSession,
     channel_id: int,
-    cluster_id: int,
+    cluster_id: int | None,
     text: str,
     image_url: str | None = None,
+    image_file_id: str | None = None,
 ) -> int:
     drafts_limit = await session.scalar(
         select(m.ChannelSetting.drafts_limit).where(
@@ -429,11 +513,56 @@ async def create_draft(
         version=1,
         text=text,
         image_url=image_url,
+        image_file_id=image_file_id,
         status="pending",
     )
     session.add(draft)
     await session.flush()
     return draft.id
+
+
+async def get_draft(
+    session: AsyncSession,
+    draft_id: int,
+) -> m.Draft | None:
+    return await session.scalar(
+        select(m.Draft).where(m.Draft.id == draft_id)
+    )
+
+
+async def get_draft_context(
+    session: AsyncSession,
+    draft_id: int,
+) -> dict | None:
+    statement = (
+        select(m.Draft, m.Channel, m.Client)
+        .join(m.Channel, m.Channel.id == m.Draft.channel_id)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .where(m.Draft.id == draft_id)
+    )
+    row = (await session.execute(statement)).first()
+    if row is None:
+        return None
+
+    draft, channel, client = row
+    return {
+        "draft": draft,
+        "channel": channel,
+        "owner_tg_user_id": client.tg_user_id,
+        "owner_chat_id": client.tg_chat_id,
+    }
+
+
+async def set_draft_preview_id(
+    session: AsyncSession,
+    draft_id: int,
+    message_id: int,
+) -> None:
+    await session.execute(
+        update(m.Draft)
+        .where(m.Draft.id == draft_id)
+        .values(preview_message_id=message_id)
+    )
 
 
 async def update_draft(
@@ -480,11 +609,42 @@ async def expire_pending_drafts(session: AsyncSession) -> int:
     return result.rowcount or 0
 
 
+async def get_publication_by_draft(
+    session: AsyncSession,
+    draft_id: int,
+) -> m.Publication | None:
+    return await session.scalar(
+        select(m.Publication).where(m.Publication.draft_id == draft_id)
+    )
+
+
+async def mark_publication_failed(
+    session: AsyncSession,
+    publication_id: int,
+    error: str,
+) -> None:
+    await session.execute(
+        update(m.Publication)
+        .where(m.Publication.id == publication_id)
+        .values(status="failed", error=error[:512])
+    )
+
+
 async def create_publication_sending(
     session: AsyncSession,
     draft_id: int,
     channel_id: int,
 ) -> int:
+    existing = await get_publication_by_draft(session, draft_id)
+    if existing is not None:
+        if existing.status == "failed":
+            await session.execute(
+                update(m.Publication)
+                .where(m.Publication.id == existing.id)
+                .values(status="sending", error=None)
+            )
+        return existing.id
+
     publication = m.Publication(
         draft_id=draft_id,
         channel_id=channel_id,
@@ -610,6 +770,11 @@ __all__ = [
     "upsert_client",
     "get_channel_by_tg_id",
     "get_channel_by_client_id",
+    "get_channels_by_client_id",
+    "get_channel_settings",
+    "set_active_channel",
+    "get_active_channel",
+    "set_channel_notifications",
     "bind_channel",
     "save_settings",
     "set_channel_topics",
@@ -628,9 +793,14 @@ __all__ = [
     "pick_fresh_cluster",
     "count_pending_drafts",
     "create_draft",
+    "get_draft",
+    "get_draft_context",
+    "set_draft_preview_id",
     "update_draft",
     "set_draft_status",
     "expire_pending_drafts",
+    "get_publication_by_draft",
+    "mark_publication_failed",
     "create_publication_sending",
     "mark_publication_sent",
     "upsert_job",

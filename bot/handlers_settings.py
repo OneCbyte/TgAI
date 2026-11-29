@@ -54,8 +54,11 @@ async def finish_topic_selection(
         await callback.answer("Выбери хотя бы одну тему", show_alert=True)
         return
 
+    channel_label = data.get("channel_label", "текущий канал")
     await state.set_state(SettingsStates.choosing_collect_interval)
-    await callback.message.edit_text("Как часто СОБИРАТЬ новости?")
+    await callback.message.edit_text(
+        f"Текущий канал: «{channel_label}». Как часто СОБИРАТЬ новости?"
+    )
     await callback.message.edit_reply_markup(
         reply_markup=collect_interval_keyboard()
     )
@@ -71,9 +74,13 @@ async def choose_collect_interval(
     state: FSMContext,
 ) -> None:
     seconds = int(callback.data.split(":")[1])
+    data = await state.get_data()
+    channel_label = data.get("channel_label", "текущий канал")
     await state.update_data(collect_interval_sec=seconds)
     await state.set_state(SettingsStates.choosing_generate_interval)
-    await callback.message.edit_text("Как часто ГЕНЕРИРОВАТЬ посты?")
+    await callback.message.edit_text(
+        f"Текущий канал: «{channel_label}». Как часто ГЕНЕРИРОВАТЬ посты?"
+    )
     await callback.message.edit_reply_markup(
         reply_markup=generate_interval_keyboard()
     )
@@ -89,9 +96,13 @@ async def choose_generate_interval(
     state: FSMContext,
 ) -> None:
     seconds = int(callback.data.split(":")[1])
+    data = await state.get_data()
+    channel_label = data.get("channel_label", "текущий канал")
     await state.update_data(generate_interval_sec=seconds)
     await state.set_state(SettingsStates.choosing_mode)
-    await callback.message.edit_text("Режим публикации?")
+    await callback.message.edit_text(
+        f"Текущий канал: «{channel_label}». Режим публикации?"
+    )
     await callback.message.edit_reply_markup(reply_markup=mode_keyboard())
     await callback.answer()
 
@@ -101,6 +112,7 @@ async def choose_mode(callback: types.CallbackQuery, state: FSMContext) -> None:
     mode = callback.data.split(":")[1]
     data = await state.get_data()
     channel_id = data["channel_id"]
+    channel_label = data.get("channel_label", "текущий канал")
     topic_codes = data.get("topics", [])
     collect_interval_sec = data.get("collect_interval_sec", 60)
     generate_interval_sec = data.get("generate_interval_sec", 900)
@@ -119,7 +131,8 @@ async def choose_mode(callback: types.CallbackQuery, state: FSMContext) -> None:
 
     await state.clear()
     await callback.message.edit_text(
-        "Настройка завершена ✅ Воркер скоро начнёт собирать новости по выбранным темам."
+        f"Настройка канала «{channel_label}» завершена ✅ "
+        "Воркер скоро начнёт сбор и генерацию по выбранным темам."
     )
     await callback.answer()
 
