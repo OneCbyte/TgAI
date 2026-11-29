@@ -1,0 +1,132 @@
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+
+def topics_keyboard(
+    selected_codes: set[str],
+    topics: list,
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=("✅ " if topic.code in selected_codes else " ") + topic.name_ru,
+                callback_data="topic:" + topic.code,
+            )
+        ]
+        for topic in topics
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="Готово ➡️", callback_data="topics:done")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def collect_interval_keyboard() -> InlineKeyboardMarkup:
+    options = (
+        ("30 сек", 30),
+        ("1 мин", 60),
+        ("5 мин", 300),
+        ("15 мин", 900),
+        ("30 мин", 1800),
+        ("60 мин", 3600),
+    )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=label,
+                callback_data="cint:" + str(seconds),
+            )
+        ]
+        for label, seconds in options
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def generate_interval_keyboard() -> InlineKeyboardMarkup:
+    options = (
+        ("5 мин", 300),
+        ("15 мин", 900),
+        ("30 мин", 1800),
+        ("60 мин", 3600),
+        ("2 часа", 7200),
+        ("6 часов", 21600),
+    )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=label,
+                callback_data="gint:" + str(seconds),
+            )
+        ]
+        for label, seconds in options
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def mode_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🖐 Ручной — проверять черновики",
+                    callback_data="mode:manual",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🤖 Авто — публиковать сразу",
+                    callback_data="mode:auto",
+                )
+            ],
+        ]
+    )
+
+
+def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKeyboardMarkup:
+    rows = []
+    for channel in channels:
+        title = channel.title or channel.username or f"Канал {channel.id}"
+        username = f" ({channel.username})" if channel.username else ""
+        marker = "✅ " if channel.id == active_channel_id else ""
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{marker}{title}{username}"[:64],
+                    callback_data=f"channel:activate:{channel.id}",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def notification_settings_keyboard(
+    notify_approvals: int,
+    notify_publications: int,
+    channel_id: int,
+) -> InlineKeyboardMarkup:
+    approval_state = "вкл" if notify_approvals else "выкл"
+    publication_state = "вкл" if notify_publications else "выкл"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"{('✅' if notify_approvals else '🔕')} Согласования: {approval_state}",
+                    callback_data=f"notify:toggle:{channel_id}:approvals",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"{('✅' if notify_publications else '🔕')} Публикации: {publication_state}",
+                    callback_data=f"notify:toggle:{channel_id}:publications",
+                )
+            ],
+        ]
+    )
+
+
+def new_post_composition_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Готово", callback_data="newpost:done")],
+            [InlineKeyboardButton(text="Отмена", callback_data="newpost:cancel")],
+        ]
+    )

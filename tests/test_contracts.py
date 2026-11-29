@@ -40,6 +40,30 @@ def test_news_item_minimal() -> None:
     assert news_item._extra == {}
 
 
+def test_news_item_normalizes_multiple_image_urls() -> None:
+    news_item = make_news_item(
+        image_urls=["https://example.test/one.jpg", {"url": "https://example.test/two.jpg"}],
+    )
+
+    assert news_item.image_url == "https://example.test/one.jpg"
+    assert news_item.image_urls == [
+        "https://example.test/one.jpg",
+        "https://example.test/two.jpg",
+    ]
+
+
+def test_news_item_accepts_legacy_image_url_list() -> None:
+    news_item = make_news_item(
+        image_url=["https://example.test/one.jpg", "https://example.test/two.jpg"],
+    )
+
+    assert news_item.image_url == "https://example.test/one.jpg"
+    assert news_item.image_urls == [
+        "https://example.test/one.jpg",
+        "https://example.test/two.jpg",
+    ]
+
+
 def test_news_item_dedup_hash_stable() -> None:
     first = make_news_item()
     same = make_news_item()

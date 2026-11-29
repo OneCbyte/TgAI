@@ -1,43 +1,64 @@
 import asyncio
+import logging
 
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.filters import Command
+from aiogram.types import BotCommand
+from aiogram.fsm.storage.redis import RedisStorage
 
+from bot import handlers_connect, handlers_drafts, handlers_new_post, handlers_settings
 from config import settings
-from db import repos
-from db.session import make_engine, make_session_factory
+
+
+logger = logging.getLogger(__name__)
+BOT_DESCRIPTION = (
+    "TgAI помогает управлять несколькими Telegram-каналами: собирает новости, "
+    "создаёт черновики и публикует их после согласования или автоматически. "
+    "В каждом канале есть владелец и администраторы; администраторов приглашают "
+    "по ссылке. Выбирай текущий канал командой /list. Начни с /start."
+)
+BOT_SHORT_DESCRIPTION = (
+    "Несколько каналов, черновики с согласованием и автопубликация."
+)
+BOT_COMMANDS = [
+    BotCommand(command="start", description="Описание и список команд"),
+    BotCommand(command="connect", description="Подключить канал"),
+    BotCommand(command="list", description="Каналы и выбор текущего"),
+    BotCommand(command="settings", description="Настройки текущего канала"),
+    BotCommand(command="status", description="Статус текущего канала"),
+    BotCommand(command="new_post", description="Создать черновик поста"),
+    BotCommand(command="notifications", description="Ваши уведомления"),
+    BotCommand(command="invite", description="Ссылка для администратора"),
+    BotCommand(command="members", description="Участники текущего канала"),
+    BotCommand(command="unlink", description="Отключить канал или выйти"),
+]
 
 
 session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None
 bot = Bot(token=settings.bot_token, session=session)
-dp = Dispatcher()
+storage = RedisStorage.from_url(settings.redis_url)
+dp = Dispatcher(storage=storage)
 
-engine = make_engine()
-session_factory = make_session_factory(engine)
+dp.include_router(handlers_connect.router)
+dp.include_router(handlers_settings.router)
+dp.include_router(handlers_drafts.router)
+dp.include_router(handlers_new_post.router)
 
 
-@dp.message(Command("start"))
-async def cmd_start(message: types.Message):
-    async with session_factory() as session:
-        await repos.upsert_client(
-            session,
-            tg_user_id=message.from_user.id,
-            tg_chat_id=message.chat.id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
+async def main() -> None:
+    try:
+        await bot.set_my_description(description=BOT_DESCRIPTION)
+        await bot.set_my_short_description(
+            short_description=BOT_SHORT_DESCRIPTION
         )
-        await session.commit()
+        await bot.set_my_commands(BOT_COMMANDS)
+    except Exception:
+        logger.exception("Не удалось обновить описание или команды бота")
 
-    await message.answer(
-        "Привет! Ты зарегистрирован в TgAI. Это скелет Дня 1 — полный функционал позже."
-    )
-
-
-async def main():
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     asyncio.run(main())

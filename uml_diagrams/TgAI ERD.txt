@@ -1,11 +1,10 @@
 @startuml
-title TgAI — финальная физическая ERD v3.1 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
+title TgAI — финальная физическая ERD v3.2 (MySQL 8.0, InnoDB, utf8mb4_0900_ai_ci, время в UTC)
 hide circle
 skinparam linetype ortho
 skinparam roundcorner 4
 entity "clients" as clients {
 id : BIGINT UNSIGNED AI <<PK>>
---
 tg_user_id : BIGINT <<UK>>
 tg_chat_id : BIGINT
 username : VARCHAR(64) NULL
@@ -18,7 +17,6 @@ updated_at : DATETIME(3)
 }
 entity "channels" as channels {
 id : BIGINT UNSIGNED AI <<PK>>
---
 client_id : BIGINT UNSIGNED <<FK clients>>
 tg_channel_id : BIGINT <<UK>>
 username : VARCHAR(64) NULL
@@ -31,9 +29,31 @@ updated_at : DATETIME(3)
 ..
 IX(client_id), IX(status)
 }
+entity "channel_members" as channel_members {
+id : BIGINT UNSIGNED AI <<PK>>
+channel_id : BIGINT UNSIGNED <<FK channels>>
+client_id : BIGINT UNSIGNED <<FK clients>>
+role : ENUM('owner','admin') = 'admin'
+notify_approvals : TINYINT(1) = 1  [превью черновиков]
+notify_publications : TINYINT(1) = 1  [уведомления об автопостах]
+invited_by : BIGINT UNSIGNED NULL <<FK clients>>
+created_at : DATETIME(3)
+..
+UNIQUE(channel_id, client_id)
+IX(client_id)
+}
+entity "channel_invites" as channel_invites {
+id : BIGINT UNSIGNED AI <<PK>>
+channel_id : BIGINT UNSIGNED <<FK channels>>
+token : VARCHAR(64) <<UK>>
+created_by : BIGINT UNSIGNED <<FK clients>>
+expires_at : DATETIME(3)
+max_uses : SMALLINT = 1
+used_count : SMALLINT = 0
+revoked_at : DATETIME(3) NULL
+}
 entity "channel_settings" as settings {
 channel_id : BIGINT UNSIGNED <<PK, FK channels>>
---
 mode : ENUM('manual','auto') = 'manual'
 collect_interval_sec : INT UNSIGNED = 60  [CHECK >= 30]
 generate_interval_sec : INT UNSIGNED = 900  [CHECK >= 300]
@@ -48,7 +68,6 @@ CHECK: quiet_from и quiet_to — оба NULL или оба заданы
 }
 entity "topics" as topics {
 id : INT UNSIGNED AI <<PK>>
---
 code : VARCHAR(64) <<UK>>
 name_ru : VARCHAR(128)
 section : ENUM('news') = 'news'  [резерв под разделы]
@@ -65,14 +84,12 @@ IX(topic_id)
 }
 entity "sources" as sources {
 id : TINYINT UNSIGNED AI <<PK>>
---
 code : VARCHAR(32) <<UK>>  'lenta' | 'tg_preset' | 'news_tbd'
 kind : ENUM('web_api','telegram','tbd')
 is_enabled : TINYINT(1) = 1
 }
 entity "preset_channels" as preset {
 id : INT UNSIGNED AI <<PK>>
---
 tg_username : VARCHAR(64) <<UK>>
 tg_channel_id : BIGINT NULL <<UK>>
 title : VARCHAR(255) NULL
@@ -86,7 +103,6 @@ IX(topic_id)
 }
 entity "jobs" as jobs {
 id : BIGINT UNSIGNED AI <<PK>>
---
 channel_id : BIGINT UNSIGNED <<UK, FK channels>>
 arq_job_id : VARCHAR(64) NULL <<UK>>
 status : ENUM('scheduled','running','paused','error')
@@ -102,7 +118,6 @@ IX(status, next_run_at)
 }
 entity "news_items" as news {
 id : BIGINT UNSIGNED AI <<PK>>
---
 source_id : TINYINT UNSIGNED <<FK sources>>
 topic_id : INT UNSIGNED <<FK topics>>
 external_id : VARCHAR(191)
@@ -124,7 +139,6 @@ IX(cluster_id), IX(expires_at), IX(dedup_hash)
 }
 entity "event_clusters" as event_clusters {
 id : BIGINT UNSIGNED AI <<PK>>
---
 topic_id : INT UNSIGNED <<FK topics>>
 fingerprint : CHAR(64) ascii_bin <<UK>>
 summary : VARCHAR(1024)
@@ -137,9 +151,11 @@ IX(topic_id, status, created_at), IX(expires_at)
 }
 entity "drafts" as drafts {
 id : BIGINT UNSIGNED AI <<PK>>
---
 channel_id : BIGINT UNSIGNED <<FK channels>>
 cluster_id : BIGINT UNSIGNED NULL <<FK event_clusters, SET NULL>>
+created_by_client_id : BIGINT UNSIGNED NULL <<FK clients>>
+decided_by_client_id : BIGINT UNSIGNED NULL <<FK clients>>
+source : ENUM('generated','manual') = 'generated'
 version : INT UNSIGNED = 1
 text : MEDIUMTEXT  [plain text, HTML рендерится при отправке]
 image_url : VARCHAR(2048) NULL
@@ -154,9 +170,18 @@ decided_at : DATETIME(3) NULL
 UK(channel_id, cluster_id)
 IX(channel_id, status)
 }
+entity "draft_previews" as draft_previews {
+id : BIGINT UNSIGNED AI <<PK>>
+draft_id : BIGINT UNSIGNED <<FK drafts>>
+client_id : BIGINT UNSIGNED <<FK clients>>
+chat_id : BIGINT
+message_id : BIGINT
+is_current : TINYINT(1) = 1
+..
+UNIQUE(draft_id, client_id)
+}
 entity "publications" as pubs {
 id : BIGINT UNSIGNED AI <<PK>>
---
 draft_id : BIGINT UNSIGNED <<UK, FK drafts>>
 channel_id : BIGINT UNSIGNED <<FK channels>>
 status : ENUM('sending','sent','failed') = 'sending'
@@ -169,7 +194,6 @@ IX(channel_id, published_at)
 }
 entity "notification_log" as notif {
 id : BIGINT UNSIGNED AI <<PK>>
---
 client_id : BIGINT UNSIGNED <<FK clients>>
 channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
 kind : ENUM('rights_lost','bot_removed','channel_deleted','gen_failed','reactivated','published')
@@ -179,6 +203,11 @@ created_at : DATETIME(3)
 IX(client_id, created_at)
 }
 clients ||--o{ channels
+clients ||--o{ channel_members
+channels ||--o{ channel_members
+clients |o--o{ channel_members : invited_by
+channels ||--o{ channel_invites
+clients ||--o{ channel_invites : created_by
 channels ||--|| settings
 channels ||--o{ chtopics
 topics ||--o{ chtopics
@@ -189,6 +218,10 @@ event_clusters |o--o{ news
 topics ||--o{ event_clusters
 channels ||--o{ drafts
 event_clusters |o--o{ drafts
+clients |o--o{ drafts : created_by_client_id
+clients |o--o{ drafts : decided_by_client_id
+drafts ||--o{ draft_previews
+clients ||--o{ draft_previews
 drafts ||--o| pubs
 channels ||--o{ pubs
 clients ||--o{ notif
@@ -209,12 +242,22 @@ note bottom of news
 end note
 note bottom of drafts
   Инварианты (не выразить CHECK'ом):
-pending на канал <= drafts_limit: транзакция приложения
-UK(channel_id, cluster_id): событие не предлагается
-каналу повторно (даже после Reject)
-по TTL гасим ТОЛЬКО pending -> expired;
-rejected / published не удаляем (иначе UK-защита протечёт)
-FSM редактирования — в Redis, не в MySQL
+  pending на канал <= drafts_limit: транзакция приложения
+  UK(channel_id, cluster_id): событие не предлагается
+  каналу повторно (даже после Reject)
+  по TTL гасим ТОЛЬКО pending -> expired;
+  rejected / published не удаляем (иначе UK-защита протечёт)
+  FSM редактирования — в Redis, не в MySQL
+  created_by_client_id / decided_by_client_id — аудит /new_post и Approve/Reject
+end note
+note bottom of channel_members
+  M:N доступ к каналу: owner/admin.
+  Уведомления per-member: превью черновиков и автопосты.
+  UNIQUE(channel_id, client_id).
+end note
+note bottom of draft_previews
+  Превью черновика у каждого участника.
+  UNIQUE(draft_id, client_id); is_current = 1 — актуальное.
 end note
 note bottom of pubs
   Анти-дубль постинга: UK(draft_id) +
@@ -227,5 +270,9 @@ note as policies
   channels -> settings / channel_topics / jobs / drafts / publications: CASCADE
   event_clusters -> news_items.cluster_id / drafts.cluster_id: SET NULL
   channels -> notification_log.channel_id: SET NULL
+  channel_members -> channels / clients: CASCADE
+  draft_previews -> drafts / clients: CASCADE
+  channel_invites -> channels: CASCADE
+  channel_invites.created_by: без ON DELETE CASCADE
 end note
 @enduml

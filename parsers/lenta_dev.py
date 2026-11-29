@@ -43,8 +43,9 @@ class LentaDevParser:
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 "Accept": "application/json",
             }
+            timeout = aiohttp.ClientTimeout(total=15)
 
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.get(
                     self.base_url,
                     params=params,
@@ -80,6 +81,11 @@ class LentaDevParser:
                         title=match.get("title", "Без заголовка"),
                         body=None,
                         image_url=match.get("image_url"),
+                        image_urls=(
+                            match.get("image_urls")
+                            or match.get("images")
+                            or match.get("image_url")
+                        ),
                         published_at=published_at,
                         fetched_at=utcnow(),
                     )

@@ -7,6 +7,8 @@ from arq.connections import RedisSettings
 from config import settings
 from db import repos
 from db.session import make_engine, make_session_factory
+from worker.generation import tick_generator
+from worker.publishing import publish_draft
 
 
 logger = logging.getLogger(__name__)
@@ -27,12 +29,28 @@ async def on_startup(ctx: dict) -> None:
     engine = make_engine()
     ctx["engine"] = engine
     ctx["session_factory"] = make_session_factory(engine)
+
+    from aiogram import Bot
+    from aiogram.client.session.aiohttp import AiohttpSession
+
+    session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None
+    ctx["bot"] = Bot(token=settings.bot_token, session=session)
+
     from split.dev import DevSplit
 
     ctx["split"] = DevSplit(ctx["session_factory"])
 
+    if settings.use_stubs:
+        from llm.mock import MockLLMClient
+
+        ctx["llm"] = MockLLMClient()
+    else:
+        raise NotImplementedError("реальный DeepSeek-клиент добавит Миша")
+
 
 async def on_shutdown(ctx: dict) -> None:
+    if "bot" in ctx:
+        await ctx["bot"].session.close()
     await ctx["engine"].dispose()
 
 
@@ -85,9 +103,10 @@ async def cleanup_ttl(ctx: dict) -> None:
 
 
 class WorkerSettings:
-    functions = []
+    functions = [publish_draft]
     cron_jobs = [
         cron(tick_collector, second={0, 30}, run_at_startup=True),
+        cron(tick_generator, second={15, 45}),
         cron(cleanup_ttl, minute={0}),
     ]
     on_startup = on_startup

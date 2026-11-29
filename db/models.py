@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    func,
     Index,
     Integer,
     JSON,
@@ -102,6 +103,111 @@ class Channel(TimestampMixin, Base):
     )
 
 
+class ClientPreference(Base):
+    __tablename__ = "client_preferences"
+
+    client_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    active_channel_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class ChannelMember(Base):
+    __tablename__ = "channel_members"
+    __table_args__ = (
+        UniqueConstraint("channel_id", "client_id", name="uq_channel_members_channel_client"),
+        Index("ix_channel_members_client_id", "client_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    client_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(
+        Enum("owner", "admin", name="channel_member_role"),
+        default="admin",
+        server_default="admin",
+        nullable=False,
+    )
+    notify_approvals: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+    notify_publications: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+    invited_by: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DATETIME_3,
+        server_default=func.current_timestamp(),
+        nullable=False,
+    )
+
+
+class ChannelInvite(Base):
+    __tablename__ = "channel_invites"
+    __table_args__ = (
+        UniqueConstraint("token", name="uq_channel_invites_token"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    token: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id"),
+        nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+    max_uses: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+    used_count: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+
+
 class ChannelSetting(TimestampMixin, Base):
     __tablename__ = "channel_settings"
     __table_args__ = (
@@ -150,6 +256,12 @@ class ChannelSetting(TimestampMixin, Base):
     drafts_limit: Mapped[int] = mapped_column(
         SMALLINT_UNSIGNED_AS_TINYINT,
         default=10,
+        nullable=False,
+    )
+    notify_publications: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
         nullable=False,
     )
 
@@ -334,6 +446,7 @@ class NewsItem(Base):
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     tg_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
@@ -412,14 +525,63 @@ class Draft(TimestampMixin, Base):
     version: Mapped[int] = mapped_column(INTEGER_UNSIGNED, default=1, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     image_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    image_file_ids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(
         Enum("pending", "approved", "rejected", "published", "expired", name="draft_status"),
+        nullable=False,
+    )
+    created_by_client_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    decided_by_client_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    source: Mapped[str] = mapped_column(
+        Enum("generated", "manual", name="draft_source"),
+        default="generated",
+        server_default="generated",
         nullable=False,
     )
     preview_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     scheduled_for: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
+
+
+class DraftPreview(Base):
+    __tablename__ = "draft_previews"
+    __table_args__ = (
+        UniqueConstraint("draft_id", "client_id", name="uq_draft_previews_draft_client"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    draft_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("drafts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    client_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    is_current: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
 
 
 class Publication(Base):

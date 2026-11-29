@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta
+import secrets
 from typing import Any
 
 from sqlalchemy import delete, func, literal_column, or_, select, update
@@ -8,6 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from contracts.news import NewsItem, NewsSource
 from db import models as m
 from db.session import utcnow
+
+
+class AccessDenied(Exception):
+    pass
+
+
+class InviteInvalid(Exception):
+    pass
 
 
 class ChannelAlreadyBound(Exception):
@@ -56,6 +65,371 @@ async def get_channel_by_tg_id(
     )
 
 
+async def get_channel_by_id(
+    session: AsyncSession,
+    channel_id: int,
+) -> m.Channel | None:
+    return await session.get(m.Channel, channel_id)
+
+
+async def get_channel_by_client_id(
+    session: AsyncSession,
+    client_id: int,
+) -> m.Channel | None:
+    return await session.scalar(
+        select(m.Channel)
+        .join(m.ChannelMember, m.ChannelMember.channel_id == m.Channel.id)
+        .where(m.ChannelMember.client_id == client_id)
+        .order_by(m.Channel.id)
+        .limit(1)
+    )
+
+
+async def get_channels_by_client_id(
+    session: AsyncSession,
+    client_id: int,
+) -> list[m.Channel]:
+    result = await session.scalars(
+        select(m.Channel)
+        .join(m.ChannelMember, m.ChannelMember.channel_id == m.Channel.id)
+        .where(m.ChannelMember.client_id == client_id)
+        .order_by(m.Channel.id)
+    )
+    return list(result.all())
+
+
+async def get_channel_settings(
+    session: AsyncSession,
+    channel_id: int,
+) -> m.ChannelSetting | None:
+    return await session.scalar(
+        select(m.ChannelSetting).where(m.ChannelSetting.channel_id == channel_id)
+    )
+
+
+async def get_membership(
+    session: AsyncSession,
+    client_id: int,
+    channel_id: int,
+) -> m.ChannelMember | None:
+    return await session.scalar(
+        select(m.ChannelMember).where(
+            m.ChannelMember.client_id == client_id,
+            m.ChannelMember.channel_id == channel_id,
+        )
+    )
+
+
+async def get_channel_member(
+    session: AsyncSession,
+    channel_id: int,
+    client_id: int,
+) -> m.ChannelMember | None:
+    """Backward-compatible alias for get_membership."""
+    return await get_membership(session, client_id, channel_id)
+
+
+async def require_role(
+    session: AsyncSession,
+    client_id: int,
+    channel_id: int,
+    roles: tuple[str, ...] = ("owner", "admin"),
+) -> m.ChannelMember:
+    membership = await get_membership(session, client_id, channel_id)
+    if membership is None or membership.role not in roles:
+        raise AccessDenied(f"Client {client_id} has no allowed role in channel {channel_id}")
+    return membership
+
+
+async def list_client_channels(
+    session: AsyncSession,
+    client_id: int,
+) -> list[dict]:
+    result = await session.execute(
+        select(m.Channel, m.ChannelMember.role)
+        .join(m.ChannelMember, m.ChannelMember.channel_id == m.Channel.id)
+        .where(m.ChannelMember.client_id == client_id)
+        .order_by(m.Channel.id)
+    )
+    return [
+        {"channel": channel, "role": role}
+        for channel, role in result.all()
+    ]
+
+
+async def add_member(
+    session: AsyncSession,
+    channel_id: int,
+    client_id: int,
+    role: str = "admin",
+    invited_by: int | None = None,
+) -> None:
+    values = {
+        "channel_id": channel_id,
+        "client_id": client_id,
+        "role": role,
+        "invited_by": invited_by,
+    }
+    channel_settings = await get_channel_settings(session, channel_id)
+    if channel_settings is not None:
+        values["notify_publications"] = int(channel_settings.notify_publications)
+
+    statement = mysql_insert(m.ChannelMember).values(**values)
+    await session.execute(
+        statement.on_duplicate_key_update(role=statement.inserted.role)
+    )
+
+
+async def remove_member(
+    session: AsyncSession,
+    channel_id: int,
+    client_id: int,
+) -> None:
+    await session.execute(
+        delete(m.ChannelMember).where(
+            m.ChannelMember.channel_id == channel_id,
+            m.ChannelMember.client_id == client_id,
+        )
+    )
+
+
+async def set_member_flags(
+    session: AsyncSession,
+    channel_id: int,
+    client_id: int,
+    notify_approvals: int | None = None,
+    notify_publications: int | None = None,
+) -> None:
+    values = {
+        key: value
+        for key, value in {
+            "notify_approvals": notify_approvals,
+            "notify_publications": notify_publications,
+        }.items()
+        if value is not None
+    }
+    if not values:
+        return
+
+    await session.execute(
+        update(m.ChannelMember)
+        .where(
+            m.ChannelMember.channel_id == channel_id,
+            m.ChannelMember.client_id == client_id,
+        )
+        .values(**values)
+    )
+
+
+async def create_invite(
+    session: AsyncSession,
+    channel_id: int,
+    created_by: int,
+    ttl_hours: int = 24,
+    max_uses: int = 1,
+) -> str:
+    token = secrets.token_urlsafe(16)
+    session.add(
+        m.ChannelInvite(
+            channel_id=channel_id,
+            token=token,
+            created_by=created_by,
+            expires_at=utcnow() + timedelta(hours=ttl_hours),
+            max_uses=max_uses,
+            used_count=0,
+        )
+    )
+    await session.flush()
+    return token
+
+
+async def consume_invite(
+    session: AsyncSession,
+    token: str,
+    client_id: int,
+) -> int:
+    now = utcnow()
+    result = await session.execute(
+        update(m.ChannelInvite)
+        .where(
+            m.ChannelInvite.token == token,
+            m.ChannelInvite.revoked_at.is_(None),
+            m.ChannelInvite.expires_at > now,
+            m.ChannelInvite.used_count < m.ChannelInvite.max_uses,
+        )
+        .values(used_count=m.ChannelInvite.used_count + 1)
+    )
+    if result.rowcount != 1:
+        raise InviteInvalid("Invite is invalid, expired, revoked, or already used")
+
+    invite = (
+        await session.execute(
+            select(m.ChannelInvite.channel_id, m.ChannelInvite.created_by).where(
+                m.ChannelInvite.token == token
+            )
+        )
+    ).first()
+    if invite is None:
+        raise InviteInvalid("Invite no longer exists")
+
+    channel_id, created_by = invite
+    await add_member(
+        session,
+        channel_id,
+        client_id,
+        role="admin",
+        invited_by=created_by,
+    )
+    return channel_id
+
+
+async def list_members(
+    session: AsyncSession,
+    channel_id: int,
+) -> list[dict]:
+    result = await session.execute(
+        select(
+            m.Client,
+            m.ChannelMember.role,
+            m.ChannelMember.notify_approvals,
+            m.ChannelMember.notify_publications,
+        )
+        .join(m.ChannelMember, m.ChannelMember.client_id == m.Client.id)
+        .where(m.ChannelMember.channel_id == channel_id)
+        .order_by(m.Client.id)
+    )
+    return [
+        {
+            "client": client,
+            "role": role,
+            "notify_approvals": notify_approvals,
+            "notify_publications": notify_publications,
+            "username": client.username,
+        }
+        for client, role, notify_approvals, notify_publications in result.all()
+    ]
+
+
+async def list_publication_notification_chats(
+    session: AsyncSession,
+    channel_id: int,
+    author_client_id: int | None = None,
+    include_author: bool = False,
+) -> list[int]:
+    chat_ids: list[int] = []
+    if include_author and author_client_id is not None:
+        author_chat_id = await session.scalar(
+            select(m.Client.tg_chat_id).where(m.Client.id == author_client_id)
+        )
+        if author_chat_id is not None:
+            chat_ids.append(author_chat_id)
+
+    member_chat_ids = await session.scalars(
+        select(m.Client.tg_chat_id)
+        .join(m.ChannelMember, m.ChannelMember.client_id == m.Client.id)
+        .where(
+            m.ChannelMember.channel_id == channel_id,
+            m.ChannelMember.notify_publications == 1,
+            m.Client.tg_chat_id.is_not(None),
+        )
+        .order_by(m.Client.id)
+    )
+    chat_ids.extend(member_chat_ids.all())
+    return list(dict.fromkeys(chat_ids))
+
+
+async def count_pending_invite_uses(
+    session: AsyncSession,
+    channel_id: int,
+) -> int:
+    count = await session.scalar(
+        select(
+            func.coalesce(
+                func.sum(m.ChannelInvite.max_uses - m.ChannelInvite.used_count),
+                0,
+            )
+        ).where(
+            m.ChannelInvite.channel_id == channel_id,
+            m.ChannelInvite.revoked_at.is_(None),
+            m.ChannelInvite.expires_at > utcnow(),
+            m.ChannelInvite.used_count < m.ChannelInvite.max_uses,
+        )
+    )
+    return int(count or 0)
+
+
+async def revoke_invites(
+    session: AsyncSession,
+    channel_id: int,
+) -> None:
+    await session.execute(
+        update(m.ChannelInvite)
+        .where(
+            m.ChannelInvite.channel_id == channel_id,
+            m.ChannelInvite.revoked_at.is_(None),
+        )
+        .values(revoked_at=utcnow())
+    )
+
+
+async def _write_active_channel(
+    session: AsyncSession,
+    client_id: int,
+    channel_id: int | None,
+) -> None:
+    statement = mysql_insert(m.ClientPreference).values(
+        client_id=client_id,
+        active_channel_id=channel_id,
+    )
+    await session.execute(
+        statement.on_duplicate_key_update(
+            active_channel_id=statement.inserted.active_channel_id
+        )
+    )
+
+
+async def set_active_channel(
+    session: AsyncSession,
+    client_id: int,
+    channel_id: int,
+) -> None:
+    await require_role(session, client_id, channel_id)
+    await _write_active_channel(session, client_id, channel_id)
+
+
+async def resolve_active_channel(
+    session: AsyncSession,
+    client_id: int,
+) -> m.Channel | None:
+    preference = await session.get(m.ClientPreference, client_id)
+    if preference is not None and preference.active_channel_id is not None:
+        membership = await get_membership(
+            session,
+            client_id,
+            preference.active_channel_id,
+        )
+        if membership is not None:
+            channel = await session.get(m.Channel, preference.active_channel_id)
+            if channel is not None:
+                return channel
+
+    channels = await list_client_channels(session, client_id)
+    if not channels:
+        await _write_active_channel(session, client_id, None)
+        return None
+
+    channel = channels[0]["channel"]
+    await set_active_channel(session, client_id, channel.id)
+    return channel
+
+
+async def get_active_channel(
+    session: AsyncSession,
+    client_id: int,
+) -> m.Channel | None:
+    return await resolve_active_channel(session, client_id)
+
+
 async def bind_channel(
     session: AsyncSession,
     client_id: int,
@@ -71,10 +445,12 @@ async def bind_channel(
 
     if channel is not None:
         if channel.status in {"active", "paused_no_rights"}:
-            if channel.client_id != client_id:
+            membership = await get_membership(session, client_id, channel.id)
+            if membership is None or membership.role != "owner":
                 raise ChannelAlreadyBound(
                     f"Telegram channel {tg_channel_id} belongs to another client"
                 )
+            await add_member(session, channel.id, client_id, role="owner")
             return channel.id
 
         if channel.status in {"removed", "deleted"}:
@@ -83,6 +459,7 @@ async def bind_channel(
                 .where(m.Channel.id == channel.id)
                 .values(client_id=client_id, status="active")
             )
+            await add_member(session, channel.id, client_id, role="owner")
         return channel.id
 
     statement = mysql_insert(m.Channel).values(
@@ -93,14 +470,16 @@ async def bind_channel(
         status="active",
     )
     result = await session.execute(statement)
-    if result.lastrowid is not None:
-        return int(result.lastrowid)
-
-    channel_id = await session.scalar(
-        select(m.Channel.id).where(m.Channel.tg_channel_id == tg_channel_id)
-    )
+    channel_id = result.lastrowid
+    if channel_id is None:
+        channel_id = await session.scalar(
+            select(m.Channel.id).where(m.Channel.tg_channel_id == tg_channel_id)
+        )
     if channel_id is None:
         raise RuntimeError("Channel insert completed without returning a channel id")
+
+    channel_id = int(channel_id)
+    await add_member(session, channel_id, client_id, role="owner")
     return channel_id
 
 
@@ -194,6 +573,15 @@ async def get_topic_by_code(
     )
 
 
+async def get_active_topics(session: AsyncSession) -> list[m.Topic]:
+    result = await session.scalars(
+        select(m.Topic)
+        .where(m.Topic.is_active == 1)
+        .order_by(m.Topic.sort_order)
+    )
+    return list(result.all())
+
+
 async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
     source_code = item.source_code.value
     source_id = await session.scalar(
@@ -218,6 +606,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         title=item.title,
         body=item.body,
         image_url=item.image_url,
+        image_urls=item.image_urls or ([item.image_url] if item.image_url else None),
         tg_file_id=None,
         published_at=item.published_at,
         fetched_at=fetched_at,
@@ -240,6 +629,24 @@ async def get_new_items(
         .order_by(m.NewsItem.published_at.desc(), m.NewsItem.fetched_at.desc())
     )
     return list(result.all())
+
+
+async def get_cluster_image_urls(
+    session: AsyncSession,
+    cluster_id: int,
+) -> list[str]:
+    rows = await session.scalars(
+        select(m.NewsItem)
+        .where(m.NewsItem.cluster_id == cluster_id)
+        .order_by(m.NewsItem.id)
+    )
+    image_urls: list[str] = []
+    for row in rows:
+        candidates = row.image_urls or ([row.image_url] if row.image_url else [])
+        for image_url in candidates:
+            if isinstance(image_url, str) and image_url and image_url not in image_urls:
+                image_urls.append(image_url)
+    return image_urls
 
 
 async def count_news_by_topic(session: AsyncSession) -> dict[str, int]:
@@ -387,32 +794,220 @@ async def count_pending_drafts(session: AsyncSession, channel_id: int) -> int:
 async def create_draft(
     session: AsyncSession,
     channel_id: int,
-    cluster_id: int,
+    cluster_id: int | None,
     text: str,
     image_url: str | None = None,
+    image_file_id: str | None = None,
+    created_by_client_id: int | None = None,
+    source: str = "generated",
+    image_urls: list[str] | None = None,
+    image_file_ids: list[str] | None = None,
 ) -> int:
     drafts_limit = await session.scalar(
-        select(m.ChannelSetting.drafts_limit).where(
-            m.ChannelSetting.channel_id == channel_id
-        )
+        select(m.ChannelSetting.drafts_limit)
+        .where(m.ChannelSetting.channel_id == channel_id)
+        .with_for_update()
     )
     if drafts_limit is None:
+        # Serialize inserts for channels without a settings row as well.
+        await session.scalar(
+            select(m.Channel.id)
+            .where(m.Channel.id == channel_id)
+            .with_for_update()
+        )
         drafts_limit = 10
 
-    if await count_pending_drafts(session, channel_id) >= drafts_limit:
+    pending_count = await session.scalar(
+        select(func.count(m.Draft.id))
+        .where(
+            m.Draft.channel_id == channel_id,
+            m.Draft.status == "pending",
+        )
+        .with_for_update()
+    )
+    if (pending_count or 0) >= drafts_limit:
         raise DraftLimitExceeded(f"Pending draft limit reached for channel {channel_id}")
+
+    normalized_image_urls = list(dict.fromkeys(image_urls or []))
+    if image_url and image_url not in normalized_image_urls:
+        normalized_image_urls.insert(0, image_url)
+    normalized_image_file_ids = list(dict.fromkeys(image_file_ids or []))
+    if image_file_id and image_file_id not in normalized_image_file_ids:
+        normalized_image_file_ids.insert(0, image_file_id)
 
     draft = m.Draft(
         channel_id=channel_id,
         cluster_id=cluster_id,
         version=1,
         text=text,
-        image_url=image_url,
+        image_url=normalized_image_urls[0] if normalized_image_urls else None,
+        image_urls=normalized_image_urls or None,
+        image_file_id=normalized_image_file_ids[0] if normalized_image_file_ids else None,
+        image_file_ids=normalized_image_file_ids or None,
+        created_by_client_id=created_by_client_id,
+        source=source,
         status="pending",
     )
     session.add(draft)
     await session.flush()
     return draft.id
+
+
+async def get_draft(
+    session: AsyncSession,
+    draft_id: int,
+) -> m.Draft | None:
+    return await session.scalar(
+        select(m.Draft).where(m.Draft.id == draft_id)
+    )
+
+
+async def get_draft_context(
+    session: AsyncSession,
+    draft_id: int,
+) -> dict | None:
+    statement = (
+        select(m.Draft, m.Channel, m.Client)
+        .join(m.Channel, m.Channel.id == m.Draft.channel_id)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .where(m.Draft.id == draft_id)
+    )
+    row = (await session.execute(statement)).first()
+    if row is None:
+        return None
+
+    draft, channel, client = row
+    return {
+        "draft": draft,
+        "channel": channel,
+        "owner_client_id": client.id,
+        "owner_tg_user_id": client.tg_user_id,
+        "owner_chat_id": client.tg_chat_id,
+    }
+
+
+async def get_draft_preview(
+    session: AsyncSession,
+    draft_id: int,
+    client_id: int,
+) -> m.DraftPreview | None:
+    return await session.scalar(
+        select(m.DraftPreview).where(
+            m.DraftPreview.draft_id == draft_id,
+            m.DraftPreview.client_id == client_id,
+        )
+    )
+
+
+async def upsert_draft_preview(
+    session: AsyncSession,
+    draft_id: int,
+    client_id: int,
+    chat_id: int,
+    message_id: int,
+) -> None:
+    statement = mysql_insert(m.DraftPreview).values(
+        draft_id=draft_id,
+        client_id=client_id,
+        chat_id=chat_id,
+        message_id=message_id,
+        is_current=1,
+    )
+    await session.execute(
+        statement.on_duplicate_key_update(
+            chat_id=statement.inserted.chat_id,
+            message_id=statement.inserted.message_id,
+            is_current=1,
+        )
+    )
+
+    owner_client_id = await session.scalar(
+        select(m.Channel.client_id)
+        .join(m.Draft, m.Draft.channel_id == m.Channel.id)
+        .where(m.Draft.id == draft_id)
+    )
+    if owner_client_id == client_id:
+        await session.execute(
+            update(m.Draft)
+            .where(m.Draft.id == draft_id)
+            .values(preview_message_id=message_id)
+        )
+
+
+async def list_draft_previews(
+    session: AsyncSession,
+    draft_id: int,
+) -> list[m.DraftPreview]:
+    result = await session.scalars(
+        select(m.DraftPreview)
+        .where(m.DraftPreview.draft_id == draft_id)
+        .order_by(m.DraftPreview.id)
+    )
+    return list(result.all())
+
+
+async def mark_previews_stale(
+    session: AsyncSession,
+    draft_id: int,
+) -> None:
+    await session.execute(
+        update(m.DraftPreview)
+        .where(
+            m.DraftPreview.draft_id == draft_id,
+            m.DraftPreview.is_current == 1,
+        )
+        .values(is_current=0)
+    )
+
+
+async def set_draft_preview_id(
+    session: AsyncSession,
+    draft_id: int,
+    message_id: int,
+    client_id: int | None = None,
+    chat_id: int | None = None,
+) -> None:
+    draft_context = await session.execute(
+        select(m.Draft.channel_id, m.Channel.client_id, m.Client.tg_chat_id)
+        .join(m.Channel, m.Channel.id == m.Draft.channel_id)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .where(m.Draft.id == draft_id)
+    )
+    row = draft_context.first()
+    if row is None:
+        return
+
+    _, owner_client_id, owner_chat_id = row
+    preview_client_id = owner_client_id if client_id is None else client_id
+    if chat_id is None and preview_client_id != owner_client_id:
+        chat_id = await session.scalar(
+            select(m.Client.tg_chat_id).where(m.Client.id == preview_client_id)
+        )
+        if chat_id is None:
+            raise ValueError(f"Unknown client id: {preview_client_id}")
+    preview_chat_id = owner_chat_id if chat_id is None else chat_id
+    preview = await get_draft_preview(session, draft_id, preview_client_id)
+    if preview is None:
+        session.add(
+            m.DraftPreview(
+                draft_id=draft_id,
+                client_id=preview_client_id,
+                chat_id=preview_chat_id,
+                message_id=message_id,
+                is_current=1,
+            )
+        )
+    else:
+        preview.chat_id = preview_chat_id
+        preview.message_id = message_id
+        preview.is_current = 1
+
+    if preview_client_id == owner_client_id:
+        await session.execute(
+            update(m.Draft)
+            .where(m.Draft.id == draft_id)
+            .values(preview_message_id=message_id)
+        )
 
 
 async def update_draft(
@@ -431,18 +1026,93 @@ async def update_draft(
         values["image_file_id"] = image_file_id
 
     await session.execute(
-        update(m.Draft).where(m.Draft.id == draft_id).values(**values)
+        update(m.Draft)
+        .where(m.Draft.id == draft_id, m.Draft.status == "pending")
+        .values(**values)
     )
+
+
+async def approve_draft_cas(
+    session: AsyncSession,
+    draft_id: int,
+    client_id: int,
+) -> bool:
+    now = utcnow()
+    result = await session.execute(
+        update(m.Draft)
+        .where(m.Draft.id == draft_id, m.Draft.status == "pending")
+        .values(
+            status="approved",
+            decided_by_client_id=client_id,
+            decided_at=now,
+        )
+    )
+    return result.rowcount == 1
+
+
+async def reject_draft_cas(
+    session: AsyncSession,
+    draft_id: int,
+    client_id: int,
+) -> bool:
+    now = utcnow()
+    result = await session.execute(
+        update(m.Draft)
+        .where(m.Draft.id == draft_id, m.Draft.status == "pending")
+        .values(
+            status="rejected",
+            decided_by_client_id=client_id,
+            decided_at=now,
+        )
+    )
+    return result.rowcount == 1
+
+
+async def update_draft_cas(
+    session: AsyncSession,
+    draft_id: int,
+    text: str | None = None,
+    image_file_id: str | None = None,
+    image_file_ids: list[str] | None = None,
+    image_urls: list[str] | None = None,
+) -> bool:
+    values: dict[str, Any] = {
+        "version": m.Draft.version + 1,
+        "updated_at": utcnow(),
+    }
+    if text is not None:
+        values["text"] = text
+    if image_file_ids is not None:
+        normalized_file_ids = list(dict.fromkeys(image_file_ids))
+        values["image_file_ids"] = normalized_file_ids or None
+        values["image_file_id"] = normalized_file_ids[0] if normalized_file_ids else None
+    elif image_file_id is not None:
+        values["image_file_id"] = image_file_id
+        values["image_file_ids"] = [image_file_id]
+    if image_urls is not None:
+        normalized_urls = list(dict.fromkeys(image_urls))
+        values["image_urls"] = normalized_urls or None
+        values["image_url"] = normalized_urls[0] if normalized_urls else None
+
+    result = await session.execute(
+        update(m.Draft)
+        .where(m.Draft.id == draft_id, m.Draft.status == "pending")
+        .values(**values)
+    )
+    return result.rowcount == 1
 
 
 async def set_draft_status(
     session: AsyncSession,
     draft_id: int,
     status: str,
+    decided_by_client_id: int | None = None,
 ) -> None:
     values: dict[str, Any] = {"status": status}
     if status in {"approved", "rejected", "published"}:
         values["decided_at"] = utcnow()
+        if decided_by_client_id is not None:
+            values["decided_by_client_id"] = decided_by_client_id
 
     await session.execute(
         update(m.Draft).where(m.Draft.id == draft_id).values(**values)
@@ -459,11 +1129,42 @@ async def expire_pending_drafts(session: AsyncSession) -> int:
     return result.rowcount or 0
 
 
+async def get_publication_by_draft(
+    session: AsyncSession,
+    draft_id: int,
+) -> m.Publication | None:
+    return await session.scalar(
+        select(m.Publication).where(m.Publication.draft_id == draft_id)
+    )
+
+
+async def mark_publication_failed(
+    session: AsyncSession,
+    publication_id: int,
+    error: str,
+) -> None:
+    await session.execute(
+        update(m.Publication)
+        .where(m.Publication.id == publication_id)
+        .values(status="failed", error=error[:512])
+    )
+
+
 async def create_publication_sending(
     session: AsyncSession,
     draft_id: int,
     channel_id: int,
 ) -> int:
+    existing = await get_publication_by_draft(session, draft_id)
+    if existing is not None:
+        if existing.status == "failed":
+            await session.execute(
+                update(m.Publication)
+                .where(m.Publication.id == existing.id)
+                .values(status="sending", error=None)
+            )
+        return existing.id
+
     publication = m.Publication(
         draft_id=draft_id,
         channel_id=channel_id,
@@ -531,6 +1232,29 @@ async def upsert_job(
     return job_id
 
 
+async def get_channels_due_for_generation(
+    session: AsyncSession,
+) -> list[dict]:
+    now = utcnow()
+    result = await session.execute(
+        select(
+            m.Channel.id.label("channel_id"),
+            m.ChannelSetting.generate_interval_sec,
+            m.ChannelSetting.drafts_limit,
+            m.ChannelSetting.mode,
+        )
+        .select_from(m.Channel)
+        .join(m.Job, m.Job.channel_id == m.Channel.id)
+        .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
+        .where(
+            m.Channel.status == "active",
+            m.Job.status == "scheduled",
+            or_(m.Job.next_run_at.is_(None), m.Job.next_run_at <= now),
+        )
+    )
+    return [dict(row._mapping) for row in result.all()]
+
+
 async def set_job_status(
     session: AsyncSession,
     channel_id: int,
@@ -559,17 +1283,40 @@ async def set_job_status(
 
 
 __all__ = [
+    "AccessDenied",
+    "InviteInvalid",
     "ChannelAlreadyBound",
     "DraftLimitExceeded",
     "NewsItem",
     "NewsSource",
     "upsert_client",
     "get_channel_by_tg_id",
+    "get_channel_by_id",
+    "get_channel_by_client_id",
+    "get_channels_by_client_id",
+    "get_channel_settings",
+    "get_channel_member",
+    "get_membership",
+    "require_role",
+    "list_client_channels",
+    "add_member",
+    "remove_member",
+    "set_member_flags",
+    "create_invite",
+    "consume_invite",
+    "list_members",
+    "list_publication_notification_chats",
+    "count_pending_invite_uses",
+    "revoke_invites",
+    "set_active_channel",
+    "resolve_active_channel",
+    "get_active_channel",
     "bind_channel",
     "save_settings",
     "set_channel_topics",
     "get_channel_topic_codes",
     "get_topic_by_code",
+    "get_active_topics",
     "upsert_news_item",
     "get_new_items",
     "count_news_by_topic",
@@ -582,11 +1329,24 @@ __all__ = [
     "pick_fresh_cluster",
     "count_pending_drafts",
     "create_draft",
+    "get_draft",
+    "get_draft_context",
+    "get_draft_preview",
+    "upsert_draft_preview",
+    "list_draft_previews",
+    "mark_previews_stale",
+    "set_draft_preview_id",
     "update_draft",
+    "approve_draft_cas",
+    "reject_draft_cas",
+    "update_draft_cas",
     "set_draft_status",
     "expire_pending_drafts",
+    "get_publication_by_draft",
+    "mark_publication_failed",
     "create_publication_sending",
     "mark_publication_sent",
     "upsert_job",
+    "get_channels_due_for_generation",
     "set_job_status",
 ]

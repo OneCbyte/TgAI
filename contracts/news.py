@@ -20,6 +20,7 @@ class NewsItem(BaseModel):
     title: str
     body: str | None = None
     image_url: str | None = None
+    image_urls: list[str] = Field(default_factory=list)
     published_at: datetime | None = None
     fetched_at: datetime
     extra_data: dict[str, Any] = Field(default_factory=dict, alias="extra")
@@ -38,6 +39,29 @@ class NewsItem(BaseModel):
             return values
 
         values = dict(values)
+        raw_images = (
+            values.get("image_urls")
+            or values.get("images")
+            or values.get("image_url")
+            or values.get("image")
+        )
+        if isinstance(raw_images, str):
+            image_urls = [raw_images] if raw_images else []
+        else:
+            image_values = (
+                raw_images if isinstance(raw_images, (list, tuple)) else [raw_images]
+            )
+            image_urls = []
+            for image in image_values:
+                if isinstance(image, str) and image:
+                    image_urls.append(image)
+                elif isinstance(image, dict):
+                    url = image.get("url") or image.get("src") or image.get("image_url")
+                    if isinstance(url, str) and url:
+                        image_urls.append(url)
+        values["image_urls"] = list(dict.fromkeys(image_urls))
+        values["image_url"] = values["image_urls"][0] if values["image_urls"] else None
+
         known_fields = {
             "source_code",
             "external_id",
@@ -46,6 +70,9 @@ class NewsItem(BaseModel):
             "title",
             "body",
             "image_url",
+            "image_urls",
+            "images",
+            "image",
             "published_at",
             "fetched_at",
             "extra_data",

@@ -1,0 +1,1013 @@
+import logging
+from urllib.parse import urlparse
+
+from aiogram import Bot, F, Router, types
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
+
+from bot.deps import session_factory
+from bot.keyboards import (
+    active_channel_keyboard,
+    notification_settings_keyboard,
+    topics_keyboard,
+)
+from bot.states import ConnectStates, SettingsStates, UnlinkStates
+from db import repos
+
+
+logger = logging.getLogger(__name__)
+router = Router()
+
+
+def _normalize_channel_username(value: str | None) -> str | None:
+    raw_value = (value or "").strip()
+    if not raw_value:
+        return None
+
+    if raw_value.lower().startswith(("t.me/", "www.t.me/")):
+        raw_value = "https://" + raw_value
+
+    parsed_url = urlparse(raw_value)
+    if parsed_url.scheme or parsed_url.netloc:
+        if parsed_url.netloc.lower() not in {"t.me", "www.t.me"}:
+            return None
+        username = parsed_url.path.strip("/").split("/", 1)[0]
+    else:
+        if "/" in raw_value:
+            return None
+        username = raw_value
+
+    username = username.strip().lstrip("@").lower()
+    if not username or username.startswith("+") or username == "joinchat":
+        return None
+    return username
+
+
+def _unlink_keyboard(channels: list) -> types.InlineKeyboardMarkup:
+    rows = []
+    for channel in channels:
+        title = channel.title or channel.username or f"Канал {channel.id}"
+        username = f" ({channel.username})" if channel.username else ""
+        label = f"{title}{username}"[:64]
+        rows.append(
+            [
+                types.InlineKeyboardButton(
+                    text=label,
+                    callback_data=f"unlink:select:{channel.id}",
+                )
+            ]
+        )
+    return types.InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _start_settings(
+    message: types.Message,
+    state: FSMContext,
+    channel_id: int,
+    channel_label: str,
+) -> None:
+    await state.update_data(
+        channel_id=channel_id,
+        channel_label=channel_label,
+    )
+    await state.set_state(SettingsStates.choosing_topics)
+
+    async with session_factory() as session:
+        topics = await repos.get_active_topics(session)
+
+    await message.answer(
+        f"Настраиваем активный канал «{channel_label}». Выбери темы (можно несколько):",
+        reply_markup=topics_keyboard(selected_codes=set(), topics=topics),
+    )
+
+
+@router.message(CommandStart(deep_link=True))
+async def cmd_start_deep_link(
+    message: types.Message,
+    command: CommandObject,
+    bot: Bot,
+) -> None:
+    payload = command.args or ""
+    if not payload.startswith("inv_") or not payload[4:]:
+        await message.answer("Ссылка недействительна или истекла")
+        return
+
+    owner_chat_id = None
+    owner_member = None
+    channel = None
+    try:
+        async with session_factory() as session:
+            client_id = await repos.upsert_client(
+                session,
+                tg_user_id=message.from_user.id,
+                tg_chat_id=message.chat.id,
+                username=message.from_user.username,
+                first_name=message.from_user.first_name,
+            )
+            channel_id = await repos.consume_invite(
+                session,
+                payload[4:],
+                client_id,
+            )
+            channel = await repos.get_channel_by_id(session, channel_id)
+            members = await repos.list_members(session, channel_id)
+            owner_member = next(
+                (member for member in members if member["role"] == "owner"),
+                None,
+            )
+            if owner_member is not None:
+                owner_chat_id = owner_member["client"].tg_chat_id
+            if channel is None:
+                await session.rollback()
+                raise repos.InviteInvalid("Invited channel no longer exists")
+            await session.commit()
+    except repos.InviteInvalid:
+        await message.answer("Ссылка недействительна или истекла")
+        return
+
+    channel_title = channel.title or channel.username or f"ID {channel.id}"
+    await message.answer(f"Ты подключён к каналу «{channel_title}» как админ")
+
+    if (
+        owner_member is not None
+        and owner_chat_id is not None
+        and owner_chat_id != message.chat.id
+    ):
+        new_member = (
+            f"@{message.from_user.username}"
+            if message.from_user.username
+            else f"ID {message.from_user.id}"
+        )
+        try:
+            await bot.send_message(
+                owner_chat_id,
+                f"К каналу «{channel_title}» подключился администратор {new_member}.",
+            )
+        except Exception as exc:
+            logger.info("Не удалось уведомить владельца о новом участнике: %s", exc)
+
+
+@router.message(CommandStart(deep_link=False))
+async def cmd_start(message: types.Message) -> None:
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        active_channel = await repos.resolve_active_channel(session, client_id)
+        await session.commit()
+
+    active_line = (
+        f"Текущий канал: {active_channel.title or active_channel.username or active_channel.id}.\n\n"
+        if active_channel
+        else "Текущий канал не выбран. Подключи канал через /connect.\n\n"
+    )
+    await message.answer(
+        "🤖 TgAI — управление несколькими Telegram-каналами\n\n"
+        + active_line
+        + "Собираю новости и готовлю черновики. В ручном режиме пост появится "
+        "после согласования владельцем или администратором; в автоматическом "
+        "режиме публикация выполняется без ручного подтверждения. Участники "
+        "канала имеют роль owner или admin. Владелец может приглашать администраторов "
+        "по ссылке. Выбор канала персональный: переключай текущий канал через /list.\n\n"
+        "Команды:\n"
+        "/start — описание и список команд\n"
+        "/connect — подключить канал и настроить его\n"
+        "/list — каналы и выбор текущего\n"
+        "/settings — настройки текущего канала\n"
+        "/status — состояние текущего канала\n"
+        "/new_post — создать черновик для согласования\n"
+        "/notifications — настроить личные уведомления\n"
+        "/invite — создать ссылку-приглашение admin\n"
+        "/members — участники текущего канала\n"
+        "/unlink — отключить канал или выйти из него\n\n"
+        "Для подключения сначала добавь бота администратором канала с правом публикации."
+    )
+
+
+@router.message(Command("connect"))
+async def cmd_connect(
+    message: types.Message,
+    state: FSMContext,
+    bot: Bot,
+) -> None:
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        await session.commit()
+
+    bot_username = (await bot.get_me()).username
+    bot_label = f"@{bot_username}" if bot_username else "меня"
+    await state.update_data(client_id=client_id)
+    await state.set_state(ConnectStates.waiting_username)
+    await message.answer(
+        f"Сначала добавь {bot_label} администратором канала с правом публикации сообщений, "
+        "затем пришли @username ПУБЛИЧНОГО канала."
+    )
+
+
+@router.message(ConnectStates.waiting_username)
+async def process_channel_username(
+    message: types.Message,
+    state: FSMContext,
+    bot: Bot,
+) -> None:
+    raw_input = (message.text or "").strip()
+    parsed_url = urlparse(raw_input)
+    if parsed_url.scheme in {"http", "https"} and parsed_url.netloc.lower() in {
+        "t.me",
+        "www.t.me",
+    }:
+        username = parsed_url.path.strip("/").split("/", 1)[0]
+    else:
+        username = raw_input.lstrip("@").strip()
+
+    try:
+        chat = await bot.get_chat("@" + username)
+    except Exception:
+        logger.exception("Не удалось получить Telegram-канал для username=%s", username)
+        await message.answer(
+            "Канал не найден. Проверь @username, он должен быть публичным."
+        )
+        return
+
+    if chat.type != "channel":
+        await message.answer("Это не канал.")
+        return
+
+    try:
+        member = await bot.get_chat_member(chat.id, bot.id)
+    except TelegramBadRequest as exc:
+        if "member list is inaccessible" in str(exc).lower():
+            await message.answer(
+                "Не могу проверить права: Telegram не показывает список участников, "
+                "пока бот не администратор. Сначала добавь меня администратором "
+                "канала с правом публикации, затем пришли @username канала ещё раз."
+            )
+            return
+        logger.exception("Не удалось проверить права бота в канале %s", chat.id)
+        await message.answer(
+            "Не удалось проверить права бота. Добавь меня администратором канала "
+            "с правом публикации, затем пришли @username канала ещё раз."
+        )
+        return
+    except Exception:
+        logger.exception("Не удалось проверить права бота в канале %s", chat.id)
+        await message.answer(
+            "Не удалось проверить права бота. Добавь меня администратором канала "
+            "с правом публикации, затем пришли @username канала ещё раз."
+        )
+        return
+
+    can_post = member.status == "administrator" and bool(
+        getattr(member, "can_post_messages", False)
+    )
+    if not can_post:
+        await message.answer(
+            "У меня нет права публиковать. Добавь меня администратором канала "
+            "с правом публикации, затем пришли @username канала ещё раз."
+        )
+        return
+
+    data = await state.get_data()
+    client_id = data["client_id"]
+
+    async with session_factory() as session:
+        try:
+            channel_id = await repos.bind_channel(
+                session,
+                client_id,
+                chat.id,
+                username="@" + username,
+                title=chat.title,
+            )
+        except repos.ChannelAlreadyBound:
+            await message.answer(
+                "Канал уже подключён к другому владельцу. "
+                "Пусть он отвяжет его через /unlink."
+            )
+            await state.clear()
+            return
+
+        await repos.add_member(session, channel_id, client_id, role="owner")
+        await repos.save_settings(
+            session,
+            channel_id,
+            mode="manual",
+            collect_interval_sec=60,
+            generate_interval_sec=900,
+        )
+        try:
+            await repos.set_active_channel(session, client_id, channel_id)
+        except repos.AccessDenied:
+            await session.rollback()
+            await state.clear()
+            await message.answer("Не удалось подтвердить права владельца канала.")
+            return
+        await session.commit()
+
+    channel_label = chat.title or "@" + username
+    await state.update_data(channel_id=channel_id)
+    await message.answer(
+        f"Канал «{channel_label}» подключён и выбран текущим ✅ Теперь настроим его."
+    )
+    await _start_settings(message, state, channel_id, channel_label)
+
+
+# Нельзя добавить админа по @username: Bot API не резолвит username в user_id,
+# а бот не может написать пользователю первым. Поэтому приглашение — только deep-link.
+@router.message(Command("invite"))
+async def cmd_invite(message: types.Message, bot: Bot) -> None:
+    access_denied = False
+    invite_token = None
+    channel = None
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        channel = await repos.resolve_active_channel(session, client_id)
+        if channel is None:
+            await session.commit()
+            response = "Сначала выбери канал через /list или подключи его через /connect."
+        else:
+            try:
+                await repos.require_role(
+                    session,
+                    client_id,
+                    channel.id,
+                    roles=("owner",),
+                )
+            except repos.AccessDenied:
+                access_denied = True
+            if access_denied:
+                await session.commit()
+            else:
+                invite_token = await repos.create_invite(
+                    session,
+                    channel.id,
+                    created_by=client_id,
+                )
+                await session.commit()
+
+    if access_denied:
+        channel_label = channel.title or channel.username or str(channel.id)
+        await message.answer(
+            f"Канал «{channel_label}»: создавать приглашения может только владелец."
+        )
+        return
+    if invite_token is None or channel is None:
+        await message.answer(response)
+        return
+
+    channel_label = channel.title or channel.username or str(channel.id)
+    bot_username = (await bot.get_me()).username
+    if not bot_username:
+        await message.answer(
+            f"Канал «{channel_label}»: не удалось сформировать ссылку-приглашение."
+        )
+        return
+    invite_link = f"https://t.me/{bot_username}?start=inv_{invite_token}"
+    await message.answer(
+        f"Приглашение в канал «{channel_label}»: "
+        f"{invite_link}\nСсылка живёт 24 часа, одноразовая."
+    )
+
+
+@router.message(Command("members"))
+async def cmd_members(message: types.Message) -> None:
+    access_denied = False
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        channel = await repos.resolve_active_channel(session, client_id)
+        if channel is None:
+            await session.commit()
+            response = "Сначала выбери канал через /list или подключи его через /connect."
+        else:
+            try:
+                await repos.require_role(
+                    session,
+                    client_id,
+                    channel.id,
+                    roles=("owner",),
+                )
+            except repos.AccessDenied:
+                access_denied = True
+            if access_denied:
+                await session.commit()
+            else:
+                members = await repos.list_members(session, channel.id)
+                pending_uses = await repos.count_pending_invite_uses(
+                    session,
+                    channel.id,
+                )
+                channel_title = channel.title or channel.username or str(channel.id)
+                lines = [f"Участники канала «{channel_title}»:"]
+                for index, member in enumerate(members, start=1):
+                    client = member["client"]
+                    username = (
+                        f"@{member['username']}"
+                        if member["username"]
+                        else f"ID {client.tg_user_id}"
+                    )
+                    role = "владелец" if member["role"] == "owner" else "админ"
+                    lines.append(f"{index}. {username} — {role}")
+                if pending_uses:
+                    lines.append(
+                        "Ожидают перехода по ссылке и /start "
+                        f"(имена пока неизвестны): {pending_uses}"
+                    )
+                response = "\n".join(lines)
+                await session.commit()
+
+    if access_denied:
+        channel_label = channel.title or channel.username or str(channel.id)
+        await message.answer(
+            f"Канал «{channel_label}»: список участников доступен только владельцу."
+        )
+    else:
+        await message.answer(response)
+
+
+@router.message(Command("kick"))
+async def cmd_kick(message: types.Message) -> None:
+    selector = (message.text or "").split(maxsplit=1)
+    if len(selector) < 2 or not selector[1].strip():
+        await message.answer("Использование: /kick @username или /kick номер из /members")
+        return
+    selector_value = selector[1].strip().split()[0]
+
+    access_denied = False
+    result_message = ""
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        channel = await repos.resolve_active_channel(session, client_id)
+        if channel is None:
+            await session.commit()
+            result_message = "Сначала выбери канал через /list или подключи его через /connect."
+        else:
+            try:
+                await repos.require_role(
+                    session,
+                    client_id,
+                    channel.id,
+                    roles=("owner",),
+                )
+            except repos.AccessDenied:
+                access_denied = True
+            if access_denied:
+                await session.commit()
+            else:
+                members = await repos.list_members(session, channel.id)
+                selected = None
+                if selector_value.isdigit():
+                    index = int(selector_value)
+                    if 1 <= index <= len(members):
+                        selected = members[index - 1]
+                else:
+                    username_key = selector_value.lstrip("@").casefold()
+                    matches = [
+                        member
+                        for member in members
+                        if (member["username"] or "").casefold() == username_key
+                    ]
+                    if len(matches) == 1:
+                        selected = matches[0]
+                    elif len(matches) > 1:
+                        result_message = "Найдено несколько участников; укажи номер из /members."
+
+                if selected is None and not result_message:
+                    result_message = "Участник не найден. Проверь /members."
+                elif selected is not None:
+                    target = selected["client"]
+                    if selected["role"] == "owner":
+                        result_message = "Владельца канала удалить нельзя."
+                    elif target.id == client_id:
+                        result_message = "Нельзя удалить самого себя из канала."
+                    else:
+                        await repos.remove_member(session, channel.id, target.id)
+                        result_message = f"Участник {selector_value} удалён из канала."
+                await session.commit()
+
+    if access_denied:
+        channel_label = channel.title or channel.username or str(channel.id)
+        await message.answer(
+            f"Канал «{channel_label}»: удалять участников может только владелец."
+        )
+    elif channel is not None:
+        channel_label = channel.title or channel.username or str(channel.id)
+        await message.answer(f"Канал «{channel_label}»: {result_message}")
+    else:
+        await message.answer(result_message)
+
+
+@router.message(Command("unlink"))
+async def cmd_unlink(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        memberships = await repos.list_client_channels(session, client_id)
+        channels = [item["channel"] for item in memberships]
+        await session.commit()
+
+    if not channels:
+        await message.answer("У тебя нет доступных каналов.")
+        return
+
+    await message.answer(
+        "Выбери канал, который хочешь отключить или покинуть:",
+        reply_markup=_unlink_keyboard(channels),
+    )
+
+
+@router.callback_query(F.data.startswith("unlink:select:"))
+async def select_channel_to_unlink(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    try:
+        channel_id = int(callback.data.split(":")[2])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный выбор", show_alert=True)
+        return
+
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=callback.from_user.id,
+            tg_chat_id=callback.message.chat.id,
+            username=callback.from_user.username,
+            first_name=callback.from_user.first_name,
+        )
+        try:
+            membership = await repos.require_role(
+                session,
+                client_id,
+                channel_id,
+                roles=("owner", "admin"),
+            )
+        except repos.AccessDenied:
+            membership = None
+        memberships = await repos.list_client_channels(session, client_id)
+        membership_entry = next(
+            (item for item in memberships if item["channel"].id == channel_id),
+            None,
+        )
+        channel = membership_entry["channel"] if membership_entry else None
+        await session.commit()
+
+    if channel is None or membership is None:
+        await callback.answer("Канал не найден или нет доступа", show_alert=True)
+        return
+    if not channel.username:
+        await callback.answer(
+            "У канала нет публичного username, подтвердить отключение этим способом нельзя.",
+            show_alert=True,
+        )
+        return
+
+    await state.clear()
+    await state.update_data(
+        unlink_channel_id=channel.id,
+        unlink_channel_title=channel.title or channel.username or str(channel.id),
+    )
+    await state.set_state(UnlinkStates.waiting_confirmation)
+    await callback.message.answer(
+        f"Для подтверждения отключения канала «{channel.title or channel.username}» "
+        f"пришли его username ({channel.username}) или публичную ссылку t.me. "
+        "Если username не совпадёт, сценарий завершится — запусти /unlink заново."
+    )
+    await callback.answer()
+
+
+@router.message(UnlinkStates.waiting_confirmation)
+async def confirm_channel_unlink(
+    message: types.Message,
+    state: FSMContext,
+) -> None:
+    data = await state.get_data()
+    channel_id = data.get("unlink_channel_id")
+    channel_title_hint = data.get("unlink_channel_title", "текущий канал")
+    provided_username = _normalize_channel_username(message.text)
+
+    if channel_id is None or provided_username is None:
+        await state.clear()
+        await message.answer(
+            f"Канал «{channel_title_hint}»: username не совпал. "
+            "Попытка не удалась; чтобы попробовать снова, запусти /unlink."
+        )
+        return
+
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        try:
+            membership = await repos.require_role(
+                session,
+                client_id,
+                channel_id,
+                roles=("owner", "admin"),
+            )
+        except repos.AccessDenied:
+            membership = None
+        memberships = await repos.list_client_channels(session, client_id)
+        membership_entry = next(
+            (item for item in memberships if item["channel"].id == channel_id),
+            None,
+        )
+        channel = membership_entry["channel"] if membership_entry else None
+        access_denied = membership is None
+
+        if (
+            access_denied
+            or channel is None
+            or _normalize_channel_username(channel.username) != provided_username
+        ):
+            await session.commit()
+            channel_unlinked = False
+            active_label = None
+        else:
+            active_channel = await repos.resolve_active_channel(session, client_id)
+            was_active = active_channel is not None and active_channel.id == channel.id
+            removed_label = channel.title or channel.username or str(channel.id)
+            if membership.role == "owner":
+                await session.delete(channel)
+            else:
+                await repos.remove_member(session, channel.id, client_id)
+            await session.flush()
+            next_channel = await repos.resolve_active_channel(session, client_id)
+            active_label = (
+                next_channel.title or next_channel.username or str(next_channel.id)
+                if next_channel is not None and was_active
+                else None
+            )
+            await session.commit()
+            channel_unlinked = True
+
+    await state.clear()
+    confirmed_channel_title = (
+        channel.title or channel.username or str(channel.id)
+        if channel is not None
+        else channel_title_hint
+    )
+    if access_denied:
+        await message.answer(f"Канал «{confirmed_channel_title}»: нет доступа.")
+    elif channel_unlinked:
+        response = f"Канал «{removed_label}» отключён."
+        if active_label:
+            response += f" Текущий канал: «{active_label}»."
+        elif was_active:
+            response += " Текущий канал не выбран; подключи канал через /connect."
+        await message.answer(response)
+    else:
+        await message.answer(
+            f"Канал «{confirmed_channel_title}»: username не совпал. "
+            "Попытка не удалась; чтобы попробовать снова, запусти /unlink."
+        )
+
+
+def _channel_list_text(
+    channels: list,
+    active_channel_id: int,
+    roles_by_channel: dict[int, str] | None = None,
+) -> str:
+    lines = ["Подключённые каналы (нажми, чтобы выбрать текущий):"]
+    for channel in channels:
+        marker = "▶️ " if channel.id == active_channel_id else "• "
+        title = channel.title or "Без названия"
+        username = channel.username or "без публичного username"
+        role = (roles_by_channel or {}).get(channel.id)
+        role_label = f" — роль: {role}" if role else ""
+        lines.append(f"{marker}{title} — {username} — {channel.status}{role_label}")
+    return "\n".join(lines)
+
+
+@router.message(Command("list"))
+async def cmd_list(message: types.Message) -> None:
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        memberships = await repos.list_client_channels(session, client_id)
+        channels = [item["channel"] for item in memberships]
+        roles_by_channel = {
+            item["channel"].id: item["role"] for item in memberships
+        }
+        active_channel = await repos.resolve_active_channel(session, client_id)
+        await session.commit()
+
+    if not channels or active_channel is None:
+        await message.answer("У тебя нет подключённых каналов. Подключить: /connect")
+        return
+
+    await message.answer(
+        _channel_list_text(channels, active_channel.id, roles_by_channel),
+        reply_markup=active_channel_keyboard(channels, active_channel.id),
+    )
+
+
+@router.callback_query(F.data.startswith("channel:activate:"))
+async def activate_channel(callback: types.CallbackQuery) -> None:
+    try:
+        channel_id = int(callback.data.split(":")[2])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный выбор", show_alert=True)
+        return
+
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=callback.from_user.id,
+            tg_chat_id=callback.message.chat.id,
+            username=callback.from_user.username,
+            first_name=callback.from_user.first_name,
+        )
+        try:
+            await repos.set_active_channel(session, client_id, channel_id)
+        except repos.AccessDenied:
+            pass
+        memberships = await repos.list_client_channels(session, client_id)
+        channels = [item["channel"] for item in memberships]
+        roles_by_channel = {
+            item["channel"].id: item["role"] for item in memberships
+        }
+        active_channel = next(
+            (item for item in channels if item.id == channel_id),
+            None,
+        )
+        await session.commit()
+
+    if active_channel is None:
+        await callback.answer("Канал не найден или нет доступа", show_alert=True)
+        return
+
+    await callback.message.edit_text(
+        _channel_list_text(channels, active_channel.id, roles_by_channel),
+        reply_markup=active_channel_keyboard(channels, active_channel.id),
+    )
+    title = active_channel.title or active_channel.username or str(active_channel.id)
+    await callback.answer(f"Текущий канал: {title}")
+
+
+@router.message(Command("settings"))
+async def cmd_settings(message: types.Message, state: FSMContext) -> None:
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        channel = await repos.resolve_active_channel(session, client_id)
+        access_denied = False
+        if channel is not None:
+            try:
+                await repos.require_role(
+                    session,
+                    client_id,
+                    channel.id,
+                    roles=("owner",),
+                )
+            except repos.AccessDenied:
+                access_denied = True
+        await session.commit()
+
+    if access_denied:
+        channel_label = channel.title or channel.username or str(channel.id)
+        await message.answer(
+            f"Канал «{channel_label}»: изменять настройки может только владелец."
+        )
+        return
+    if channel is None:
+        await message.answer("Сначала подключи канал: /connect")
+        return
+
+    channel_label = channel.title or channel.username or str(channel.id)
+    await _start_settings(message, state, channel.id, channel_label)
+
+
+@router.message(Command("status"))
+async def cmd_status(message: types.Message) -> None:
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        channel = await repos.resolve_active_channel(session, client_id)
+        access_denied = False
+        membership = None
+        if channel is not None:
+            try:
+                membership = await repos.require_role(session, client_id, channel.id)
+            except repos.AccessDenied:
+                access_denied = True
+        if access_denied:
+            await session.commit()
+            channel_label = channel.title or channel.username or str(channel.id)
+            status_text = f"Канал «{channel_label}»: нет доступа. Обратись к владельцу."
+        elif channel is None:
+            await session.commit()
+            status_text = "Сначала подключи канал: /connect"
+        else:
+            channel_settings = await repos.get_channel_settings(session, channel.id)
+            pending = await repos.count_pending_drafts(session, channel.id)
+            mode = channel_settings.mode if channel_settings else "manual"
+            collect_interval_sec = (
+                channel_settings.collect_interval_sec if channel_settings else 60
+            )
+            generate_interval_sec = (
+                channel_settings.generate_interval_sec if channel_settings else 900
+            )
+            drafts_limit = channel_settings.drafts_limit if channel_settings else 10
+            approvals_notifications = (
+                "включены" if membership.notify_approvals else "выключены"
+            )
+            publication_notifications = (
+                "включены" if membership.notify_publications else "выключены"
+            )
+            channel_label = channel.title or channel.username or str(channel.id)
+            status_text = (
+                f"Текущий канал: {channel_label}\n"
+                f"Статус: {channel.status}\n"
+                f"Режим: {mode}\n"
+                f"Сбор: {collect_interval_sec} сек, генерация: "
+                f"{generate_interval_sec} сек\n"
+                f"Черновики: {pending}/{drafts_limit}\n"
+                f"Опубликовано постов: {channel.posts_count}\n"
+                f"Уведомления о согласованиях: {approvals_notifications}\n"
+                f"Уведомления о публикациях: {publication_notifications}"
+            )
+            await session.commit()
+
+    await message.answer(status_text)
+
+
+@router.message(Command("notifications"))
+async def cmd_notifications(message: types.Message) -> None:
+    response = None
+    keyboard = None
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        channel = await repos.resolve_active_channel(session, client_id)
+        if channel is None:
+            response = "Сначала подключи канал: /connect"
+        else:
+            try:
+                membership = await repos.require_role(
+                    session,
+                    client_id,
+                    channel.id,
+                    roles=("owner", "admin"),
+                )
+            except repos.AccessDenied:
+                response = (
+                    f"Канал «{channel.title or channel.username or channel.id}»: "
+                    "нет доступа. Обратись к владельцу."
+                )
+            else:
+                channel_title = channel.title or channel.username or str(channel.id)
+                approvals = membership.notify_approvals
+                publications = membership.notify_publications
+                response = (
+                    f"Канал «{channel_title}» — ваши уведомления:\n"
+                    f"Согласования: {'включены' if approvals else 'выключены'}\n"
+                    f"Публикации: {'включены' if publications else 'выключены'}"
+                )
+                keyboard = notification_settings_keyboard(
+                    approvals,
+                    publications,
+                    channel.id,
+                )
+        await session.commit()
+
+    await message.answer(response, reply_markup=keyboard)
+
+
+@router.callback_query(F.data.startswith("notify:toggle:"))
+async def toggle_notification(callback: types.CallbackQuery) -> None:
+    try:
+        _, _, raw_channel_id, flag = callback.data.split(":")
+        channel_id = int(raw_channel_id)
+        if flag not in {"approvals", "publications"}:
+            raise ValueError
+    except (ValueError, AttributeError):
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=callback.from_user.id,
+            tg_chat_id=callback.message.chat.id,
+            username=callback.from_user.username,
+            first_name=callback.from_user.first_name,
+        )
+        active_channel = await repos.resolve_active_channel(session, client_id)
+        if active_channel is None or active_channel.id != channel_id:
+            await session.commit()
+            await callback.answer(
+                "Текущий канал изменился. Открой /notifications заново.",
+                show_alert=True,
+            )
+            return
+
+        try:
+            membership = await repos.require_role(
+                session,
+                client_id,
+                channel_id,
+                roles=("owner", "admin"),
+            )
+        except repos.AccessDenied:
+            await session.commit()
+            channel_label = active_channel.title or active_channel.username or str(active_channel.id)
+            await callback.answer(
+                f"Канал «{channel_label}»: нет доступа",
+                show_alert=True,
+            )
+            return
+
+        approvals = int(membership.notify_approvals)
+        publications = int(membership.notify_publications)
+        if flag == "approvals":
+            approvals = 1 - int(bool(approvals))
+            await repos.set_member_flags(
+                session,
+                channel_id,
+                client_id,
+                notify_approvals=approvals,
+            )
+        else:
+            publications = 1 - int(bool(publications))
+            await repos.set_member_flags(
+                session,
+                channel_id,
+                client_id,
+                notify_publications=publications,
+            )
+
+        channel_title = active_channel.title or active_channel.username or str(active_channel.id)
+        response = (
+            f"Канал «{channel_title}» — ваши уведомления:\n"
+            f"Согласования: {'включены' if approvals else 'выключены'}\n"
+            f"Публикации: {'включены' if publications else 'выключены'}"
+        )
+        keyboard = notification_settings_keyboard(
+            approvals,
+            publications,
+            channel_id,
+        )
+        await session.commit()
+
+    await callback.message.edit_text(response, reply_markup=keyboard)
+    changed_state = "включены" if (approvals if flag == "approvals" else publications) else "выключены"
+    await callback.answer(f"Канал «{channel_title}»: уведомления {changed_state}")
