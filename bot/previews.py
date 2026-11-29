@@ -5,11 +5,56 @@ from aiogram.exceptions import TelegramAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.keyboards_draft import closed_keyboard, draft_keyboard
-from bot.render import preview_text
+from bot.render import preview_text, trim_plain, utf16_len
 from db import repos
 
 
 logger = logging.getLogger(__name__)
+
+
+def _draft_images(draft) -> list[str]:
+    file_ids = draft.image_file_ids or ([draft.image_file_id] if draft.image_file_id else [])
+    image_urls = draft.image_urls or ([draft.image_url] if draft.image_url else [])
+    return list(dict.fromkeys([*file_ids, *image_urls]))
+
+
+def _preview_caption(preview: str, extra_count: int) -> str:
+    if extra_count <= 0:
+        return trim_plain(preview, 1024)
+    note = f"\n\n🖼 +{extra_count} фото ещё (появятся при публикации)"
+    return trim_plain(preview, 1024 - utf16_len(note)) + note
+
+
+async def _send_preview_photo(bot, chat_id, draft_id, preview, images):
+    caption = _preview_caption(preview, len(images) - 1)
+    return await bot.send_photo(
+        chat_id=chat_id,
+        photo=images[0],
+        caption=caption,
+        reply_markup=draft_keyboard(draft_id),
+    )
+
+
+async def _send_preview_message(bot, chat_id, draft_id, preview, images):
+    if not images:
+        return await bot.send_message(
+            chat_id=chat_id,
+            text=preview,
+            reply_markup=draft_keyboard(draft_id),
+        )
+    try:
+        return await _send_preview_photo(bot, chat_id, draft_id, preview, images)
+    except Exception:
+        logger.warning(
+            "Не удалось отправить фото превью draft=%s; отправляю текст",
+            draft_id,
+            exc_info=True,
+        )
+        return await bot.send_message(
+            chat_id=chat_id,
+            text=preview,
+            reply_markup=draft_keyboard(draft_id),
+        )
 
 
 async def fanout_draft_preview(
@@ -35,14 +80,17 @@ async def fanout_draft_preview(
     # End the read transaction before making Telegram API calls.
     await session.commit()
 
+    images = _draft_images(context["draft"])
     preview = f"Канал: {channel_title}\n\n{preview_text(text, version)}"
     sent_count = 0
     for client_id, chat_id in recipients:
         try:
-            message = await bot.send_message(
-                chat_id=chat_id,
-                text=preview,
-                reply_markup=draft_keyboard(draft_id),
+            message = await _send_preview_message(
+                bot,
+                chat_id,
+                draft_id,
+                preview,
+                images,
             )
         except Exception:
             logger.exception(

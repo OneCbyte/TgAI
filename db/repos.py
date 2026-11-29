@@ -2,7 +2,7 @@ from datetime import datetime, time, timedelta
 import secrets
 from typing import Any
 
-from sqlalchemy import delete, func, literal_column, or_, select, update
+from sqlalchemy import delete, exists, func, literal_column, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -449,6 +449,12 @@ async def bind_channel(
             if membership is None or membership.role != "owner":
                 raise ChannelAlreadyBound(
                     f"Telegram channel {tg_channel_id} belongs to another client"
+                )
+            if channel.status == "paused_no_rights":
+                await session.execute(
+                    update(m.Channel)
+                    .where(m.Channel.id == channel.id)
+                    .values(status="active")
                 )
             await add_member(session, channel.id, client_id, role="owner")
             return channel.id
@@ -1265,7 +1271,10 @@ async def set_job_status(
     consecutive_failures: int | None = None,
     error_notified_at: datetime | None = None,
 ) -> None:
-    values: dict[str, Any] = {"status": status, "updated_at": utcnow()}
+    values: dict[str, Any] = {
+        "channel_id": channel_id,
+        "status": status,
+    }
     optional_values = {
         "last_error": last_error,
         "next_run_at": next_run_at,
@@ -1277,9 +1286,25 @@ async def set_job_status(
         {key: value for key, value in optional_values.items() if value is not None}
     )
 
-    await session.execute(
-        update(m.Job).where(m.Job.channel_id == channel_id).values(**values)
+    statement = mysql_insert(m.Job).values(**values)
+    update_values = {
+        key: statement.inserted[key] for key in values if key != "channel_id"
+    }
+    update_values["updated_at"] = utcnow()
+    await session.execute(statement.on_duplicate_key_update(**update_values))
+
+
+async def backfill_jobs(session: AsyncSession) -> int:
+    result = await session.execute(
+        select(m.Channel.id).where(
+            m.Channel.status == "active",
+            ~exists(select(m.Job.id).where(m.Job.channel_id == m.Channel.id)),
+        )
     )
+    channel_ids = [row[0] for row in result.all()]
+    for channel_id in channel_ids:
+        await upsert_job(session, channel_id, status="scheduled")
+    return len(channel_ids)
 
 
 __all__ = [
@@ -1349,4 +1374,5 @@ __all__ = [
     "upsert_job",
     "get_channels_due_for_generation",
     "set_job_status",
+    "backfill_jobs",
 ]

@@ -30,6 +30,14 @@ async def on_startup(ctx: dict) -> None:
     ctx["engine"] = engine
     ctx["session_factory"] = make_session_factory(engine)
 
+    # Ensure every active channel has a generation job (backfill for channels
+    # that were bound but never completed the settings flow).
+    async with ctx["session_factory"]() as session:
+        backfilled = await repos.backfill_jobs(session)
+        await session.commit()
+    if backfilled:
+        logger.info("backfill jobs создано: %s", backfilled)
+
     from aiogram import Bot
     from aiogram.client.session.aiohttp import AiohttpSession
 
