@@ -11,6 +11,11 @@ database "MySQL" as DB
 queue "ARQ / Redis" as ARQ
 participant "Worker" as Worker
 participant "DeepSeek API" as DS
+== Запуск бота (bot.main) ==
+Bot -> DB : SELECT DISTINCT clients.tg_chat_id\n(channel_members.role='owner',\nis_bot_blocked=0)
+Bot -> Operator : "✅ TgAI запущен и готов к работе"
+Bot -> User : "✅ TgAI запущен и готов к работе"\n(каждому owner-чату один раз)
+note over Bot, DB : Сбой уведомления не мешает polling;\nесли оператор — владелец, сообщение одно.
 == Потеря прав / удаление бота (my_chat_member, без поллинга) ==
 alt разжаловали (can_post_messages=false)
   TG -> Bot : my_chat_member: restricted

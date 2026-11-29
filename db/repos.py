@@ -351,6 +351,21 @@ async def list_publication_notification_chats(
     return list(dict.fromkeys(chat_ids))
 
 
+async def list_owner_chat_ids(session: AsyncSession) -> list[int]:
+    result = await session.scalars(
+        select(m.Client.tg_chat_id)
+        .join(m.ChannelMember, m.ChannelMember.client_id == m.Client.id)
+        .where(
+            m.ChannelMember.role == "owner",
+            m.Client.tg_chat_id.is_not(None),
+            m.Client.is_bot_blocked == 0,
+        )
+        .distinct()
+        .order_by(m.Client.tg_chat_id)
+    )
+    return list(result.all())
+
+
 async def count_pending_invite_uses(
     session: AsyncSession,
     channel_id: int,
@@ -1612,6 +1627,7 @@ __all__ = [
     "create_invite",
     "consume_invite",
     "list_members",
+    "list_owner_chat_ids",
     "list_publication_notification_chats",
     "count_pending_invite_uses",
     "revoke_invites",

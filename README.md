@@ -38,6 +38,7 @@ Lenta.ru ──> parsers/lenta.py ──> split/dev.py
 - `gen/` и `llm/mock.py`: генерация постов с локальной детерминированной заглушкой, без обращения к LLM API.
 - `my_chat_member`: `restricted`/`left`/`kicked` → канал на паузе/`removed`, job paused, запись в `notification_log`, уведомление владельцу с кнопкой «Перепроверить».
 - Инциденты генерации: `consecutive_failures`/`last_error`/`error_notified_at`; оператор (`OPERATOR_CHAT_ID`) получает уведомление один раз на инцидент.
+- При старте (`python -m bot.main`) бот отправляет «✅ TgAI запущен и готов к работе» оператору (`OPERATOR_CHAT_ID`) и всем владельцам каналов. Один чат получает сообщение один раз; заблокировавшие бота пропускаются, сбой уведомления не мешает polling.
 - `db/models.py`, `db/repos.py`: SQLAlchemy-модели ERD v3.4 (20 таблиц) и операции доступа к БД. Репозитории не коммитят; транзакциями управляет вызывающий код.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
@@ -54,7 +55,7 @@ Lenta.ru ──> parsers/lenta.py ──> split/dev.py
 
 | Путь | Назначение |
 |---|---|
-| `bot/` | Точка входа Telegram-бота (`python -m bot.main`). |
+| `bot/` | Точка входа Telegram-бота (`python -m bot.main`) и уведомление о запуске. |
 | `worker/` | ARQ-воркер и cron-задачи. |
 | `db/` | Declarative base, модели, async engine/session factory и репозитории. |
 | `redis_keys.py` | Реестр имён Redis-ключей (lock, fetch, breaker, fsm). |
