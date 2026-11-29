@@ -1,0 +1,81 @@
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+
+def topics_keyboard(
+    selected_codes: set[str],
+    topics: list,
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=("✅ " if topic.code in selected_codes else "⬜ ") + topic.name_ru,
+                callback_data="topic:" + topic.code,
+            )
+        ]
+        for topic in topics
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="Готово ➡️", callback_data="topics:done")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def collect_interval_keyboard() -> InlineKeyboardMarkup:
+    options = (
+        ("30 сек", 30),
+        ("1 мин", 60),
+        ("5 мин", 300),
+        ("15 мин", 900),
+        ("30 мин", 1800),
+        ("60 мин", 3600),
+    )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=label,
+                callback_data="cint:" + str(seconds),
+            )
+        ]
+        for label, seconds in options
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def generate_interval_keyboard() -> InlineKeyboardMarkup:
+    options = (
+        ("5 мин", 300),
+        ("15 мин", 900),
+        ("30 мин", 1800),
+        ("60 мин", 3600),
+        ("2 часа", 7200),
+        ("6 часов", 21600),
+    )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=label,
+                callback_data="gint:" + str(seconds),
+            )
+        ]
+        for label, seconds in options
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def mode_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🖐 Ручной — проверять черновики",
+                    callback_data="mode:manual",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🤖 Авто — публиковать сразу",
+                    callback_data="mode:auto",
+                )
+            ],
+        ]
+    )

@@ -56,6 +56,18 @@ async def get_channel_by_tg_id(
     )
 
 
+async def get_channel_by_client_id(
+    session: AsyncSession,
+    client_id: int,
+) -> m.Channel | None:
+    return await session.scalar(
+        select(m.Channel)
+        .where(m.Channel.client_id == client_id)
+        .order_by(m.Channel.id)
+        .limit(1)
+    )
+
+
 async def bind_channel(
     session: AsyncSession,
     client_id: int,
@@ -192,6 +204,15 @@ async def get_topic_by_code(
     return await session.scalar(
         select(m.Topic).where(m.Topic.code == topic_code)
     )
+
+
+async def get_active_topics(session: AsyncSession) -> list[m.Topic]:
+    result = await session.scalars(
+        select(m.Topic)
+        .where(m.Topic.is_active == 1)
+        .order_by(m.Topic.sort_order)
+    )
+    return list(result.all())
 
 
 async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
@@ -565,11 +586,13 @@ __all__ = [
     "NewsSource",
     "upsert_client",
     "get_channel_by_tg_id",
+    "get_channel_by_client_id",
     "bind_channel",
     "save_settings",
     "set_channel_topics",
     "get_channel_topic_codes",
     "get_topic_by_code",
+    "get_active_topics",
     "upsert_news_item",
     "get_new_items",
     "count_news_by_topic",
