@@ -11,6 +11,7 @@ from bot import (
     handlers_connect,
     handlers_content,
     handlers_drafts,
+    handlers_main_menu,
     handlers_menu,
     handlers_new_post,
     handlers_prompts,
@@ -32,7 +33,7 @@ BOT_SHORT_DESCRIPTION = (
     "Несколько каналов, черновики с согласованием и автопубликация."
 )
 BOT_COMMANDS = [
-    BotCommand(command="start", description="Описание и список команд"),
+    BotCommand(command="start", description="Главное меню"),
     BotCommand(command="connect", description="Подключить канал"),
     BotCommand(command="list", description="Каналы и выбор текущего"),
     BotCommand(command="settings", description="Настройки текущего канала"),
@@ -56,6 +57,7 @@ storage = RedisStorage.from_url(settings.redis_url)
 dp = Dispatcher(storage=storage)
 
 dp.include_router(handlers_connect.router)
+dp.include_router(handlers_main_menu.router)
 dp.include_router(handlers_settings.router)
 dp.include_router(handlers_content.router)
 dp.include_router(handlers_prompts.router)

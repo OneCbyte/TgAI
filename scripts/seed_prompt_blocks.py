@@ -5,6 +5,7 @@ Run via ``python -m scripts.seed_data`` or directly:
 """
 
 import asyncio
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -13,108 +14,105 @@ from config import settings
 from db import models as m
 
 
-SYSTEM_PROMPT_BLOCKS = [
+PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+
+PROMPT_BLOCK_DEFINITIONS = [
     {
         "kind": "style",
         "code": "news",
         "title": "Новостной",
-        "body": (
-            "Пиши строго новостным стилем: только факты, без оценок и эмоций."
-        ),
+        "file": "Style/news_style.txt",
         "sort_order": 10,
     },
     {
         "kind": "style",
         "code": "digest",
         "title": "Выжимка",
-        "body": (
-            "Сначала название темы, затем объясни простыми словами, "
-            "как другу, что произошло."
-        ),
+        "file": "Style/digest_style.txt",
         "sort_order": 20,
     },
     {
         "kind": "style",
         "code": "mixed",
         "title": "Смешанный",
-        "body": (
-            "Напиши новость, а в конце добавь короткий эмоциональный "
-            "комментарий."
-        ),
+        "file": "Style/mixed_style.txt",
         "sort_order": 30,
-    },
-    {
-        "kind": "style",
-        "code": "kids_tv",
-        "title": "Детская передача",
-        "body": (
-            "Пиши как ведущий детской телепередачи: простыми словами, "
-            "дружелюбно и с лёгкой интонацией, объясняй сложное через "
-            "понятные примеры. Сохраняй факты и не добавляй вымышленные детали."
-        ),
-        "sort_order": 40,
     },
     {
         "kind": "persona",
         "code": "correspondent",
         "title": "Корреспондент",
-        "body": (
-            "Говори как корреспондент: нейтрально, по делу, с опорой "
-            "на факты."
-        ),
+        "file": "Persona/correspondent_persona.txt",
         "sort_order": 10,
     },
     {
         "kind": "persona",
         "code": "zek",
         "title": "Зек",
-        "body": (
-            "Пиши от лица человека, отбывающего длительный срок: "
-            "грубовато, с тюремным жаргоном, но без оскорблений."
-        ),
+        "file": "Persona/zek_persona.txt",
         "sort_order": 20,
     },
     {
         "kind": "persona",
         "code": "child",
         "title": "Ребёнок",
-        "body": (
-            "Пиши как ребёнок: простыми словами, наивно, "
-            "с детскими сравнениями."
-        ),
+        "file": "Persona/child_persona.txt",
         "sort_order": 30,
     },
     {
         "kind": "persona",
         "code": "primitive",
         "title": "Первобытный",
-        "body": (
-            "Пиши предельно просто, короткими фразами, "
-            "как древний человек."
-        ),
+        "file": "Persona/primitive_persona.txt",
         "sort_order": 40,
+    },
+    {
+        "kind": "persona",
+        "code": "zhirinovsky",
+        "title": "Жириновский",
+        "file": "Persona/zhirinovsky_persona.txt",
+        "sort_order": 50,
     },
     {
         "kind": "emotion",
         "code": "aggressive",
         "title": "Агрессивный",
-        "body": "Тон резкий, агрессивный.",
+        "file": "Emotion/aggressive_emotion.txt",
         "sort_order": 10,
     },
     {
         "kind": "emotion",
         "code": "pessimistic",
         "title": "Пессимистичный",
-        "body": "Тон меланхоличный, пессимистичный.",
+        "file": "Emotion/pessimistic_emotion.txt",
         "sort_order": 20,
     },
     {
         "kind": "emotion",
         "code": "optimistic",
         "title": "Оптимистичный",
-        "body": "Тон весёлый, оптимистичный.",
+        "file": "Emotion/optimistic_emotion.txt",
         "sort_order": 30,
     },
+]
+
+
+def _load_prompt_file(relative_path: str) -> str:
+    path = PROMPTS_DIR / relative_path
+    if not path.exists():
+        raise RuntimeError(f"Prompt file not found: {path}")
+    return path.read_text(encoding="utf-8").strip()
+
+
+SYSTEM_PROMPT_BLOCKS = [
+    {
+        "kind": definition["kind"],
+        "code": definition["code"],
+        "title": definition["title"],
+        "body": _load_prompt_file(definition["file"]),
+        "sort_order": definition["sort_order"],
+    }
+    for definition in PROMPT_BLOCK_DEFINITIONS
 ]
 
 
@@ -190,6 +188,42 @@ async def seed_prompt_blocks(session: AsyncSession) -> int:
             block.body = data["body"]
             block.version += 1
             changed += 1
+
+    await session.flush()
+
+    # "Детская передача" удалена из проекта полностью. Чистим старые
+    # style/persona-блоки и возвращаем затронутые каналы к безопасным
+    # значениям: style → news, persona → не выбрана.
+    legacy_style = await _system_block(session, "style", "kids_tv")
+    legacy_persona = await _system_block(session, "persona", "kids_tv")
+    news_style = await _system_block(session, "style", "news")
+
+    if legacy_style is not None:
+        rows = await session.scalars(
+            select(m.ChannelSetting).where(
+                m.ChannelSetting.style_block_id == legacy_style.id
+            )
+        )
+        for settings_row in rows:
+            settings_row.style_block_id = (
+                news_style.id if news_style is not None else None
+            )
+            changed += 1
+        await session.delete(legacy_style)
+        changed += 1
+
+    if legacy_persona is not None:
+        rows = await session.scalars(
+            select(m.ChannelSetting).where(
+                m.ChannelSetting.persona_block_id == legacy_persona.id
+            )
+        )
+        for settings_row in rows:
+            settings_row.persona_block_id = None
+            changed += 1
+        await session.delete(legacy_persona)
+        changed += 1
+
     await session.flush()
     return changed
 

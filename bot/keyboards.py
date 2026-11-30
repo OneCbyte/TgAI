@@ -8,9 +8,33 @@ def menu_exit_button() -> InlineKeyboardButton:
     return InlineKeyboardButton(text="✖️ Выход", callback_data=EXIT_CALLBACK)
 
 
-def _with_exit(rows) -> InlineKeyboardMarkup:
+def _with_exit(
+    rows,
+    *,
+    back_callback: str | None = None,
+) -> InlineKeyboardMarkup:
+    if back_callback is not None:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="← Назад",
+                    callback_data=back_callback,
+                )
+            ]
+        )
     rows.append([menu_exit_button()])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def menu_back_keyboard(
+    callback_data: str,
+    label: str = "← Назад",
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=label, callback_data=callback_data)]
+        ]
+    )
 
 
 def exit_keyboard() -> InlineKeyboardMarkup:
@@ -210,7 +234,11 @@ def source_links_keyboard(show_source_links: int) -> InlineKeyboardMarkup:
     )
 
 
-def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKeyboardMarkup:
+def active_channel_keyboard(
+    channels: list,
+    active_channel_id: int,
+    back_callback: str | None = "menu:cabinet",
+) -> InlineKeyboardMarkup:
     rows = []
     for channel in channels:
         title = channel.title or channel.username or f"Канал {channel.id}"
@@ -224,34 +252,32 @@ def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKey
                 )
             ]
         )
-    rows.append([menu_exit_button()])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _with_exit(rows, back_callback=back_callback)
 
 
 def notification_settings_keyboard(
     notify_approvals: int,
     notify_publications: int,
     channel_id: int,
+    back_callback: str | None = "menu:cabinet",
 ) -> InlineKeyboardMarkup:
     approval_state = "вкл" if notify_approvals else "выкл"
     publication_state = "вкл" if notify_publications else "выкл"
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=f"{('✅' if notify_approvals else '🔕')} Согласования: {approval_state}",
-                    callback_data=f"notify:toggle:{channel_id}:approvals",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=f"{('✅' if notify_publications else '🔕')} Публикации: {publication_state}",
-                    callback_data=f"notify:toggle:{channel_id}:publications",
-                )
-            ],
-            [menu_exit_button()],
-        ]
-    )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"{('✅' if notify_approvals else '🔕')} Согласования: {approval_state}",
+                callback_data=f"notify:toggle:{channel_id}:approvals",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"{('✅' if notify_publications else '🔕')} Публикации: {publication_state}",
+                callback_data=f"notify:toggle:{channel_id}:publications",
+            )
+        ],
+    ]
+    return _with_exit(rows, back_callback=back_callback)
 
 
 def new_post_composition_keyboard() -> InlineKeyboardMarkup:
@@ -288,7 +314,11 @@ def _choice_rows(prefix: str, current: str, options: list[tuple[str, str]]):
     ]
 
 
-def length_keyboard(current: str, has_custom: bool) -> InlineKeyboardMarkup:
+def length_keyboard(
+    current: str,
+    has_custom: bool,
+    back_callback: str | None = "menu:settings",
+) -> InlineKeyboardMarkup:
     rows = _choice_rows(
         "length",
         current,
@@ -308,13 +338,14 @@ def length_keyboard(current: str, has_custom: bool) -> InlineKeyboardMarkup:
                 )
             ]
         )
-    return _with_exit(rows)
+    return _with_exit(rows, back_callback=back_callback)
 
 
 def prompt_blocks_keyboard(
     kind: str,
     blocks: list,
     selected_block,
+    back_callback: str | None = "menu:settings",
 ) -> InlineKeyboardMarkup:
     selected_id = selected_block.id if selected_block is not None else None
     rows = [
@@ -351,4 +382,4 @@ def prompt_blocks_keyboard(
             )
         ]
     )
-    return _with_exit(rows)
+    return _with_exit(rows, back_callback=back_callback)

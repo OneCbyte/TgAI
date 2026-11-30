@@ -7,10 +7,31 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from contracts.clusters import group_fingerprint
 from db import repos
+from gen.generate import load_prompt
 from split.dev import DevSplit
 
 
 logger = logging.getLogger(__name__)
+
+
+MAX_GROUP_TITLE_CHARS = 150
+
+GROUP_FIELDS = frozenset(
+    {"existing_grouped_news_id", "title", "news_item_ids"}
+)
+FORBIDDEN_GROUP_FIELDS = frozenset(
+    {
+        "item_indexes",
+        "clusters",
+        "facts",
+        "opinions",
+        "summary",
+        "url",
+        "source_name",
+        "body",
+    }
+)
+TOP_LEVEL_FIELDS = frozenset({"groups"})
 
 
 class GroupingValidationError(ValueError):
@@ -37,16 +58,39 @@ def validate_group_response(
     existing_ids: set[int],
 ) -> list[dict]:
     data = _extract_json(raw)
+    extra_top_level = set(data) - TOP_LEVEL_FIELDS
+    if extra_top_level:
+        logger.warning(
+            "grouping response has extra top-level fields: %s",
+            sorted(extra_top_level),
+        )
+
     groups = data.get("groups")
     if not isinstance(groups, list) or not groups:
         raise GroupingValidationError("groups must be a non-empty list")
 
     seen: set[int] = set()
+    seen_existing: set[int] = set()
     normalized: list[dict] = []
     for group in groups:
         if not isinstance(group, dict):
             raise GroupingValidationError("every group must be an object")
-        title = str(group.get("title") or "").strip()
+        forbidden_fields = set(group) & FORBIDDEN_GROUP_FIELDS
+        if forbidden_fields:
+            raise GroupingValidationError(
+                f"forbidden group fields: {sorted(forbidden_fields)}"
+            )
+        extra_fields = set(group) - GROUP_FIELDS
+        if extra_fields:
+            logger.warning(
+                "grouping response has extra group fields: %s",
+                sorted(extra_fields),
+            )
+
+        raw_title = group.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            raise GroupingValidationError("title must be a string or null")
+        title = (raw_title or "").strip()
         raw_ids = group.get("news_item_ids")
         if not isinstance(raw_ids, list) or not raw_ids:
             raise GroupingValidationError("news_item_ids must be a non-empty list")
@@ -71,6 +115,17 @@ def validate_group_response(
                 raise GroupingValidationError(
                     f"unknown existing_grouped_news_id {existing_id}"
                 )
+            if existing_id in seen_existing:
+                raise GroupingValidationError(
+                    f"existing_grouped_news_id {existing_id} appears "
+                    "in more than one group"
+                )
+            seen_existing.add(existing_id)
+        elif len(title) > MAX_GROUP_TITLE_CHARS:
+            raise GroupingValidationError(
+                f"title is too long for a new group: {len(title)} > "
+                f"{MAX_GROUP_TITLE_CHARS}"
+            )
 
         normalized.append(
             {
@@ -173,9 +228,11 @@ class GroupingSplitter(DevSplit):
                         canonical,
                         [str(item_id) for item_id in group["news_item_ids"]],
                     )
-                    title = group["title"] or items_by_id[
-                        group["news_item_ids"][0]
-                    ]["title"]
+                    title = (
+                        group["title"]
+                        or items_by_id[group["news_item_ids"][0]]["title"]
+                    ).strip()
+                    title = title[:MAX_GROUP_TITLE_CHARS]
                     grouped_news_id = await repos.insert_grouped_news(
                         session,
                         canonical,
@@ -237,17 +294,7 @@ class GroupingSplitter(DevSplit):
         items: list[dict],
         existing_groups: list[dict],
     ) -> list[dict]:
-        system = (
-            "Ты группируешь новости по смыслу заголовка. "
-            "Не выделяй факты и не оценивай достоверность. "
-            "Каждая новость должна попасть ровно в одну группу. "
-            "Одинаковые события из разных источников объединяй в одну группу. "
-            "Если новость продолжает уже существующую группу, укажи "
-            "existing_grouped_news_id; иначе null. "
-            "Верни только JSON без markdown: "
-            '{"groups":[{"existing_grouped_news_id":null,'
-            '"title":"...", "news_item_ids":[1,2]}]}.'
-        )
+        prompt = load_prompt("grouping_v1")
         payload = {
             "topic_code": topic_code,
             "existing_groups": existing_groups,
@@ -266,17 +313,26 @@ class GroupingSplitter(DevSplit):
                 for item in items
             ],
         }
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        user_template = prompt.get("user")
+        user_content = (
+            user_template.format(payload_json=payload_json)
+            if user_template
+            else payload_json
+        )
         return [
-            {"role": "system", "content": system},
             {
-                "role": "user",
-                "content": json.dumps(payload, ensure_ascii=False),
+                "role": "system",
+                "content": prompt.get("system", "").strip(),
             },
+            {"role": "user", "content": user_content},
         ]
 
 
 __all__ = [
     "GroupingSplitter",
     "GroupingValidationError",
+    "MAX_GROUP_TITLE_CHARS",
+    "FORBIDDEN_GROUP_FIELDS",
     "validate_group_response",
 ]

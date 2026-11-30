@@ -6,10 +6,12 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 
+from bot import menu as menu_ui
 from bot.deps import session_factory
 from bot.keyboards import (
     active_channel_keyboard,
     exit_keyboard,
+    menu_back_keyboard,
     menu_exit_button,
     notification_settings_keyboard,
     topics_keyboard,
@@ -64,6 +66,14 @@ def _unlink_keyboard(channels: list) -> types.InlineKeyboardMarkup:
                 )
             ]
         )
+    rows.append(
+        [
+            types.InlineKeyboardButton(
+                text="← Назад",
+                callback_data="menu:cabinet",
+            )
+        ]
+    )
     rows.append([menu_exit_button()])
     return types.InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -213,48 +223,23 @@ async def cmd_start_deep_link(
 
 
 @router.message(CommandStart(deep_link=False))
-async def cmd_start(message: types.Message) -> None:
+async def cmd_start(
+    message: types.Message,
+    state: FSMContext,
+) -> None:
+    await state.clear()
     async with session_factory() as session:
-        client_id = await repos.upsert_client(
+        context = await menu_ui.load_menu_context(
             session,
-            tg_user_id=message.from_user.id,
-            tg_chat_id=message.chat.id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
+            message.from_user,
+            message.chat.id,
         )
-        active_channel = await repos.resolve_active_channel(session, client_id)
         await session.commit()
 
-    active_line = (
-        f"Текущий канал: {active_channel.title or active_channel.username or active_channel.id}.\n\n"
-        if active_channel
-        else "Текущий канал не выбран. Подключи канал через /connect.\n\n"
-    )
     await message.answer(
-        "🤖 TgAI — управление несколькими Telegram-каналами\n\n"
-        + active_line
-        + "Собираю новости и готовлю черновики. В ручном режиме пост появится "
-        "после согласования владельцем или администратором; в автоматическом "
-        "режиме публикация выполняется без ручного подтверждения. Участники "
-        "канала имеют роль owner или admin. Владелец может приглашать администраторов "
-        "по ссылке. Выбор канала персональный: переключай текущий канал через /list.\n\n"
-        "Команды:\n"
-        "/start — описание и список команд\n"
-        "/connect — подключить канал и настроить его\n"
-        "/list — каналы и выбор текущего\n"
-        "/settings — настройки текущего канала\n"
-        "/sleep — режим сна: пауза автогенерации\n"
-        "/length — длина поста\n"
-        "/style — оформление поста\n"
-        "/persona — стиль речи\n"
-        "/emotions — эмоциональный тон\n"
-        "/status — состояние текущего канала\n"
-        "/new_post — создать черновик для согласования\n"
-        "/notifications — настроить личные уведомления\n"
-        "/invite — создать ссылку-приглашение admin\n"
-        "/members — участники текущего канала\n"
-        "/unlink — отключить канал или выйти из него\n\n"
-        "Для подключения сначала добавь бота администратором канала с правом публикации."
+        menu_ui.main_menu_text(context, message.from_user),
+        reply_markup=menu_ui.main_menu_keyboard(context),
+        parse_mode="HTML",
     )
 
 
@@ -435,11 +420,15 @@ async def cmd_invite(message: types.Message, bot: Bot) -> None:
     if access_denied:
         channel_label = channel.title or channel.username or str(channel.id)
         await message.answer(
-            f"Канал «{channel_label}»: создавать приглашения может только владелец."
+            f"Канал «{channel_label}»: создавать приглашения может только владелец.",
+            reply_markup=menu_back_keyboard("menu:cabinet"),
         )
         return
     if invite_token is None or channel is None:
-        await message.answer(response)
+        await message.answer(
+            response,
+            reply_markup=menu_back_keyboard("menu:cabinet"),
+        )
         return
 
     channel_label = channel.title or channel.username or str(channel.id)
@@ -452,7 +441,8 @@ async def cmd_invite(message: types.Message, bot: Bot) -> None:
     invite_link = f"https://t.me/{bot_username}?start=inv_{invite_token}"
     await message.answer(
         f"Приглашение в канал «{channel_label}»: "
-        f"{invite_link}\nСсылка живёт 24 часа, одноразовая."
+        f"{invite_link}\nСсылка живёт 24 часа, одноразовая.",
+        reply_markup=menu_back_keyboard("menu:cabinet"),
     )
 
 
@@ -511,10 +501,14 @@ async def cmd_members(message: types.Message) -> None:
     if access_denied:
         channel_label = channel.title or channel.username or str(channel.id)
         await message.answer(
-            f"Канал «{channel_label}»: список участников доступен только владельцу."
+            f"Канал «{channel_label}»: список участников доступен только владельцу.",
+            reply_markup=menu_back_keyboard("menu:cabinet"),
         )
     else:
-        await message.answer(response)
+        await message.answer(
+            response,
+            reply_markup=menu_back_keyboard("menu:cabinet"),
+        )
 
 
 @router.message(Command("kick"))
@@ -807,7 +801,10 @@ async def cmd_list(message: types.Message) -> None:
         await session.commit()
 
     if not channels or active_channel is None:
-        await message.answer("У тебя нет подключённых каналов. Подключить: /connect")
+        await message.answer(
+            "У тебя нет подключённых каналов. Подключить: /connect",
+            reply_markup=menu_back_keyboard("menu:cabinet"),
+        )
         return
 
     await message.answer(
@@ -832,12 +829,26 @@ async def activate_channel(callback: types.CallbackQuery) -> None:
             username=callback.from_user.username,
             first_name=callback.from_user.first_name,
         )
+        memberships = await repos.list_client_channels(session, client_id)
+        channels = [item["channel"] for item in memberships]
+        current_channel = await repos.resolve_active_channel(session, client_id)
+        if current_channel is not None and current_channel.id == channel_id:
+            await session.commit()
+            title = (
+                current_channel.title
+                or current_channel.username
+                or str(current_channel.id)
+            )
+            await callback.answer(
+                f"Канал «{title}» уже добавлен и выбран",
+                show_alert=True,
+            )
+            return
+
         try:
             await repos.set_active_channel(session, client_id, channel_id)
         except repos.AccessDenied:
             pass
-        memberships = await repos.list_client_channels(session, client_id)
-        channels = [item["channel"] for item in memberships]
         roles_by_channel = {
             item["channel"].id: item["role"] for item in memberships
         }
@@ -861,40 +872,30 @@ async def activate_channel(callback: types.CallbackQuery) -> None:
 
 @router.message(Command("settings"))
 async def cmd_settings(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     async with session_factory() as session:
-        client_id = await repos.upsert_client(
+        context = await menu_ui.load_menu_context(
             session,
-            tg_user_id=message.from_user.id,
-            tg_chat_id=message.chat.id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
+            message.from_user,
+            message.chat.id,
         )
-        channel = await repos.resolve_active_channel(session, client_id)
-        access_denied = False
-        if channel is not None:
-            try:
-                await repos.require_role(
-                    session,
-                    client_id,
-                    channel.id,
-                    roles=("owner",),
-                )
-            except repos.AccessDenied:
-                access_denied = True
         await session.commit()
 
-    if access_denied:
-        channel_label = channel.title or channel.username or str(channel.id)
+    if context["channel"] is None:
+        await message.answer("Сначала подключи канал: /connect")
+        return
+    if context["role"] != "owner":
+        channel_label = menu_ui.channel_label(context["channel"])
         await message.answer(
             f"Канал «{channel_label}»: изменять настройки может только владелец."
         )
         return
-    if channel is None:
-        await message.answer("Сначала подключи канал: /connect")
-        return
 
-    channel_label = channel.title or channel.username or str(channel.id)
-    await _start_settings(message, state, channel.id, channel_label)
+    await message.answer(
+        menu_ui.settings_text(context),
+        reply_markup=menu_ui.settings_keyboard(context),
+        parse_mode="HTML",
+    )
 
 
 @router.message(Command("status"))
@@ -1006,7 +1007,10 @@ async def cmd_status(message: types.Message) -> None:
             )
             await session.commit()
 
-    await message.answer(status_text)
+    await message.answer(
+        status_text,
+        reply_markup=menu_back_keyboard("menu:channel"),
+    )
 
 
 @router.message(Command("notifications"))
@@ -1053,6 +1057,8 @@ async def cmd_notifications(message: types.Message) -> None:
                 )
         await session.commit()
 
+    if keyboard is None:
+        keyboard = menu_back_keyboard("menu:cabinet")
     await message.answer(response, reply_markup=keyboard)
 
 

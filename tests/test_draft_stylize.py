@@ -15,9 +15,40 @@ class FakeStylizeLLM:
 
     def __init__(self, reply: str = "STYLIZED TEXT") -> None:
         self.reply = reply
+        self.messages = []
 
     async def chat(self, messages, **kwargs):
+        self.messages = messages
         return self.reply
+
+
+def test_manual_stylize_client_never_falls_back_to_mock(monkeypatch):
+    monkeypatch.setattr(
+        handlers_drafts,
+        "settings",
+        SimpleNamespace(
+            deepseek_api_key="test-key",
+            use_stubs=True,
+        ),
+    )
+
+    client = handlers_drafts._make_llm_client()
+
+    assert client.__class__.__name__ == "DeepSeekClient"
+
+
+def test_manual_stylize_client_requires_api_key(monkeypatch):
+    monkeypatch.setattr(
+        handlers_drafts,
+        "settings",
+        SimpleNamespace(
+            deepseek_api_key="",
+            use_stubs=True,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+        handlers_drafts._make_llm_client()
 
 
 def _callback(data: str, user_id: int):
@@ -69,14 +100,27 @@ async def test_manual_draft_stylize_creates_group_and_updates_draft(
             "Ручной текст для стилизации",
             source="manual",
         )
+        persona = await repos.get_prompt_block_by_code(
+            session,
+            "persona",
+            "zek",
+        )
+        assert persona is not None
+        await repos.set_channel_prompt_block(
+            session,
+            channel.id,
+            "persona",
+            persona.id,
+        )
         await session.commit()
 
     refresh = AsyncMock()
+    fake_llm = FakeStylizeLLM()
     monkeypatch.setattr(handlers_drafts, "session_factory", session_factory)
     monkeypatch.setattr(
         handlers_drafts,
         "_make_llm_client",
-        lambda: FakeStylizeLLM(),
+        lambda: fake_llm,
     )
     monkeypatch.setattr(handlers_drafts, "refresh_draft_previews", refresh)
 
@@ -103,6 +147,8 @@ async def test_manual_draft_stylize_creates_group_and_updates_draft(
     assert draft_version == 2
     assert draft_meta["mode"] == "manual_stylize"
     assert draft_meta["model"] == "test-model"
+    assert draft_meta["persona"]["code"] == "zek"
+    assert "тюремного жаргона" in fake_llm.messages[0]["content"]
     assert group_title == "Ручной текст для стилизации"
     assert source_names == ["Ручной черновик"]
     assert source_bodies == ["Ручной текст для стилизации"]

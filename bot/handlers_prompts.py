@@ -22,11 +22,16 @@ router = Router()
 
 PROMPT_MAX = 2000
 TITLE_MAX = 64
+PERSONA_TITLE_MAX = 32
 KIND_LABELS = {
     "style": "оформление",
     "persona": "стиль речи",
     "emotion": "эмоциональный тон",
 }
+
+
+def _title_max(kind: str) -> int:
+    return PERSONA_TITLE_MAX if kind == "persona" else TITLE_MAX
 
 
 def _escape(value: str | None) -> str:
@@ -137,7 +142,7 @@ async def handle_prompt_block(
         )
         await callback.message.answer(
             "Пришли название своего варианта "
-            f"(до {TITLE_MAX} символов):",
+            f"(до {_title_max(kind)} символов):",
             reply_markup=exit_keyboard(),
         )
         await callback.answer()
@@ -230,10 +235,13 @@ async def receive_block_title(
     message: types.Message,
     state: FSMContext,
 ) -> None:
+    data = await state.get_data()
+    kind = data.get("block_kind")
+    title_max = _title_max(kind)
     title = (message.text or "").strip()
-    if not title or len(title) > TITLE_MAX:
+    if not title or len(title) > title_max:
         await message.answer(
-            f"Нужно название от 1 до {TITLE_MAX} символов.",
+            f"Нужно название от 1 до {title_max} символов.",
             reply_markup=exit_keyboard(),
         )
         return

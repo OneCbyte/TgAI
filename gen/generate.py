@@ -34,10 +34,21 @@ EMOTION_INSTRUCTIONS = {
 }
 
 
+def load_base_prompt() -> str:
+    prompt_path = PROMPTS_DIR / "base_prompt.txt"
+    return prompt_path.read_text(encoding="utf-8").strip()
+
+
 def load_prompt(prompt_id: str) -> dict:
     prompt_path = PROMPTS_DIR / f"{prompt_id}.yaml"
     with prompt_path.open(encoding="utf-8") as prompt_file:
-        return yaml.safe_load(prompt_file)
+        prompt = yaml.safe_load(prompt_file)
+
+    system_file = prompt.get("system_file")
+    if system_file:
+        system_path = PROMPTS_DIR / system_file
+        prompt["system"] = system_path.read_text(encoding="utf-8").strip()
+    return prompt
 
 
 def to_plain_text(text: str) -> str:

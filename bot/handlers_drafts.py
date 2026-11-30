@@ -82,10 +82,10 @@ def _block_meta(block) -> dict | None:
 
 
 def _make_llm_client():
-    if settings.use_stubs:
-        from llm.mock import MockLLMClient
-
-        return MockLLMClient()
+    # Manual styling is an explicit AI action: never silently fall back to
+    # MockLLMClient, because it would replace the draft with a stub text.
+    if not settings.deepseek_api_key:
+        raise RuntimeError("DEEPSEEK_API_KEY не задан")
     from llm.deepseek import DeepSeekClient
 
     return DeepSeekClient()
@@ -402,9 +402,14 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
             draft_id,
             channel.id,
         )
+        detail = (
+            "не задан DEEPSEEK_API_KEY"
+            if not settings.deepseek_api_key
+            else "попробуй ещё раз"
+        )
         await callback.message.answer(
-            f"Канал «{channel_title}»: не удалось применить стилизацию. "
-            "Попробуй ещё раз."
+            f"Канал «{channel_title}»: не удалось применить стилизацию, "
+            f"{detail}."
         )
         return
 

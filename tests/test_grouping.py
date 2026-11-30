@@ -1,13 +1,21 @@
 import json
+import logging
+from pathlib import Path
 
 import pytest
+import yaml
 from sqlalchemy import select
 
 from contracts.news import NewsItem, NewsSource
 from db import models as m
 from db import repos
 from db.session import utcnow
-from split.grouping import GroupingSplitter, GroupingValidationError
+from split.grouping import (
+    MAX_GROUP_TITLE_CHARS,
+    GroupingSplitter,
+    GroupingValidationError,
+    validate_group_response,
+)
 
 
 class FakeGroupingLLM:
@@ -18,6 +26,268 @@ class FakeGroupingLLM:
     async def chat(self, messages, **kwargs):
         self.messages = messages
         return self.response
+
+
+def _response(groups):
+    return json.dumps({"groups": groups}, ensure_ascii=False)
+
+
+def test_grouping_prompt_contains_clarifications():
+    path = (
+        Path(__file__).resolve().parent.parent
+        / "prompts"
+        / "grouping_v1.yaml"
+    )
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    assert data["id"] == "grouping"
+    assert data["version"] == 1
+    assert "source_name" in data["system"]
+    assert "published_at" in data["system"]
+    assert "существующих групп нет" in data["system"]
+    assert "до 150 символов" in data["system"]
+
+
+def test_grouping_build_messages_uses_yaml_prompt():
+    split = GroupingSplitter(None, object(), parsers={})
+    messages = split._build_messages("russia", [], [])
+
+    assert "сервис кластеризации новостей" in messages[0]["content"]
+    assert "source_name" in messages[0]["content"]
+    assert "published_at" in messages[0]["content"]
+    assert json.loads(messages[1]["content"]) == {
+        "topic_code": "russia",
+        "existing_groups": [],
+        "items": [],
+    }
+
+
+def test_alexander_prompt_example_passes_validator():
+    raw = _response(
+        [
+            {
+                "existing_grouped_news_id": 486,
+                "title": "ЦБ повысил ключевую ставку до 17%",
+                "news_item_ids": [101, 102],
+            },
+            {
+                "existing_grouped_news_id": None,
+                "title": "Сборная России выиграла товарищеский матч со счётом 2:0",
+                "news_item_ids": [103],
+            },
+        ]
+    )
+
+    groups = validate_group_response(
+        raw,
+        item_ids={101, 102, 103},
+        existing_ids={486},
+    )
+
+    assert groups[0]["existing_grouped_news_id"] == 486
+    assert groups[0]["news_item_ids"] == [101, 102]
+    assert groups[1]["existing_grouped_news_id"] is None
+    assert groups[1]["news_item_ids"] == [103]
+
+
+def test_multiple_items_in_one_existing_group_are_valid():
+    raw = _response(
+        [
+            {
+                "existing_grouped_news_id": 486,
+                "title": "ЦБ повысил ключевую ставку до 17%",
+                "news_item_ids": [101, 102],
+            },
+        ]
+    )
+
+    groups = validate_group_response(
+        raw,
+        item_ids={101, 102},
+        existing_ids={486},
+    )
+
+    assert groups == [
+        {
+            "title": "ЦБ повысил ключевую ставку до 17%",
+            "news_item_ids": [101, 102],
+            "existing_grouped_news_id": 486,
+        }
+    ]
+
+
+def test_duplicate_existing_group_id_is_rejected():
+    raw = _response(
+        [
+            {
+                "existing_grouped_news_id": 486,
+                "title": "A",
+                "news_item_ids": [101],
+            },
+            {
+                "existing_grouped_news_id": 486,
+                "title": "B",
+                "news_item_ids": [102],
+            },
+        ]
+    )
+
+    with pytest.raises(
+        GroupingValidationError,
+        match="appears in more than one group",
+    ):
+        validate_group_response(
+            raw,
+            item_ids={101, 102},
+            existing_ids={486},
+        )
+
+
+def test_new_group_title_length_is_limited():
+    title_150 = "Ж" * MAX_GROUP_TITLE_CHARS
+    groups = validate_group_response(
+        _response(
+            [
+                {
+                    "existing_grouped_news_id": None,
+                    "title": title_150,
+                    "news_item_ids": [101],
+                }
+            ]
+        ),
+        item_ids={101},
+        existing_ids=set(),
+    )
+    assert groups[0]["title"] == title_150
+
+    title_151 = "Ж" * (MAX_GROUP_TITLE_CHARS + 1)
+    with pytest.raises(
+        GroupingValidationError,
+        match="title is too long for a new group",
+    ):
+        validate_group_response(
+            _response(
+                [
+                    {
+                        "existing_grouped_news_id": None,
+                        "title": title_151,
+                        "news_item_ids": [101],
+                    }
+                ]
+            ),
+            item_ids={101},
+            existing_ids=set(),
+        )
+
+
+def test_title_must_be_string_or_null():
+    with pytest.raises(GroupingValidationError, match="title must be a string"):
+        validate_group_response(
+            _response(
+                [
+                    {
+                        "existing_grouped_news_id": None,
+                        "title": 123,
+                        "news_item_ids": [101],
+                    }
+                ]
+            ),
+            item_ids={101},
+            existing_ids=set(),
+        )
+
+
+def test_unknown_extra_fields_are_logged_but_ignored(caplog):
+    raw = _response(
+        [
+            {
+                "existing_grouped_news_id": None,
+                "title": "A",
+                "news_item_ids": [101],
+                "confidence": 0.9,
+            }
+        ]
+    )
+
+    with caplog.at_level(logging.WARNING, logger="split.grouping"):
+        groups = validate_group_response(
+            raw,
+            item_ids={101},
+            existing_ids=set(),
+        )
+
+    assert groups == [
+        {
+            "title": "A",
+            "news_item_ids": [101],
+            "existing_grouped_news_id": None,
+        }
+    ]
+    assert "extra group fields" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"item_indexes": [0]},
+        {"clusters": []},
+        {"facts": ["extra"]},
+        {"opinions": ["extra"]},
+        {"summary": "extra"},
+        {"url": "https://example.com"},
+        {"source_name": "Lenta.ru"},
+        {"body": "extra"},
+    ],
+)
+def test_forbidden_group_fields_are_rejected(extra):
+    group = {
+        "existing_grouped_news_id": None,
+        "title": "A",
+        "news_item_ids": [101],
+        **extra,
+    }
+
+    with pytest.raises(
+        GroupingValidationError,
+        match="forbidden group fields",
+    ):
+        validate_group_response(
+            _response([group]),
+            item_ids={101},
+            existing_ids=set(),
+        )
+
+
+def test_empty_groups_are_rejected():
+    with pytest.raises(
+        GroupingValidationError,
+        match="groups must be a non-empty list",
+    ):
+        validate_group_response(
+            _response([]),
+            item_ids={101},
+            existing_ids=set(),
+        )
+
+
+def test_string_news_item_ids_are_rejected():
+    with pytest.raises(
+        GroupingValidationError,
+        match="news_item_ids must contain integers",
+    ):
+        validate_group_response(
+            _response(
+                [
+                    {
+                        "existing_grouped_news_id": None,
+                        "title": "A",
+                        "news_item_ids": ["101"],
+                    }
+                ]
+            ),
+            item_ids={101},
+            existing_ids=set(),
+        )
 
 
 async def _add_item(session, external_id: str, title: str = "Same event") -> int:
@@ -87,6 +357,44 @@ async def test_grouping_creates_group_and_copies_sources(session_factory):
     assert sources[0].body == "Full body text"
     assert all(item.status == "grouped" for item in items)
     assert all(item.grouped_news_id == group.id for item in items)
+
+
+@pytest.mark.asyncio
+async def test_empty_new_group_title_falls_back_and_is_truncated(
+    session_factory,
+):
+    long_title = "Ж" * 200
+    async with session_factory() as session:
+        item_id = await _add_item(
+            session,
+            "group-long-title",
+            title=long_title,
+        )
+        await session.commit()
+
+    split = GroupingSplitter(
+        session_factory,
+        FakeGroupingLLM(
+            _response(
+                [
+                    {
+                        "existing_grouped_news_id": None,
+                        "title": "",
+                        "news_item_ids": [item_id],
+                    }
+                ]
+            )
+        ),
+        parsers={},
+    )
+
+    assert await split.cluster("russia") == 1
+
+    async with session_factory() as session:
+        group = await session.scalar(select(m.GroupedNews))
+    assert group is not None
+    assert group.title == long_title[:MAX_GROUP_TITLE_CHARS]
+    assert len(group.title) == MAX_GROUP_TITLE_CHARS
 
 
 @pytest.mark.asyncio

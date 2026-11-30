@@ -12,6 +12,7 @@ from bot.keyboards import (
     exit_keyboard,
     generate_batch_keyboard,
     generate_interval_keyboard,
+    menu_back_keyboard,
     mode_keyboard,
     quiet_keyboard,
     source_links_keyboard,
@@ -568,7 +569,8 @@ async def finish_source_links(
         f"генерация: {_format_interval(generate_interval_sec)}. "
         f"Режим: {mode}{batch_label}, {quiet_label}, "
         f"ссылки: {links_label}. "
-        "Воркер скоро начнёт сбор и генерацию по выбранным темам."
+        "Воркер скоро начнёт сбор и генерацию по выбранным темам.",
+        reply_markup=menu_back_keyboard("menu:settings"),
     )
     await callback.answer()
 
