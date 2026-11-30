@@ -34,6 +34,7 @@ from db.repos import (
 from db.session import make_engine, make_session_factory
 from llm.mock import MockLLMClient
 from scripts.seed_data import seed_source_topic_rubrics, seed_sources, seed_topics
+from scripts.seed_prompt_blocks import seed_prompt_blocks
 
 
 @pytest_asyncio.fixture
@@ -66,6 +67,7 @@ async def reset_test_database(session_factory):
             m.ChannelMember,
             m.ChannelTopic,
             m.ChannelSetting,
+            m.PromptBlock,
             m.ClientPreference,
             m.Job,
             m.Channel,
@@ -78,6 +80,7 @@ async def reset_test_database(session_factory):
         await seed_sources(session)
         await seed_topics(session)
         await seed_source_topic_rubrics(session)
+        await seed_prompt_blocks(session)
         await session.commit()
 
 

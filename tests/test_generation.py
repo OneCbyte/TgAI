@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from unittest.mock import ANY, AsyncMock
 
@@ -51,6 +53,9 @@ def test_render_source_links_single_and_multiple():
     )
     assert '<a href="https://lenta.ru/1">Lenta.ru</a>' in single
     assert "и ещё" not in single
+    visible = re.sub(r"<[^>]+>", "", single)
+    assert "https://lenta.ru/1" not in visible
+    assert " — " not in visible
 
     multiple = render_post_html(
         "text",
@@ -75,7 +80,11 @@ def test_preview_text_includes_source_links():
             {"source_name": "РБК", "url": None},
         ],
     )
-    assert "Источник: Lenta.ru — https://lenta.ru/1 и ещё 1" in preview
+    assert (
+        'Источник: <a href="https://lenta.ru/1">Lenta.ru</a> и ещё 1'
+        in preview
+    )
+    assert " — " not in preview
 
 
 @pytest.mark.asyncio
@@ -192,6 +201,79 @@ async def test_generate_for_channel_auto_creates_approved_draft(
     assert draft.source_links == [
         {"source_name": "Lenta.ru", "url": "https://example.test/news"}
     ]
+    assert draft.generation_meta["style"]["code"] == "news"
+    assert draft.generation_meta["emotion"] == {"legacy": "neutral"}
+
+
+@pytest.mark.asyncio
+async def test_generate_for_channel_uses_persona_block(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+    mock_bot,
+):
+    llm = AsyncMock()
+    llm.model = "test-model"
+    llm.chat = AsyncMock(return_value="generated post")
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=820005,
+            tg_channel_id=-100820000005,
+            mode="auto",
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        persona = await repos.get_prompt_block_by_code(
+            session,
+            "persona",
+            "correspondent",
+        )
+        assert persona is not None
+        await repos.set_channel_prompt_block(
+            session,
+            channel.id,
+            "persona",
+            persona.id,
+        )
+        group = await make_grouped_news(session, title="Group title")
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=None,
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+            url="https://example.test/news",
+            published_at=None,
+            position=0,
+        )
+        await session.commit()
+        channel_id = channel.id
+        persona_body = persona.body
+
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": AsyncMock(),
+    }
+    info = {
+        "channel_id": channel_id,
+        "generate_interval_sec": 900,
+        "generate_batch_size": 1,
+        "drafts_limit": 10,
+        "mode": "auto",
+    }
+    await generate_for_channel(ctx, info)
+
+    system = llm.chat.await_args.args[0][0]["content"]
+    assert persona_body in system
+    draft_id = ctx["redis"].enqueue_job.await_args.args[1]
+    async with session_factory() as session:
+        draft = await repos.get_draft(session, draft_id)
+    assert draft.generation_meta["persona"]["code"] == "correspondent"
+    assert draft.generation_meta["model"] == "test-model"
 
 
 @pytest.mark.asyncio

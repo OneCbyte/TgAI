@@ -9,7 +9,7 @@ from aiogram.exceptions import (
     TelegramServerError,
 )
 
-from aiogram.types import InputMediaPhoto
+from aiogram.types import InputMediaPhoto, LinkPreviewOptions
 
 from bot.render import render_post_html, utf16_len
 from db import models as m
@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 MAX_SEND_RETRIES = 3
 RETRY_BACKOFF_SEC = (30, 120, 600)
+NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 
 async def _send_with_retry(send):
@@ -83,7 +84,12 @@ async def _send_post(
     images = _draft_images(draft)
     if not images:
         return await _send_with_retry(
-            lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
+            lambda: bot.send_message(
+                chat_id,
+                html_text,
+                parse_mode="HTML",
+                link_preview_options=NO_LINK_PREVIEW,
+            )
         )
 
     original_images = list(images)
@@ -99,7 +105,12 @@ async def _send_post(
     try:
         if caption is None and html_text:
             first_message = await _send_with_retry(
-                lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
+                lambda: bot.send_message(
+                    chat_id,
+                    html_text,
+                    parse_mode="HTML",
+                    link_preview_options=NO_LINK_PREVIEW,
+                )
             )
 
         for offset in range(0, len(images), 10):
@@ -156,7 +167,12 @@ async def _send_post(
     if first_message is not None:
         return first_message
     return await _send_with_retry(
-        lambda: bot.send_message(chat_id, html_text, parse_mode="HTML")
+        lambda: bot.send_message(
+            chat_id,
+            html_text,
+            parse_mode="HTML",
+            link_preview_options=NO_LINK_PREVIEW,
+        )
     )
 
 

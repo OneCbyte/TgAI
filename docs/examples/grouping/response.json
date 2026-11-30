@@ -1,0 +1,14 @@
+{
+  "groups": [
+    {
+      "existing_grouped_news_id": 486,
+      "title": "ЦБ повысил ключевую ставку до 17%",
+      "news_item_ids": [101, 102]
+    },
+    {
+      "existing_grouped_news_id": null,
+      "title": "Сборная России выиграла товарищеский матч",
+      "news_item_ids": [103]
+    }
+  ]
+}

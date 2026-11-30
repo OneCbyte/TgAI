@@ -1,3 +1,4 @@
+import html
 import logging
 
 from aiogram import Bot
@@ -6,14 +7,16 @@ from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
 )
+from aiogram.types import LinkPreviewOptions
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.keyboards_draft import closed_keyboard, draft_keyboard
-from bot.render import preview_text, trim_plain, utf16_len
+from bot.render import preview_text, utf16_len
 from db import repos
 
 
 logger = logging.getLogger(__name__)
+NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 
 def _draft_images(draft) -> list[str]:
@@ -22,32 +25,51 @@ def _draft_images(draft) -> list[str]:
     return list(dict.fromkeys([*file_ids, *image_urls]))
 
 
-def _preview_caption(preview: str, extra_count: int) -> str:
-    if extra_count <= 0:
-        return trim_plain(preview, 1024)
-    note = f"\n\n🖼 +{extra_count} фото ещё (появятся при публикации)"
-    return trim_plain(preview, 1024 - utf16_len(note)) + note
+def _preview_caption(
+    text: str,
+    version: int,
+    source_links: list[dict] | None,
+    channel_title: str,
+    extra_count: int,
+) -> str:
+    prefix = f"Канал: {html.escape(channel_title)}"
+    note = (
+        f"\n\n🖼 +{extra_count} фото ещё (появятся при публикации)"
+        if extra_count > 0
+        else ""
+    )
+    limit = 1024 - utf16_len(prefix) - utf16_len(note) - 2
+    body = preview_text(
+        text,
+        version,
+        source_links,
+        limit=max(0, limit),
+        include_actions=False,
+    )
+    return f"{prefix}\n\n{body}{note}"
 
 
-async def _send_preview_photo(bot, chat_id, draft_id, preview, images):
-    caption = _preview_caption(preview, len(images) - 1)
+async def _send_preview_photo(bot, chat_id, draft_id, caption, images):
     return await bot.send_photo(
         chat_id=chat_id,
         photo=images[0],
         caption=caption,
+        parse_mode="HTML",
         reply_markup=draft_keyboard(draft_id),
     )
 
 
-async def _send_preview_message(bot, chat_id, draft_id, preview, images):
+async def _send_preview_message(bot, chat_id, draft_id, preview, caption, images):
     if not images:
         return await bot.send_message(
             chat_id=chat_id,
             text=preview,
+            parse_mode="HTML",
             reply_markup=draft_keyboard(draft_id),
+            link_preview_options=NO_LINK_PREVIEW,
         )
     try:
-        return await _send_preview_photo(bot, chat_id, draft_id, preview, images)
+        return await _send_preview_photo(bot, chat_id, draft_id, caption, images)
     except Exception:
         logger.warning(
             "Не удалось отправить фото превью draft=%s; отправляю текст",
@@ -57,7 +79,9 @@ async def _send_preview_message(bot, chat_id, draft_id, preview, images):
         return await bot.send_message(
             chat_id=chat_id,
             text=preview,
+            parse_mode="HTML",
             reply_markup=draft_keyboard(draft_id),
+            link_preview_options=NO_LINK_PREVIEW,
         )
 
 
@@ -86,9 +110,21 @@ async def fanout_draft_preview(
     await session.commit()
 
     images = _draft_images(context["draft"])
-    preview = (
-        f"Канал: {channel_title}\n\n"
-        f"{preview_text(text, version, context['draft'].source_links)}"
+    source_links = context["draft"].source_links
+    prefix = f"Канал: {html.escape(channel_title)}"
+    body = preview_text(
+        text,
+        version,
+        source_links,
+        limit=max(0, 4096 - utf16_len(prefix) - 2),
+    )
+    preview = f"{prefix}\n\n{body}"
+    caption = _preview_caption(
+        text,
+        version,
+        source_links,
+        channel_title,
+        len(images) - 1,
     )
     sent_count = 0
     for client_id, chat_id in recipients:
@@ -98,6 +134,7 @@ async def fanout_draft_preview(
                 chat_id,
                 draft_id,
                 preview,
+                caption,
                 images,
             )
         except (TelegramBadRequest, TelegramForbiddenError) as exc:

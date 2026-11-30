@@ -12,6 +12,7 @@ from bot import (
     handlers_content,
     handlers_drafts,
     handlers_new_post,
+    handlers_prompts,
     handlers_settings,
 )
 from bot.deps import engine, session_factory
@@ -37,6 +38,7 @@ BOT_COMMANDS = [
     BotCommand(command="sleep", description="Режим сна: пауза автогенерации"),
     BotCommand(command="length", description="Длина поста"),
     BotCommand(command="style", description="Оформление поста"),
+    BotCommand(command="persona", description="Стиль речи"),
     BotCommand(command="emotions", description="Эмоциональный тон"),
     BotCommand(command="status", description="Статус текущего канала"),
     BotCommand(command="new_post", description="Создать черновик поста"),
@@ -55,6 +57,7 @@ dp = Dispatcher(storage=storage)
 dp.include_router(handlers_connect.router)
 dp.include_router(handlers_settings.router)
 dp.include_router(handlers_content.router)
+dp.include_router(handlers_prompts.router)
 dp.include_router(handlers_drafts.router)
 dp.include_router(handlers_new_post.router)
 dp.include_router(handlers_chat_member.router)

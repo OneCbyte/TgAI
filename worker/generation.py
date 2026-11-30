@@ -8,7 +8,7 @@ from bot.previews import fanout_draft_preview
 from db import models as m
 from db import repos
 from db.session import utcnow
-from gen.generate import generate_post_from_group
+from gen.generate import generate_post_from_group, resolve_max_chars
 from notifications import notify_operator
 from redis_keys import channel_lock
 
@@ -17,6 +17,17 @@ logger = logging.getLogger(__name__)
 
 CHANNEL_LOCK_TTL_SEC = 120
 INCIDENT_THRESHOLD = 3
+
+
+def _block_meta(block) -> dict | None:
+    if block is None:
+        return None
+    return {
+        "id": block.id,
+        "code": block.code,
+        "version": block.version,
+        "is_system": int(block.is_system),
+    }
 
 
 def is_quiet_now(info: dict, now: datetime | None = None) -> bool:
@@ -154,6 +165,18 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
             await session.commit()
             return
 
+        selection = await repos.get_channel_prompt_selection(
+            session,
+            channel_id,
+        )
+        style_block = selection["style"]
+        persona_block = selection["persona"]
+        emotion_block = selection["emotion"]
+        max_chars = resolve_max_chars(
+            info.get("post_length", "medium"),
+            info.get("post_length_custom"),
+        )
+
         for group in groups:
             sources = await repos.get_grouped_news_sources(session, group.id)
             if not sources:
@@ -179,10 +202,29 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                     llm_client,
                     post_length=info.get("post_length", "medium"),
                     post_length_custom=info.get("post_length_custom"),
-                    post_style=info.get("post_style", "news"),
-                    post_style_prompt=info.get("post_style_prompt"),
-                    post_emotion=info.get("post_emotion", "neutral"),
-                    post_emotion_prompt=info.get("post_emotion_prompt"),
+                    post_style=(
+                        "custom" if style_block is not None
+                        else info.get("post_style", "news")
+                    ),
+                    post_style_prompt=(
+                        style_block.body
+                        if style_block is not None
+                        else info.get("post_style_prompt")
+                    ),
+                    post_persona_prompt=(
+                        persona_block.body
+                        if persona_block is not None
+                        else None
+                    ),
+                    post_emotion=(
+                        "custom" if emotion_block is not None
+                        else info.get("post_emotion", "neutral")
+                    ),
+                    post_emotion_prompt=(
+                        emotion_block.body
+                        if emotion_block is not None
+                        else info.get("post_emotion_prompt")
+                    ),
                 )
             except Exception as exc:
                 last_error = exc
@@ -204,6 +246,19 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                         {"source_name": source.source_name, "url": source.url}
                         for source in sources
                     ]
+                model = getattr(llm_client, "model", None)
+                if not isinstance(model, str):
+                    model = None
+                generation_meta = {
+                    "style": _block_meta(style_block)
+                    or {"legacy": info.get("post_style", "news")},
+                    "persona": _block_meta(persona_block),
+                    "emotion": _block_meta(emotion_block)
+                    or {"legacy": info.get("post_emotion", "neutral")},
+                    "max_chars": max_chars,
+                    "model": model,
+                    "source_count": len(sources),
+                }
                 draft_id = await repos.create_draft(
                     session,
                     channel_id,
@@ -211,6 +266,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                     text,
                     image_urls=image_urls,
                     source_links=source_links,
+                    generation_meta=generation_meta,
                 )
             except repos.DraftLimitExceeded:
                 logger.info("очередь черновиков полна channel=%s", channel_id)

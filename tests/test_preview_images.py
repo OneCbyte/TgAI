@@ -78,6 +78,51 @@ async def test_preview_no_images_sends_text(session_factory, make_channel, mock_
 
 
 @pytest.mark.asyncio
+async def test_preview_source_link_is_hyperlink(
+    session_factory, make_channel, mock_bot
+):
+    links = [
+        {"source_name": "Lenta.ru", "url": "https://lenta.ru/1"}
+    ]
+    _, label, draft_id = await _channel_and_draft(
+        session_factory,
+        make_channel,
+        source_links=links,
+    )
+
+    sent = await _fanout(session_factory, mock_bot, draft_id, label)
+
+    assert sent == 1
+    kwargs = mock_bot.send_message.await_args.kwargs
+    assert kwargs["parse_mode"] == "HTML"
+    assert '<a href="https://lenta.ru/1">Lenta.ru</a>' in kwargs["text"]
+    assert " — https://lenta.ru/1" not in kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_preview_photo_caption_source_link_is_hyperlink(
+    session_factory, make_channel, mock_bot
+):
+    links = [
+        {"source_name": "Lenta.ru", "url": "https://lenta.ru/1"}
+    ]
+    _, label, draft_id = await _channel_and_draft(
+        session_factory,
+        make_channel,
+        image_file_ids=["file-1"],
+        source_links=links,
+    )
+
+    sent = await _fanout(session_factory, mock_bot, draft_id, label)
+
+    assert sent == 1
+    kwargs = mock_bot.send_photo.await_args.kwargs
+    assert kwargs["parse_mode"] == "HTML"
+    assert '<a href="https://lenta.ru/1">Lenta.ru</a>' in kwargs["caption"]
+    assert " — https://lenta.ru/1" not in kwargs["caption"]
+
+
+@pytest.mark.asyncio
 async def test_preview_photo_failure_falls_back_to_text(
     session_factory, make_channel, mock_bot
 ):

@@ -67,6 +67,9 @@ quiet_from : TIME NULL
 quiet_to : TIME NULL
 sleep_enabled : TINYINT(1) = 0
 show_source_links : TINYINT(1) = 0
+style_block_id : BIGINT UNSIGNED NULL <<FK prompt_blocks, SET NULL>>
+persona_block_id : BIGINT UNSIGNED NULL <<FK prompt_blocks, SET NULL>>
+emotion_block_id : BIGINT UNSIGNED NULL <<FK prompt_blocks, SET NULL>>
 drafts_limit : TINYINT UNSIGNED = 50
 post_length : ENUM('short','medium','long','custom') = 'medium'
 post_length_custom : SMALLINT NULL
@@ -79,6 +82,25 @@ updated_at : DATETIME(3)
 ..
 CHECK: quiet_from и quiet_to — оба NULL или оба заданы
 }
+entity "prompt_blocks" as prompt_blocks {
+id : BIGINT UNSIGNED AI <<PK>>
+kind : ENUM('style','persona','emotion')
+code : VARCHAR(64)
+title : VARCHAR(128)
+body : MEDIUMTEXT
+is_system : TINYINT(1) = 0
+channel_id : BIGINT UNSIGNED NULL <<FK channels, CASCADE>>
+created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+sort_order : SMALLINT = 0
+version : INT = 1
+is_active : TINYINT(1) = 1
+created_at : DATETIME(3)
+updated_at : DATETIME(3)
+..
+UK(kind, code)
+IX(kind, channel_id), IX(kind, is_active)
+}
+
 entity "topics" as topics {
 id : INT UNSIGNED AI <<PK>>
 code : VARCHAR(64) <<UK>>
@@ -211,6 +233,7 @@ source : ENUM('generated','manual') = 'generated'
 version : INT UNSIGNED = 1
 text : MEDIUMTEXT  [plain text, HTML рендерится при отправке]
 source_links : JSON NULL  [снимок источников]
+generation_meta : JSON NULL  [prompt blocks, model, max_chars]
 image_url : VARCHAR(2048) NULL
 image_urls : JSON NULL
 image_file_id : VARCHAR(128) NULL

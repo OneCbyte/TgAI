@@ -3,19 +3,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot import handlers_content, handlers_settings
+from bot import handlers_content, handlers_prompts, handlers_settings
 from bot.states import SettingsStates
 from bot.keyboards import (
     collect_interval_keyboard,
-    emotion_keyboard,
     generate_batch_keyboard,
     generate_interval_keyboard,
     length_keyboard,
+    prompt_blocks_keyboard,
     source_links_keyboard,
-    style_keyboard,
 )
 from db import repos
 from gen.generate import (
+    PromptBuildError,
+    build_system_prompt,
     generate_post,
     generate_post_from_group,
     resolve_max_chars,
@@ -136,6 +137,24 @@ def test_generate_batch_keyboard_marks_current_and_has_next():
     assert keyboard.inline_keyboard[-1][0].callback_data == "gbatch:done"
 
 
+def test_prompt_blocks_keyboard_marks_selected_and_custom_delete():
+    blocks = [
+        SimpleNamespace(id=1, title="Новостной", is_system=1),
+        SimpleNamespace(id=2, title="Свой", is_system=0),
+    ]
+    keyboard = prompt_blocks_keyboard("style", blocks, blocks[1])
+    callbacks = _callbacks(keyboard)
+    assert "pblock:style:1" in callbacks
+    assert "pblock:style:2" in callbacks
+    assert "pblock:style:new" in callbacks
+    assert "pblock:style:delete" in callbacks
+    assert "pblock:style:preview" in callbacks
+    assert keyboard.inline_keyboard[1][0].text == "✅ Свой"
+
+    system_selected = prompt_blocks_keyboard("style", blocks, blocks[0])
+    assert "pblock:style:delete" not in _callbacks(system_selected)
+
+
 def test_source_links_keyboard_is_toggle_plus_done():
     off = source_links_keyboard(0)
     assert off.inline_keyboard[0][0].text == "✅ Показывать"
@@ -154,6 +173,33 @@ def test_resolve_max_chars():
     assert resolve_max_chars("long", None) == 1600
     assert resolve_max_chars("custom", 1234) == 1234
     assert resolve_max_chars("custom", None) == 800
+
+
+def test_build_system_prompt_includes_persona_in_order():
+    prompt = build_system_prompt(
+        "BASE",
+        post_style="custom",
+        post_style_prompt="STYLE",
+        post_persona_prompt="PERSONA",
+        post_emotion="custom",
+        post_emotion_prompt="EMOTION",
+        max_chars=400,
+    )
+    assert prompt.index("STYLE") < prompt.index("PERSONA")
+    assert prompt.index("PERSONA") < prompt.index("EMOTION")
+    assert "Уложись в 400 символов" in prompt
+
+
+def test_build_system_prompt_rejects_too_large_prompt():
+    with pytest.raises(PromptBuildError):
+        build_system_prompt(
+            "BASE",
+            post_style="custom",
+            post_style_prompt="x" * 13000,
+            post_emotion="neutral",
+            post_emotion_prompt=None,
+            max_chars=400,
+        )
 
 
 @pytest.mark.asyncio
@@ -218,8 +264,11 @@ async def test_generate_post_from_group_passes_all_sources():
         "Россия",
         llm,
         post_length="short",
+        post_persona_prompt="PERSONA",
     )
 
+    system = llm.messages[0]["content"]
+    assert "PERSONA" in system
     user = llm.messages[1]["content"]
     assert "Тема: Россия" in user
     assert "Group title" in user
@@ -254,25 +303,99 @@ async def test_mock_llm_uses_group_prompt_title():
     assert "Новая группа" in text
 
 
-def test_style_keyboard_delete_only_for_custom():
-    assert "style:delete_custom" in _callbacks(style_keyboard("custom", True))
-    assert "style:delete_custom" not in _callbacks(style_keyboard("news", False))
-
-
-def test_emotion_keyboard_delete_only_for_custom():
-    assert "emotion:delete_custom" in _callbacks(
-        emotion_keyboard("custom", True)
-    )
-    assert "emotion:delete_custom" not in _callbacks(
-        emotion_keyboard("neutral", False)
-    )
-
-
 def test_length_keyboard_delete_only_for_custom():
     assert "length:delete_custom" in _callbacks(length_keyboard("custom", True))
     assert "length:delete_custom" not in _callbacks(
         length_keyboard("medium", False)
     )
+
+
+@pytest.mark.asyncio
+async def test_style_menu_includes_custom_block_as_quote(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 960010
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100960000010,
+        )
+        block_id = await repos.create_custom_prompt_block(
+            session,
+            channel_id=channel.id,
+            kind="style",
+            title="Свой стиль",
+            body="CUSTOM STYLE PROMPT",
+        )
+        await repos.set_channel_prompt_block(
+            session,
+            channel.id,
+            "style",
+            block_id,
+        )
+        await session.commit()
+
+    monkeypatch.setattr(
+        handlers_prompts,
+        "session_factory",
+        session_factory,
+    )
+    user = SimpleNamespace(
+        id=tg_user_id,
+        username=None,
+        first_name=None,
+    )
+    text, keyboard = await handlers_prompts._menu(
+        user,
+        tg_user_id,
+        "style",
+    )
+
+    assert "<blockquote>CUSTOM STYLE PROMPT</blockquote>" in text
+    assert "✅ Свой стиль" in [
+        row[0].text for row in keyboard.inline_keyboard
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prompt_block_selection_saves(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 960011
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100960000011,
+        )
+        digest = await repos.get_prompt_block_by_code(
+            session,
+            "style",
+            "digest",
+        )
+        assert digest is not None
+        await session.commit()
+        channel_id = channel.id
+        digest_id = digest.id
+
+    monkeypatch.setattr(
+        handlers_prompts,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback(f"pblock:style:{digest_id}", tg_user_id)
+
+    await handlers_prompts.handle_prompt_block(callback, AsyncMock())
+
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.style_block_id == digest_id
+    callback.answer.assert_awaited()
 
 
 @pytest.mark.asyncio

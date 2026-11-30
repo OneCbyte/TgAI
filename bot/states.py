@@ -25,8 +25,8 @@ class SettingsStates(StatesGroup):
 
 class ContentStates(StatesGroup):
     waiting_length_custom = State()
-    waiting_style_prompt = State()
-    waiting_emotion_prompt = State()
+    waiting_block_title = State()
+    waiting_block_body = State()
 
 
 class EditDraft(StatesGroup):

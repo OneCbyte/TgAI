@@ -631,6 +631,167 @@ async def save_settings(
     await session.execute(statement)
 
 
+PROMPT_BLOCK_COLUMNS = {
+    "style": "style_block_id",
+    "persona": "persona_block_id",
+    "emotion": "emotion_block_id",
+}
+
+
+async def list_prompt_blocks(
+    session: AsyncSession,
+    kind: str,
+    channel_id: int,
+) -> list[m.PromptBlock]:
+    result = await session.scalars(
+        select(m.PromptBlock)
+        .where(
+            m.PromptBlock.kind == kind,
+            m.PromptBlock.is_active == 1,
+            or_(
+                m.PromptBlock.is_system == 1,
+                m.PromptBlock.channel_id == channel_id,
+            ),
+        )
+        .order_by(
+            m.PromptBlock.is_system.desc(),
+            m.PromptBlock.sort_order,
+            m.PromptBlock.id,
+        )
+    )
+    return list(result.all())
+
+
+async def get_prompt_block(
+    session: AsyncSession,
+    block_id: int,
+) -> m.PromptBlock | None:
+    return await session.get(m.PromptBlock, block_id)
+
+
+async def get_prompt_block_by_code(
+    session: AsyncSession,
+    kind: str,
+    code: str,
+) -> m.PromptBlock | None:
+    return await session.scalar(
+        select(m.PromptBlock).where(
+            m.PromptBlock.kind == kind,
+            m.PromptBlock.code == code,
+            m.PromptBlock.is_system == 1,
+        )
+    )
+
+
+async def create_custom_prompt_block(
+    session: AsyncSession,
+    *,
+    channel_id: int,
+    kind: str,
+    title: str,
+    body: str,
+    created_by_client_id: int | None = None,
+) -> int:
+    sort_order = await session.scalar(
+        select(func.max(m.PromptBlock.sort_order)).where(
+            m.PromptBlock.kind == kind,
+            m.PromptBlock.channel_id == channel_id,
+        )
+    )
+    block = m.PromptBlock(
+        kind=kind,
+        code=f"custom_{kind}_{secrets.token_hex(8)}",
+        title=title[:128],
+        body=body,
+        is_system=0,
+        channel_id=channel_id,
+        created_by_client_id=created_by_client_id,
+        sort_order=int(sort_order or 100) + 1,
+        version=1,
+        is_active=1,
+    )
+    session.add(block)
+    await session.flush()
+    return block.id
+
+
+async def deactivate_prompt_block(
+    session: AsyncSession,
+    block_id: int,
+) -> None:
+    block = await get_prompt_block(session, block_id)
+    if block is None or block.is_system:
+        return
+    block.is_active = 0
+    block.version += 1
+
+
+async def get_channel_prompt_selection(
+    session: AsyncSession,
+    channel_id: int,
+) -> dict:
+    settings_row = await get_channel_settings(session, channel_id)
+    if settings_row is None:
+        return {
+            "settings": None,
+            "style": await get_prompt_block_by_code(session, "style", "news"),
+            "persona": None,
+            "emotion": None,
+        }
+
+    async def active_block(block_id: int | None):
+        if block_id is None:
+            return None
+        block = await get_prompt_block(session, block_id)
+        if block is None or not block.is_active:
+            return None
+        return block
+
+    style = await active_block(settings_row.style_block_id)
+    if style is None and not (
+        settings_row.post_style == "custom"
+        and settings_row.post_style_prompt
+    ):
+        style = await get_prompt_block_by_code(session, "style", "news")
+    persona = await active_block(settings_row.persona_block_id)
+    emotion = await active_block(settings_row.emotion_block_id)
+    return {
+        "settings": settings_row,
+        "style": style,
+        "persona": persona,
+        "emotion": emotion,
+    }
+
+
+async def set_channel_prompt_block(
+    session: AsyncSession,
+    channel_id: int,
+    kind: str,
+    block_id: int | None,
+) -> None:
+    column = PROMPT_BLOCK_COLUMNS.get(kind)
+    if column is None:
+        raise ValueError(f"Unknown prompt block kind: {kind}")
+
+    if block_id is not None:
+        block = await get_prompt_block(session, block_id)
+        if (
+            block is None
+            or not block.is_active
+            or block.kind != kind
+            or (not block.is_system and block.channel_id != channel_id)
+        ):
+            raise ValueError(
+                f"Prompt block {block_id} is not available for channel {channel_id}"
+            )
+
+    await session.execute(
+        update(m.ChannelSetting)
+        .where(m.ChannelSetting.channel_id == channel_id)
+        .values(**{column: block_id})
+    )
+
+
 async def set_channel_topics(
     session: AsyncSession,
     channel_id: int,
@@ -1280,6 +1441,7 @@ async def create_draft(
     image_urls: list[str] | None = None,
     image_file_ids: list[str] | None = None,
     source_links: list[dict] | None = None,
+    generation_meta: dict | None = None,
 ) -> int:
     drafts_limit = await session.scalar(
         select(m.ChannelSetting.drafts_limit)
@@ -1319,6 +1481,7 @@ async def create_draft(
         version=1,
         text=text,
         source_links=source_links,
+        generation_meta=generation_meta,
         image_url=normalized_image_urls[0] if normalized_image_urls else None,
         image_urls=normalized_image_urls or None,
         image_file_id=normalized_image_file_ids[0] if normalized_image_file_ids else None,
@@ -1908,6 +2071,13 @@ __all__ = [
     "get_active_channel",
     "bind_channel",
     "save_settings",
+    "list_prompt_blocks",
+    "get_prompt_block",
+    "get_prompt_block_by_code",
+    "create_custom_prompt_block",
+    "deactivate_prompt_block",
+    "get_channel_prompt_selection",
+    "set_channel_prompt_block",
     "set_channel_topics",
     "get_channel_topic_codes",
     "get_topic_by_code",

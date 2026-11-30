@@ -210,6 +210,62 @@ class ChannelInvite(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
 
 
+class PromptBlock(TimestampMixin, Base):
+    __tablename__ = "prompt_blocks"
+    __table_args__ = (
+        UniqueConstraint("kind", "code", name="uq_prompt_blocks_kind_code"),
+        Index("ix_prompt_blocks_kind_channel_id", "kind", "channel_id"),
+        Index("ix_prompt_blocks_kind_is_active", "kind", "is_active"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    kind: Mapped[str] = mapped_column(
+        Enum("style", "persona", "emotion", name="prompt_block_kind"),
+        nullable=False,
+    )
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(128), nullable=False)
+    body: Mapped[str] = mapped_column(MEDIUMTEXT, nullable=False)
+    is_system: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+    channel_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    created_by_client_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    sort_order: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+    version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+    is_active: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+
+
 class ChannelSetting(TimestampMixin, Base):
     __tablename__ = "channel_settings"
     __table_args__ = (
@@ -276,6 +332,21 @@ class ChannelSetting(TimestampMixin, Base):
         default=0,
         server_default="0",
         nullable=False,
+    )
+    style_block_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("prompt_blocks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    persona_block_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("prompt_blocks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    emotion_block_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("prompt_blocks.id", ondelete="SET NULL"),
+        nullable=True,
     )
     drafts_limit: Mapped[int] = mapped_column(
         SMALLINT_UNSIGNED_AS_TINYINT,
@@ -685,6 +756,7 @@ class Draft(TimestampMixin, Base):
     version: Mapped[int] = mapped_column(INTEGER_UNSIGNED, default=1, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     source_links: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    generation_meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     image_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

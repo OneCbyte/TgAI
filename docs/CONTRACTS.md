@@ -4,6 +4,8 @@
 - Модели новостей описаны в `contracts/news.py`; `NewsItem` содержит `title`, `snippet`, `body`, `url`, изображения и дату публикации.
 - `contracts/clusters.py` содержит `Cluster`/`ClusterBatchResponse` и `group_fingerprint()`. `Cluster` используется fallback-`DevSplit`; в production-группировке (`split/grouping.py`) ответ LLM валидируется в формат `groups[]` с `news_item_ids` и `existing_grouped_news_id`. Факты и мнения в MVP не выделяются; `grouped_news_sources` хранит копии источников.
 - Протоколы модулей описаны в `contracts/interfaces.py`: `Split`, `LLMClient`, `NewsParser`. `NewsParser.get_news(topic_code, rubric_code, size, query)` возвращает `list[NewsItem]`.
+- Контракт сплиттера/группировщика для Александра — `docs/SPLITTER_CONTRACT.md`; примеры запроса/ответа — `docs/examples/grouping/`.
+- Блоки system prompt (`style`, `persona`, `emotion`) хранятся в `prompt_blocks`; выбор канала — `channel_settings.*_block_id`; сборка — `gen.generate.build_system_prompt()`.
 - Парсеры, буфер БД, Split и LLM должны использовать эти контракты.
 - Реализация модулей может заменяться без изменения потребителей интерфейса.
 - Контракт изменяется только через совместный PR.

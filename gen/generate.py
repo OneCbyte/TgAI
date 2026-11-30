@@ -10,6 +10,11 @@ LENGTH_CAPS = {"short": 400, "medium": 800, "long": 1600}
 DEFAULT_MAX_CHARS = 800
 MAX_SOURCE_CHARS = 8000
 MAX_TOTAL_SOURCE_CHARS = 32000
+MAX_SYSTEM_CHARS = 12000
+
+
+class PromptBuildError(ValueError):
+    pass
 
 STYLE_INSTRUCTIONS = {
     "news": "Пиши строго новостным стилем: только факты, без оценок и эмоций.",
@@ -82,6 +87,7 @@ def build_system_prompt(
     *,
     post_style: str,
     post_style_prompt: str | None,
+    post_persona_prompt: str | None = None,
     post_emotion: str,
     post_emotion_prompt: str | None,
     max_chars: int,
@@ -92,6 +98,9 @@ def build_system_prompt(
     else:
         parts.append(STYLE_INSTRUCTIONS.get(post_style, STYLE_INSTRUCTIONS["news"]))
 
+    if post_persona_prompt:
+        parts.append(post_persona_prompt.strip())
+
     if post_emotion == "custom" and post_emotion_prompt:
         parts.append(post_emotion_prompt.strip())
     else:
@@ -100,7 +109,13 @@ def build_system_prompt(
             parts.append(emotion)
 
     parts.append(f"Уложись в {max_chars} символов.")
-    return "\n".join(part for part in parts if part)
+    prompt = "\n".join(part for part in parts if part)
+    if utf16_len(prompt) > MAX_SYSTEM_CHARS:
+        raise PromptBuildError(
+            f"System prompt is too long: {utf16_len(prompt)} > "
+            f"{MAX_SYSTEM_CHARS}"
+        )
+    return prompt
 
 
 async def generate_post_from_group(
@@ -114,6 +129,7 @@ async def generate_post_from_group(
     post_length_custom: int | None = None,
     post_style: str = "news",
     post_style_prompt: str | None = None,
+    post_persona_prompt: str | None = None,
     post_emotion: str = "neutral",
     post_emotion_prompt: str | None = None,
 ) -> str:
@@ -142,6 +158,7 @@ async def generate_post_from_group(
         prompt.get("system", ""),
         post_style=post_style,
         post_style_prompt=post_style_prompt,
+        post_persona_prompt=post_persona_prompt,
         post_emotion=post_emotion,
         post_emotion_prompt=post_emotion_prompt,
         max_chars=max_chars,

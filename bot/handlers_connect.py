@@ -223,6 +223,7 @@ async def cmd_start(message: types.Message) -> None:
         "/sleep — режим сна: пауза автогенерации\n"
         "/length — длина поста\n"
         "/style — оформление поста\n"
+        "/persona — стиль речи\n"
         "/emotions — эмоциональный тон\n"
         "/status — состояние текущего канала\n"
         "/new_post — создать черновик для согласования\n"
@@ -916,8 +917,24 @@ async def cmd_status(message: types.Message) -> None:
                 channel_settings.post_length if channel_settings else "medium"
             )
             post_style = channel_settings.post_style if channel_settings else "news"
-            post_emotion = (
-                channel_settings.post_emotion if channel_settings else "neutral"
+            prompt_selection = await repos.get_channel_prompt_selection(
+                session,
+                channel.id,
+            )
+            style_label = (
+                prompt_selection["style"].title
+                if prompt_selection["style"] is not None
+                else post_style
+            )
+            persona_label = (
+                prompt_selection["persona"].title
+                if prompt_selection["persona"] is not None
+                else "не выбран"
+            )
+            emotion_label = (
+                prompt_selection["emotion"].title
+                if prompt_selection["emotion"] is not None
+                else "не выбран"
             )
             show_source_links = (
                 channel_settings.show_source_links if channel_settings else 0
@@ -954,7 +971,8 @@ async def cmd_status(message: types.Message) -> None:
                 f"группировка: "
                 f"{_format_status_dt(diagnostics['last_grouped_at'])}\n"
                 f"Черновики: {pending}/{drafts_limit}\n"
-                f"Длина: {post_length}, стиль: {post_style}, тон: {post_emotion}\n"
+                f"Длина: {post_length}, стиль: {style_label}, "
+                f"персона: {persona_label}, тон: {emotion_label}\n"
                 f"Ссылки на источники: {'✅' if show_source_links else '❌'}\n"
                 f"Режим сна: {'включён' if sleep_enabled else 'выключен'}\n"
                 f"Опубликовано постов: {channel.posts_count}\n"

@@ -74,25 +74,6 @@ def _source_footer_html(
     return f"\n\nИсточник: {label}{suffix}"
 
 
-def _source_footer_plain(
-    source_links: list[dict] | None,
-) -> str:
-    links = _source_link_items(source_links, None)
-    if not links:
-        return ""
-    linked_index = next(
-        (index for index, link in enumerate(links) if link.get("url")),
-        None,
-    )
-    if linked_index is None:
-        label = links[0]["source_name"]
-    else:
-        link = links[linked_index]
-        label = f"{link['source_name']} — {link['url']}"
-    suffix = f" и ещё {len(links) - 1}" if len(links) > 1 else ""
-    return f"\n\nИсточник: {label}{suffix}"
-
-
 def render_post_html(
     plain: str,
     source_url: str | None = None,
@@ -110,11 +91,21 @@ def preview_text(
     plain: str,
     version: int,
     source_links: list[dict] | None = None,
+    *,
+    limit: int = 4096,
+    include_actions: bool = True,
 ) -> str:
-    footer = _source_footer_plain(source_links)
-    return (
-        f"📝 Черновик (версия {version})\n\n"
-        + to_plain(plain)
-        + footer
-        + "\n\n—Approve/Reject/Редактировать—"
+    header = f"📝 Черновик (версия {version})"
+    footer = _source_footer_html(source_links, None)
+    actions = "\n\n—Approve/Reject/Редактировать—" if include_actions else ""
+    fixed_length = (
+        utf16_len(header)
+        + utf16_len(footer)
+        + utf16_len(actions)
+        + 4
     )
+    body = trim_plain(
+        to_plain(plain),
+        max(0, limit - fixed_length),
+    )
+    return html.escape(header) + "\n\n" + html.escape(body) + footer + actions

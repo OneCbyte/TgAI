@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config import settings
 from db import repos
 from db.models import Source, Topic
+from scripts.seed_prompt_blocks import seed_and_backfill
 
 
 SOURCES = [
@@ -180,12 +181,14 @@ async def main() -> None:
                 topics_created = await seed_topics(session)
                 mappings_created = await seed_source_topic_rubrics(session)
                 preset_channels_created = await seed_preset_stub(session)
+                prompt_blocks_changed = await seed_and_backfill(session)
 
         total_created = (
             sources_created
             + topics_created
             + mappings_created
             + preset_channels_created
+            + prompt_blocks_changed
         )
         print(
             "Создано записей: "
@@ -193,6 +196,7 @@ async def main() -> None:
             f"topics={topics_created}, "
             f"mappings={mappings_created}, "
             f"preset_channels={preset_channels_created}, "
+            f"prompt_blocks={prompt_blocks_changed}, "
             f"всего={total_created}"
         )
     finally:
