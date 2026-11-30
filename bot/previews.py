@@ -1,7 +1,11 @@
 import logging
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.keyboards_draft import closed_keyboard, draft_keyboard
@@ -96,6 +100,27 @@ async def fanout_draft_preview(
                 preview,
                 images,
             )
+        except (TelegramBadRequest, TelegramForbiddenError) as exc:
+            logger.warning(
+                "Не удалось отправить превью draft=%s client=%s chat=%s: %s",
+                draft_id,
+                client_id,
+                chat_id,
+                exc,
+            )
+            if isinstance(exc, TelegramForbiddenError) or (
+                "chat not found" in str(exc).lower()
+            ):
+                try:
+                    await repos.mark_client_blocked(session, chat_id)
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    logger.exception(
+                        "Не удалось пометить клиента заблокированным chat=%s",
+                        chat_id,
+                    )
+            continue
         except Exception:
             logger.exception(
                 "Не удалось отправить превью draft=%s client=%s chat=%s",

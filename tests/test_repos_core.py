@@ -29,6 +29,33 @@ async def test_upsert_client_idempotent(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_upsert_client_clears_blocked_flag(session_factory):
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=810004,
+            tg_chat_id=810004,
+        )
+        await repos.mark_client_blocked(session, 810004)
+        await session.commit()
+        assert await session.scalar(
+            select(m.Client.is_bot_blocked).where(m.Client.id == client_id)
+        ) == 1
+
+        await repos.upsert_client(
+            session,
+            tg_user_id=810004,
+            tg_chat_id=810004,
+        )
+        await session.commit()
+        blocked = await session.scalar(
+            select(m.Client.is_bot_blocked).where(m.Client.id == client_id)
+        )
+
+    assert blocked == 0
+
+
+@pytest.mark.asyncio
 async def test_news_dedup_by_source_external(session_factory):
     item = NewsItem(
         source_code=NewsSource.LENTA,
@@ -74,6 +101,31 @@ async def test_default_drafts_limit_is_50(session_factory, make_client):
     assert settings.drafts_limit == 50
     assert settings.sleep_enabled == 0
     assert settings.show_source_links == 0
+    assert settings.generate_interval_sec == 900
+    assert settings.generate_batch_size == 5
+
+
+@pytest.mark.asyncio
+async def test_two_minute_generation_interval_and_batch_size(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810106,
+            tg_channel_id=-100810000106,
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            generate_interval_sec=120,
+            generate_batch_size=4,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.generate_interval_sec == 120
+    assert settings.generate_batch_size == 4
 
 
 @pytest.mark.asyncio
@@ -93,6 +145,68 @@ async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel,
         picked = await repos.pick_fresh_grouped_news(session, channel.id)
         assert picked is not None
         assert picked.id == fresh.id
+
+
+@pytest.mark.asyncio
+async def test_pick_fresh_grouped_news_batch_is_fifo(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810103,
+            tg_channel_id=-100810000103,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        first = await make_grouped_news(session, title="first")
+        second = await make_grouped_news(session, title="second")
+        third = await make_grouped_news(session, title="third")
+        await session.commit()
+
+        batch = await repos.pick_fresh_grouped_news_batch(
+            session,
+            channel.id,
+            limit=2,
+        )
+        waiting = await repos.count_fresh_grouped_news_for_channel(
+            session,
+            channel.id,
+        )
+
+    assert [group.id for group in batch] == [first.id, second.id]
+    assert third.id not in [group.id for group in batch]
+    assert waiting == 3
+
+
+@pytest.mark.asyncio
+async def test_channel_generation_diagnostics(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810104,
+            tg_channel_id=-100810000104,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await make_grouped_news(session, title="waiting")
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        await repos.update_topic_last_collected(session, "russia")
+        await session.commit()
+
+        diagnostics = await repos.get_channel_generation_diagnostics(
+            session,
+            channel.id,
+        )
+
+    assert diagnostics["waiting"] == 1
+    assert diagnostics["job"] is not None
+    assert diagnostics["job"].status == "scheduled"
+    assert diagnostics["last_collected_at"] is not None
 
 
 @pytest.mark.asyncio

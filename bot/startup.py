@@ -30,7 +30,12 @@ async def notify_startup(
     for chat_id in owner_chat_ids:
         if chat_id == settings.operator_chat_id:
             continue
-        await notify_chat(bot, chat_id, STARTUP_TEXT)
+        await notify_chat(
+            bot,
+            chat_id,
+            STARTUP_TEXT,
+            session_factory=session_factory,
+        )
 
 
 __all__ = ["STARTUP_TEXT", "notify_startup"]

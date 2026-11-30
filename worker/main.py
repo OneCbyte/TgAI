@@ -158,6 +158,7 @@ async def recover_stale_publications(ctx: dict) -> None:
             item["owner_chat_id"],
             f"⚠️ Публикация черновика {item['draft_id']} зависла "
             "и помечена failed. Проверьте канал.",
+            session_factory=ctx["session_factory"],
         )
 
     if stale:

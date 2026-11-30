@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from bot.deps import session_factory
 from bot.keyboards import (
     collect_interval_keyboard,
+    generate_batch_keyboard,
     generate_interval_keyboard,
     mode_keyboard,
     quiet_keyboard,
@@ -122,6 +123,39 @@ async def choose_generate_interval(
     data = await state.get_data()
     channel_label = data.get("channel_label", "текущий канал")
     if action == "done":
+        await state.set_state(SettingsStates.choosing_generate_batch)
+        batch_size = int(data.get("generate_batch_size") or 5)
+        await callback.message.edit_text(
+            f"Текущий канал: «{channel_label}». "
+            "Сколько черновиков создавать за цикл?\n"
+            "Для авто-режима всегда 1, для ручного — до 5."
+        )
+        await callback.message.edit_reply_markup(
+            reply_markup=generate_batch_keyboard(batch_size)
+        )
+        await callback.answer()
+        return
+
+    seconds = int(action)
+    await state.update_data(generate_interval_sec=seconds)
+    await callback.message.edit_reply_markup(
+        reply_markup=generate_interval_keyboard(seconds)
+    )
+    await callback.answer()
+
+
+@router.callback_query(
+    F.data.startswith("gbatch:"),
+    SettingsStates.choosing_generate_batch,
+)
+async def choose_generate_batch(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    action = callback.data.split(":", 1)[1]
+    data = await state.get_data()
+    channel_label = data.get("channel_label", "текущий канал")
+    if action == "done":
         await state.set_state(SettingsStates.choosing_mode)
         await callback.message.edit_text(
             f"Текущий канал: «{channel_label}». Режим публикации?"
@@ -130,10 +164,10 @@ async def choose_generate_interval(
         await callback.answer()
         return
 
-    seconds = int(action)
-    await state.update_data(generate_interval_sec=seconds)
+    batch_size = int(action)
+    await state.update_data(generate_batch_size=batch_size)
     await callback.message.edit_reply_markup(
-        reply_markup=generate_interval_keyboard(seconds)
+        reply_markup=generate_batch_keyboard(batch_size)
     )
     await callback.answer()
 
@@ -225,6 +259,7 @@ async def finish_source_links(
     topic_codes = data.get("topics", [])
     collect_interval_sec = data.get("collect_interval_sec", 60)
     generate_interval_sec = data.get("generate_interval_sec", 900)
+    generate_batch_size = int(data.get("generate_batch_size") or 5)
     mode = data.get("mode", "manual")
     quiet_enabled = data.get("quiet_enabled", 0)
     quiet_from_raw = data.get("quiet_from")
@@ -263,13 +298,19 @@ async def finish_source_links(
             mode=mode,
             collect_interval_sec=collect_interval_sec,
             generate_interval_sec=generate_interval_sec,
+            generate_batch_size=generate_batch_size,
             quiet_enabled=quiet_enabled,
             quiet_from=quiet_from,
             quiet_to=quiet_to,
             show_source_links=show_source_links,
         )
         await repos.set_channel_topics(session, channel_id, topic_codes)
-        await repos.upsert_job(session, channel_id, status="scheduled")
+        await repos.set_job_status(
+            session,
+            channel_id,
+            status="scheduled",
+            next_run_at=utcnow(),
+        )
         await session.commit()
 
     if quiet_enabled and quiet_from and quiet_to:
@@ -280,11 +321,15 @@ async def finish_source_links(
     else:
         quiet_label = "тихие часы выключены"
     links_label = _source_links_label(show_source_links)
+    batch_label = (
+        f", драфтов/цикл: {generate_batch_size}" if mode == "manual" else ""
+    )
 
     await state.clear()
     await callback.message.edit_text(
         f"Настройка канала «{channel_label}» завершена ✅ "
-        f"Режим: {mode}, {quiet_label}, ссылки: {links_label}. "
+        f"Режим: {mode}{batch_label}, {quiet_label}, "
+        f"ссылки: {links_label}. "
         "Воркер скоро начнёт сбор и генерацию по выбранным темам."
     )
     await callback.answer()

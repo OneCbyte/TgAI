@@ -173,6 +173,7 @@ async def test_generate_for_channel_auto_creates_approved_draft(
     info = {
         "channel_id": channel_id,
         "generate_interval_sec": 900,
+        "generate_batch_size": 5,
         "drafts_limit": 10,
         "mode": "auto",
         "show_source_links": 1,
@@ -191,3 +192,64 @@ async def test_generate_for_channel_auto_creates_approved_draft(
     assert draft.source_links == [
         {"source_name": "Lenta.ru", "url": "https://example.test/news"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_generate_for_channel_manual_batch_creates_five_drafts(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+    mock_bot,
+):
+    llm = AsyncMock()
+    llm.chat = AsyncMock(return_value="generated post")
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=820004,
+            tg_channel_id=-100820000004,
+            drafts_limit=10,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        for index in range(5):
+            group = await make_grouped_news(
+                session,
+                title=f"Group {index}",
+            )
+            await repos.insert_grouped_news_source_data(
+                session,
+                grouped_news_id=group.id,
+                news_item_id=None,
+                source_id=None,
+                source_name="Lenta.ru",
+                title=f"Source {index}",
+                body=f"Body {index}",
+                url=f"https://example.test/{index}",
+                published_at=None,
+                position=0,
+            )
+        await session.commit()
+        channel_id = channel.id
+
+    redis = AsyncMock()
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": redis,
+    }
+    info = {
+        "channel_id": channel_id,
+        "generate_interval_sec": 120,
+        "generate_batch_size": 5,
+        "drafts_limit": 10,
+        "mode": "manual",
+    }
+    await generate_for_channel(ctx, info)
+
+    async with session_factory() as session:
+        pending = await repos.count_pending_drafts(session, channel_id)
+    assert llm.chat.call_count == 5
+    assert pending == 5
+    assert mock_bot.send_message.await_count == 5
+    redis.enqueue_job.assert_not_awaited()

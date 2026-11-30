@@ -68,6 +68,7 @@ class DevSplit(Split):
                     )
                     count += 1
 
+            await repos.update_topic_last_grouped(session, canonical)
             await session.commit()
             return count
 

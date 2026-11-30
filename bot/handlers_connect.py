@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 
+def _format_status_dt(value) -> str:
+    return value.strftime("%d.%m %H:%M UTC") if value is not None else "—"
+
+
 def _normalize_channel_username(value: str | None) -> str | None:
     raw_value = (value or "").strip()
     if not raw_value:
@@ -89,6 +93,11 @@ async def _start_settings(
             if channel_settings is not None
             else 900
         )
+        generate_batch_size = (
+            (channel_settings.generate_batch_size or 5)
+            if channel_settings is not None
+            else 5
+        )
         await session.commit()
 
     await state.update_data(
@@ -97,6 +106,7 @@ async def _start_settings(
         topics=selected_codes,
         collect_interval_sec=collect_interval_sec,
         generate_interval_sec=generate_interval_sec,
+        generate_batch_size=generate_batch_size,
         show_source_links=(
             channel_settings.show_source_links
             if channel_settings is not None
@@ -896,6 +906,11 @@ async def cmd_status(message: types.Message) -> None:
             generate_interval_sec = (
                 channel_settings.generate_interval_sec if channel_settings else 900
             )
+            generate_batch_size = (
+                channel_settings.generate_batch_size
+                if channel_settings
+                else 5
+            )
             drafts_limit = channel_settings.drafts_limit if channel_settings else 50
             post_length = (
                 channel_settings.post_length if channel_settings else "medium"
@@ -916,6 +931,13 @@ async def cmd_status(message: types.Message) -> None:
             publication_notifications = (
                 "включены" if membership.notify_publications else "выключены"
             )
+            diagnostics = await repos.get_channel_generation_diagnostics(
+                session,
+                channel.id,
+            )
+            job = diagnostics["job"]
+            next_run_at = job.next_run_at if job is not None else None
+            effective_batch = generate_batch_size if mode == "manual" else 1
             channel_label = channel.title or channel.username or str(channel.id)
             status_text = (
                 f"Текущий канал: {channel_label}\n"
@@ -923,6 +945,14 @@ async def cmd_status(message: types.Message) -> None:
                 f"Режим: {mode}\n"
                 f"Сбор: {collect_interval_sec} сек, генерация: "
                 f"{generate_interval_sec} сек\n"
+                f"Черновиков за цикл: {effective_batch} "
+                f"(настройка: {generate_batch_size})\n"
+                f"Ожидает генерации: {diagnostics['waiting']}\n"
+                f"Следующая генерация: {_format_status_dt(next_run_at)}\n"
+                f"Последний сбор: "
+                f"{_format_status_dt(diagnostics['last_collected_at'])}; "
+                f"группировка: "
+                f"{_format_status_dt(diagnostics['last_grouped_at'])}\n"
                 f"Черновики: {pending}/{drafts_limit}\n"
                 f"Длина: {post_length}, стиль: {post_style}, тон: {post_emotion}\n"
                 f"Ссылки на источники: {'✅' if show_source_links else '❌'}\n"

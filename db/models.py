@@ -218,8 +218,12 @@ class ChannelSetting(TimestampMixin, Base):
             name="ck_channel_settings_collect_interval_min",
         ),
         CheckConstraint(
-            "generate_interval_sec >= 300",
+            "generate_interval_sec >= 120",
             name="ck_channel_settings_generate_interval_min",
+        ),
+        CheckConstraint(
+            "generate_batch_size BETWEEN 1 AND 10",
+            name="ck_channel_settings_generate_batch_size",
         ),
         CheckConstraint(
             "(quiet_from IS NULL AND quiet_to IS NULL) "
@@ -246,6 +250,12 @@ class ChannelSetting(TimestampMixin, Base):
     generate_interval_sec: Mapped[int] = mapped_column(
         INTEGER_UNSIGNED,
         default=900,
+        nullable=False,
+    )
+    generate_batch_size: Mapped[int] = mapped_column(
+        SMALLINT_UNSIGNED_AS_TINYINT,
+        default=5,
+        server_default="5",
         nullable=False,
     )
     quiet_enabled: Mapped[int] = mapped_column(

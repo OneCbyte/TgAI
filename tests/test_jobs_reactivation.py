@@ -3,6 +3,7 @@ from sqlalchemy import select, update
 
 from db import models as m
 from db import repos
+from db.session import utcnow
 
 
 @pytest.mark.asyncio
@@ -49,6 +50,33 @@ async def test_set_job_status_upserts_when_missing(session_factory, make_channel
 
     assert job is not None
     assert job.status == "paused"
+
+
+@pytest.mark.asyncio
+async def test_set_job_status_sets_next_run_at(session_factory, make_channel):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=930004, tg_channel_id=-100930000004
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    scheduled_for = utcnow().replace(microsecond=0)
+    async with session_factory() as session:
+        await repos.set_job_status(
+            session,
+            channel_id,
+            status="scheduled",
+            next_run_at=scheduled_for,
+        )
+        await session.commit()
+        job = await session.scalar(
+            select(m.Job).where(m.Job.channel_id == channel_id)
+        )
+
+    assert job is not None
+    assert job.status == "scheduled"
+    assert job.next_run_at == scheduled_for
 
 
 @pytest.mark.asyncio

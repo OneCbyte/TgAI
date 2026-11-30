@@ -45,6 +45,7 @@ async def upsert_client(
         tg_chat_id=statement.inserted.tg_chat_id,
         username=statement.inserted.username,
         first_name=statement.inserted.first_name,
+        is_bot_blocked=0,
         updated_at=utcnow(),
     )
     await session.execute(statement)
@@ -571,6 +572,7 @@ async def save_settings(
     mode: str | None = None,
     collect_interval_sec: int | None = None,
     generate_interval_sec: int | None = None,
+    generate_batch_size: int | None = None,
     quiet_enabled: int | None = None,
     quiet_from: time | None = None,
     quiet_to: time | None = None,
@@ -591,6 +593,7 @@ async def save_settings(
         "mode": mode,
         "collect_interval_sec": collect_interval_sec,
         "generate_interval_sec": generate_interval_sec,
+        "generate_batch_size": generate_batch_size,
         "quiet_enabled": quiet_enabled,
         "quiet_from": quiet_from,
         "quiet_to": quiet_to,
@@ -1174,10 +1177,7 @@ async def delete_expired_grouped_news(session: AsyncSession) -> int:
     return result.rowcount or 0
 
 
-async def pick_fresh_grouped_news(
-    session: AsyncSession,
-    channel_id: int,
-) -> m.GroupedNews | None:
+def _fresh_grouped_news_for_channel(channel_id: int):
     existing_draft = (
         select(m.Draft.id)
         .where(
@@ -1186,7 +1186,7 @@ async def pick_fresh_grouped_news(
         )
         .exists()
     )
-    return await session.scalar(
+    return (
         select(m.GroupedNews)
         .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.GroupedNews.topic_id)
         .where(
@@ -1194,9 +1194,68 @@ async def pick_fresh_grouped_news(
             m.GroupedNews.status == "fresh",
             ~existing_draft,
         )
-        .order_by(m.GroupedNews.created_at.desc())
-        .limit(1)
     )
+
+
+async def pick_fresh_grouped_news_batch(
+    session: AsyncSession,
+    channel_id: int,
+    limit: int,
+) -> list[m.GroupedNews]:
+    if limit <= 0:
+        return []
+    result = await session.scalars(
+        _fresh_grouped_news_for_channel(channel_id)
+        .order_by(m.GroupedNews.created_at.asc(), m.GroupedNews.id.asc())
+        .limit(limit)
+    )
+    return list(result.all())
+
+
+async def pick_fresh_grouped_news(
+    session: AsyncSession,
+    channel_id: int,
+) -> m.GroupedNews | None:
+    groups = await pick_fresh_grouped_news_batch(session, channel_id, 1)
+    return groups[0] if groups else None
+
+
+async def count_fresh_grouped_news_for_channel(
+    session: AsyncSession,
+    channel_id: int,
+) -> int:
+    statement = _fresh_grouped_news_for_channel(channel_id).with_only_columns(
+        func.count(m.GroupedNews.id)
+    )
+    count = await session.scalar(statement)
+    return int(count or 0)
+
+
+async def get_channel_generation_diagnostics(
+    session: AsyncSession,
+    channel_id: int,
+) -> dict:
+    job = await session.scalar(
+        select(m.Job).where(m.Job.channel_id == channel_id)
+    )
+    waiting = await count_fresh_grouped_news_for_channel(session, channel_id)
+    last_collected_at, last_grouped_at = (
+        await session.execute(
+            select(
+                func.max(m.Topic.last_collected_at),
+                func.max(m.Topic.last_grouped_at),
+            )
+            .select_from(m.Topic)
+            .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.Topic.id)
+            .where(m.ChannelTopic.channel_id == channel_id)
+        )
+    ).one()
+    return {
+        "job": job,
+        "waiting": waiting,
+        "last_collected_at": last_collected_at,
+        "last_grouped_at": last_grouped_at,
+    }
 
 
 async def count_pending_drafts(session: AsyncSession, channel_id: int) -> int:
@@ -1734,6 +1793,7 @@ async def get_channels_due_for_generation(
         select(
             m.Channel.id.label("channel_id"),
             m.ChannelSetting.generate_interval_sec,
+            m.ChannelSetting.generate_batch_size,
             m.ChannelSetting.drafts_limit,
             m.ChannelSetting.mode,
             m.ChannelSetting.quiet_enabled,
@@ -1880,6 +1940,9 @@ __all__ = [
     "delete_expired_news",
     "delete_expired_grouped_news",
     "pick_fresh_grouped_news",
+    "pick_fresh_grouped_news_batch",
+    "count_fresh_grouped_news_for_channel",
+    "get_channel_generation_diagnostics",
     "count_pending_drafts",
     "create_draft",
     "get_draft",

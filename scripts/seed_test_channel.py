@@ -1,4 +1,5 @@
 import asyncio
+import os
 
 from db import repos
 from db.session import make_engine, make_session_factory
@@ -7,15 +8,19 @@ from db.session import make_engine, make_session_factory
 async def main() -> None:
     engine = make_engine()
     session_factory = make_session_factory(engine)
+    tg_user_id = int(os.getenv("TEST_TG_USER_ID", "1"))
+    tg_chat_id = int(os.getenv("TEST_TG_CHAT_ID", "1"))
 
     try:
         async with session_factory() as session:
             client_id = await repos.upsert_client(
                 session,
-                tg_user_id=1,
-                tg_chat_id=1,
+                tg_user_id=tg_user_id,
+                tg_chat_id=tg_chat_id,
                 username="test",
             )
+            if tg_chat_id == 1:
+                await repos.mark_client_blocked(session, tg_chat_id)
 
             channel = await repos.get_channel_by_tg_id(
                 session,
@@ -48,6 +53,11 @@ async def main() -> None:
             await session.commit()
 
         print(f"Тестовый канал готов: channel_id={channel_id}")
+        if tg_chat_id == 1:
+            print(
+                "Тестовый клиент помечен blocked: Telegram не может доставить "
+                "ему превью. Для живой проверки задай TEST_TG_CHAT_ID."
+            )
     finally:
         await engine.dispose()
 

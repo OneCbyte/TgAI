@@ -65,6 +65,7 @@ def generate_interval_keyboard(current: int) -> InlineKeyboardMarkup:
         "gint",
         current,
         (
+            ("2 мин", 120),
             ("5 мин", 300),
             ("15 мин", 900),
             ("30 мин", 1800),
@@ -73,6 +74,22 @@ def generate_interval_keyboard(current: int) -> InlineKeyboardMarkup:
             ("6 часов", 21600),
         ),
     )
+
+
+def generate_batch_keyboard(current: int) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=("✅ " if value == current else " ") + str(value),
+                callback_data=f"gbatch:{value}",
+            )
+        ]
+        for value in range(1, 6)
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="Далее ➡️", callback_data="gbatch:done")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def mode_keyboard() -> InlineKeyboardMarkup:

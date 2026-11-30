@@ -3,10 +3,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot import handlers_content
+from bot import handlers_content, handlers_settings
+from bot.states import SettingsStates
 from bot.keyboards import (
     collect_interval_keyboard,
     emotion_keyboard,
+    generate_batch_keyboard,
     generate_interval_keyboard,
     length_keyboard,
     source_links_keyboard,
@@ -48,6 +50,7 @@ def _callback(data: str, user_id: int):
             chat=SimpleNamespace(id=user_id),
             answer=AsyncMock(),
             edit_text=AsyncMock(),
+            edit_reply_markup=AsyncMock(),
         ),
         answer=AsyncMock(),
     )
@@ -64,11 +67,73 @@ def test_interval_keyboards_mark_current_and_have_next():
 
     generate = generate_interval_keyboard(1800)
     generate_texts = [row[0].text for row in generate.inline_keyboard]
-    assert generate_texts[2] == "✅ 30 мин"
+    assert generate_texts[3] == "✅ 30 мин"
     assert sum(text.startswith("✅") for text in generate_texts) == 1
-    assert generate.inline_keyboard[2][0].callback_data == "gint:1800"
+    assert generate.inline_keyboard[3][0].callback_data == "gint:1800"
     assert generate.inline_keyboard[-1][0].text == "Далее ➡️"
     assert generate.inline_keyboard[-1][0].callback_data == "gint:done"
+
+    fast = generate_interval_keyboard(120)
+    assert fast.inline_keyboard[0][0].text == "✅ 2 мин"
+    assert fast.inline_keyboard[0][0].callback_data == "gint:120"
+
+
+class FakeSettingsState:
+    def __init__(self, data=None):
+        self.data = data or {}
+        self.state = None
+
+    async def get_data(self):
+        return dict(self.data)
+
+    async def update_data(self, **kwargs):
+        self.data.update(kwargs)
+
+    async def set_state(self, state):
+        self.state = state
+
+
+@pytest.mark.asyncio
+async def test_settings_generation_interval_advances_to_batch():
+    state = FakeSettingsState(
+        {"channel_label": "Test", "generate_batch_size": 4}
+    )
+    callback = _callback("gint:done", 1)
+
+    await handlers_settings.choose_generate_interval(callback, state)
+
+    assert state.state == SettingsStates.choosing_generate_batch
+    keyboard = callback.message.edit_reply_markup.await_args.kwargs[
+        "reply_markup"
+    ]
+    assert any(
+        row[0].text == "✅ 4" for row in keyboard.inline_keyboard
+    )
+
+
+@pytest.mark.asyncio
+async def test_settings_batch_selection_then_mode():
+    state = FakeSettingsState({"channel_label": "Test"})
+
+    await handlers_settings.choose_generate_batch(
+        _callback("gbatch:3", 1),
+        state,
+    )
+    assert state.data["generate_batch_size"] == 3
+
+    callback = _callback("gbatch:done", 1)
+    await handlers_settings.choose_generate_batch(callback, state)
+    assert state.state == SettingsStates.choosing_mode
+
+
+def test_generate_batch_keyboard_marks_current_and_has_next():
+    keyboard = generate_batch_keyboard(3)
+    texts = [row[0].text for row in keyboard.inline_keyboard]
+    assert texts[2] == "✅ 3"
+    assert sum(text.startswith("✅") for text in texts) == 1
+    assert keyboard.inline_keyboard[2][0].callback_data == "gbatch:3"
+    assert keyboard.inline_keyboard[-1][0].text == "Далее ➡️"
+    assert keyboard.inline_keyboard[-1][0].callback_data == "gbatch:done"
 
 
 def test_source_links_keyboard_is_toggle_plus_done():
