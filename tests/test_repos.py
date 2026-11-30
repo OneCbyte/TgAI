@@ -15,9 +15,9 @@ from db.repos import (
     create_draft,
     create_publication_sending,
     expire_pending_drafts,
-    insert_cluster,
+    insert_analysis,
     mark_publication_sent,
-    pick_fresh_cluster,
+    pick_fresh_analysis,
     save_settings,
     set_channel_topics,
     set_draft_status,
@@ -40,7 +40,8 @@ async def session() -> AsyncIterator[AsyncSession]:
                 m.NotificationLog,
                 m.Publication,
                 m.Draft,
-                m.EventCluster,
+                m.NewsOpinion,
+                m.NewsAnalysis,
                 m.NewsItem,
                 m.Job,
                 m.ChannelTopic,
@@ -83,18 +84,18 @@ async def _create_channel(
     )
 
 
-async def _create_cluster(
+async def _create_analysis(
     session: AsyncSession,
     fingerprint: str,
 ) -> int:
-    cluster_id = await insert_cluster(
+    analysis_id = await insert_analysis(
         session,
         topic_code="russia",
         fingerprint=fingerprint,
-        summary=f"Test cluster {fingerprint}",
+        summary=f"Test analysis {fingerprint}",
     )
-    assert cluster_id is not None
-    return cluster_id
+    assert analysis_id is not None
+    return analysis_id
 
 
 @pytest.mark.asyncio
@@ -151,46 +152,46 @@ async def test_draft_limit(session: AsyncSession) -> None:
     channel_id = await _create_channel(session)
     await save_settings(session, channel_id, drafts_limit=2)
 
-    first_cluster_id = await _create_cluster(session, "draft-limit-1")
-    second_cluster_id = await _create_cluster(session, "draft-limit-2")
-    third_cluster_id = await _create_cluster(session, "draft-limit-3")
+    first_analysis_id = await _create_analysis(session, "draft-limit-1")
+    second_analysis_id = await _create_analysis(session, "draft-limit-2")
+    third_analysis_id = await _create_analysis(session, "draft-limit-3")
 
     first_draft_id = await create_draft(
-        session, channel_id, first_cluster_id, "First draft"
+        session, channel_id, first_analysis_id, "First draft"
     )
     second_draft_id = await create_draft(
-        session, channel_id, second_cluster_id, "Second draft"
+        session, channel_id, second_analysis_id, "Second draft"
     )
 
     assert first_draft_id != second_draft_id
     assert await count_pending_drafts(session, channel_id) == 2
 
     with pytest.raises(DraftLimitExceeded):
-        await create_draft(session, channel_id, third_cluster_id, "Third draft")
+        await create_draft(session, channel_id, third_analysis_id, "Third draft")
 
 
 @pytest.mark.asyncio
-async def test_pick_fresh_cluster_skips_used(session: AsyncSession) -> None:
+async def test_pick_fresh_analysis_skips_used(session: AsyncSession) -> None:
     channel_id = await _create_channel(session)
     await set_channel_topics(session, channel_id, ["russia"])
 
-    first_cluster_id = await _create_cluster(session, "pick-fresh-1")
-    await create_draft(session, channel_id, first_cluster_id, "Existing draft")
+    first_analysis_id = await _create_analysis(session, "pick-fresh-1")
+    await create_draft(session, channel_id, first_analysis_id, "Existing draft")
 
-    assert await pick_fresh_cluster(session, channel_id) is None
+    assert await pick_fresh_analysis(session, channel_id) is None
 
-    second_cluster_id = await _create_cluster(session, "pick-fresh-2")
-    picked_cluster = await pick_fresh_cluster(session, channel_id)
+    second_analysis_id = await _create_analysis(session, "pick-fresh-2")
+    picked_analysis = await pick_fresh_analysis(session, channel_id)
 
-    assert picked_cluster is not None
-    assert picked_cluster.id == second_cluster_id
+    assert picked_analysis is not None
+    assert picked_analysis.id == second_analysis_id
 
 
 @pytest.mark.asyncio
 async def test_publication_two_phase(session: AsyncSession) -> None:
     channel_id = await _create_channel(session)
-    cluster_id = await _create_cluster(session, "publication-1")
-    draft_id = await create_draft(session, channel_id, cluster_id, "Post text")
+    analysis_id = await _create_analysis(session, "publication-1")
+    draft_id = await create_draft(session, channel_id, analysis_id, "Post text")
 
     publication_id = await create_publication_sending(
         session,
@@ -225,19 +226,19 @@ async def test_publication_two_phase(session: AsyncSession) -> None:
 @pytest.mark.asyncio
 async def test_expire_pending_drafts_keeps_rejected(session: AsyncSession) -> None:
     channel_id = await _create_channel(session)
-    pending_cluster_id = await _create_cluster(session, "expire-pending-1")
-    rejected_cluster_id = await _create_cluster(session, "expire-rejected-1")
+    pending_analysis_id = await _create_analysis(session, "expire-pending-1")
+    rejected_analysis_id = await _create_analysis(session, "expire-rejected-1")
 
     pending_draft_id = await create_draft(
         session,
         channel_id,
-        pending_cluster_id,
+        pending_analysis_id,
         "Old pending draft",
     )
     rejected_draft_id = await create_draft(
         session,
         channel_id,
-        rejected_cluster_id,
+        rejected_analysis_id,
         "Old rejected draft",
     )
     await set_draft_status(session, rejected_draft_id, "rejected")

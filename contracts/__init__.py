@@ -5,7 +5,7 @@ from contracts.clusters import (
     ClusterBatchResponse,
     ClusterValidationError,
     validate_cluster_response,
-    cluster_fingerprint,
+    analysis_fingerprint,
 )
 from contracts.interfaces import LLMClient, Split
 
@@ -18,7 +18,7 @@ __all__ = [
     "ClusterBatchResponse",
     "ClusterValidationError",
     "validate_cluster_response",
-    "cluster_fingerprint",
+    "analysis_fingerprint",
     "LLMClient",
     "Split",
 ]

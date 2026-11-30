@@ -9,9 +9,24 @@ from db.models import Source, Topic
 
 
 SOURCES = [
-    {"code": "lenta", "kind": "web_api", "is_enabled": 1},
-    {"code": "tg_preset", "kind": "telegram", "is_enabled": 1},
-    {"code": "news_tbd", "kind": "tbd", "is_enabled": 0},
+    {
+        "code": "lenta",
+        "display_name": "Lenta.ru",
+        "kind": "web_api",
+        "is_enabled": 1,
+    },
+    {
+        "code": "tg_preset",
+        "display_name": "Telegram-пресеты",
+        "kind": "telegram",
+        "is_enabled": 1,
+    },
+    {
+        "code": "news_tbd",
+        "display_name": "Источник TBD",
+        "kind": "tbd",
+        "is_enabled": 0,
+    },
 ]
 
 TOPICS = [

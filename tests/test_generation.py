@@ -38,7 +38,7 @@ def test_render_post_html_order_trim_escape_link():
 
 
 @pytest.mark.asyncio
-async def test_generate_for_channel_no_cluster_skips_llm(
+async def test_generate_for_channel_no_analysis_skips_llm(
     session_factory, make_channel, mock_bot
 ):
     llm = AsyncMock()
@@ -96,7 +96,7 @@ async def test_generate_for_channel_full_queue_skips_llm(
 
 @pytest.mark.asyncio
 async def test_generate_for_channel_auto_creates_approved_draft(
-    session_factory, make_channel, make_cluster, mock_bot
+    session_factory, make_channel, make_analysis, mock_bot
 ):
     llm = AsyncMock()
     llm.chat = AsyncMock(return_value="generated post")
@@ -105,7 +105,7 @@ async def test_generate_for_channel_auto_creates_approved_draft(
             session, tg_user_id=820003, tg_channel_id=-100820000003, mode="auto"
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        await make_cluster(session)
+        await make_analysis(session)
         await session.commit()
         channel_id = channel.id
 

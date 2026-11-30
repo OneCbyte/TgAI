@@ -192,7 +192,7 @@ async def finish_new_post(
             draft_id = await repos.create_draft(
                 session,
                 channel_id,
-                cluster_id=None,
+                analysis_id=None,
                 text=text,
                 image_file_ids=image_file_ids,
                 created_by_client_id=client_id,

@@ -128,15 +128,15 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                 await session.commit()
                 return
 
-        cluster = await repos.pick_fresh_cluster(session, channel_id)
-        if cluster is None:
+        analysis = await repos.pick_fresh_analysis(session, channel_id)
+        if analysis is None:
             logger.info("нет свежих событий channel=%s", channel_id)
             await _reschedule(session, channel_id, interval_sec)
             await session.commit()
             return
 
         text = await generate_post(
-            cluster,
+            analysis,
             llm_client,
             post_length=info.get("post_length", "medium"),
             post_length_custom=info.get("post_length_custom"),
@@ -146,11 +146,11 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
             post_emotion_prompt=info.get("post_emotion_prompt"),
         )
         try:
-            image_urls = await repos.get_cluster_image_urls(session, cluster.id)
+            image_urls = await repos.get_analysis_image_urls(session, analysis.id)
             draft_id = await repos.create_draft(
                 session,
                 channel_id,
-                cluster.id,
+                analysis.id,
                 text,
                 image_urls=image_urls,
             )
@@ -175,7 +175,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
     logger.info(
         "создан черновик %s из кластера %s",
         draft_id,
-        cluster.id,
+        analysis.id,
     )
 
     if mode == "auto":

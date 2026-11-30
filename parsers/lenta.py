@@ -1,5 +1,7 @@
 import asyncio
+import html
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -21,6 +23,18 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+
+def clean_body(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = html.unescape(value)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = text.replace("\u00a0", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n\s*\n+", "\n\n", text)
+    cleaned = text.strip()
+    return cleaned or None
 
 
 class LentaParser:
@@ -154,7 +168,7 @@ class LentaParser:
             topic_code=topic_code,
             url=url,
             title=match.get("title", "Без заголовка"),
-            body=None,
+            body=clean_body(match.get("text") or match.get("snippet")),
             image_url=match.get("image_url"),
             image_urls=image_urls,
             published_at=published_at,

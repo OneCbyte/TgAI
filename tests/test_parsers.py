@@ -56,9 +56,15 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
                 "docid": "1",
                 "url": "https://lenta.ru/1",
                 "title": "Title one",
+                "text": "<p>Full <b>body</b> text</p>",
                 "image_url": "https://img/1.jpg",
             },
-            {"docid": "2", "url": "https://lenta.ru/2", "title": "Title two"},
+            {
+                "docid": "2",
+                "url": "https://lenta.ru/2",
+                "title": "Title two",
+                "snippet": "Short snippet",
+            },
             {"no_docid_no_url": True, "title": "skipped"},
         ]
     }
@@ -73,6 +79,30 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
     assert all(isinstance(item, NewsItem) for item in items)
     assert items[0].external_id == "1"
     assert items[0].image_url == "https://img/1.jpg"
+    assert items[0].body == "Full body text"
+    assert items[1].body == "Short snippet"
+
+
+@pytest.mark.asyncio
+async def test_lenta_leaves_body_empty_without_text(monkeypatch):
+    payload = {
+        "matches": [
+            {
+                "docid": "3",
+                "url": "https://lenta.ru/3",
+                "title": "Title three",
+            }
+        ]
+    }
+    _patch_client_session(
+        monkeypatch,
+        lambda timeout=None, headers=None: FakeSession(FakeResponse(payload)),
+    )
+
+    items = await LentaParser().get_news("russia")
+
+    assert len(items) == 1
+    assert items[0].body is None
 
 
 @pytest.mark.asyncio

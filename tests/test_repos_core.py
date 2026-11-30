@@ -35,6 +35,7 @@ async def test_news_dedup_by_source_external(session_factory):
         external_id="dedup-1",
         topic_code="russia",
         title="Dedup",
+        body="Full article body",
         fetched_at=utcnow(),
     )
     async with session_factory() as session:
@@ -46,9 +47,13 @@ async def test_news_dedup_by_source_external(session_factory):
         count = await session.scalar(
             select(func.count(m.NewsItem.id)).where(m.NewsItem.external_id == "dedup-1")
         )
+        stored_body = await session.scalar(
+            select(m.NewsItem.body).where(m.NewsItem.external_id == "dedup-1")
+        )
         assert first is True
         assert second is False
         assert count == 1
+        assert stored_body == "Full article body"
 
 
 @pytest.mark.asyncio
@@ -62,36 +67,37 @@ async def test_default_drafts_limit_is_50(session_factory, make_client):
         await session.commit()
         settings = await repos.get_channel_settings(session, channel_id)
     assert settings.drafts_limit == 50
+    assert settings.sleep_enabled == 0
 
 
 @pytest.mark.asyncio
-async def test_pick_fresh_cluster_skips_used(session_factory, make_channel, make_cluster):
+async def test_pick_fresh_analysis_skips_used(session_factory, make_channel, make_analysis):
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=810101, tg_channel_id=-100810000101)
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        used = await make_cluster(session)
+        used = await make_analysis(session)
         await session.commit()
 
         await repos.create_draft(session, channel.id, used.id, "used cluster")
         await session.commit()
-        assert await repos.pick_fresh_cluster(session, channel.id) is None
+        assert await repos.pick_fresh_analysis(session, channel.id) is None
 
-        fresh = await make_cluster(session)
+        fresh = await make_analysis(session)
         await session.commit()
-        picked = await repos.pick_fresh_cluster(session, channel.id)
+        picked = await repos.pick_fresh_analysis(session, channel.id)
         assert picked is not None
         assert picked.id == fresh.id
 
 
 @pytest.mark.asyncio
-async def test_create_draft_limit(session_factory, make_channel, make_cluster):
+async def test_create_draft_limit(session_factory, make_channel, make_analysis):
     async with session_factory() as session:
         channel = await make_channel(
             session, tg_user_id=810102, tg_channel_id=-100810000102, drafts_limit=2
         )
-        c1 = await make_cluster(session)
-        c2 = await make_cluster(session)
-        c3 = await make_cluster(session)
+        c1 = await make_analysis(session)
+        c2 = await make_analysis(session)
+        c3 = await make_analysis(session)
         await session.commit()
 
         await repos.create_draft(session, channel.id, c1.id, "first")
@@ -167,7 +173,7 @@ async def test_expire_pending_keeps_rejected_and_published(
 
 
 @pytest.mark.asyncio
-async def test_ttl_delete_news_and_clusters(session_factory, make_cluster):
+async def test_ttl_delete_news_and_analyses(session_factory, make_analysis):
     async with session_factory() as session:
         item = NewsItem(
             source_code=NewsSource.LENTA,
@@ -186,12 +192,12 @@ async def test_ttl_delete_news_and_clusters(session_factory, make_cluster):
         await session.commit()
         assert await repos.delete_expired_news(session) == 1
 
-        cluster = await make_cluster(session)
+        analysis = await make_analysis(session)
         await session.commit()
         await session.execute(
-            update(m.EventCluster)
-            .where(m.EventCluster.id == cluster.id)
+            update(m.NewsAnalysis)
+            .where(m.NewsAnalysis.id == analysis.id)
             .values(expires_at=utcnow() - timedelta(seconds=1))
         )
         await session.commit()
-        assert await repos.delete_expired_clusters(session) == 1
+        assert await repos.delete_expired_analyses(session) == 1

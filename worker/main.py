@@ -82,14 +82,14 @@ async def tick_collector(ctx: dict) -> None:
         for topic_code in ripe_topics:
             try:
                 new_count = await split.collect(topic_code)
-                cluster_count = await split.cluster(topic_code)
+                analysis_count = await split.cluster(topic_code)
                 await repos.update_topic_last_collected(session, topic_code)
                 await session.commit()
                 logger.info(
-                    "topic=%s new=%s clusters=%s",
+                    "topic=%s new=%s analyses=%s",
                     topic_code,
                     new_count,
-                    cluster_count,
+                    analysis_count,
                 )
             except Exception:
                 await session.rollback()
@@ -100,14 +100,14 @@ async def cleanup_ttl(ctx: dict) -> None:
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
         new_deleted = await repos.delete_expired_news(session)
-        clusters_deleted = await repos.delete_expired_clusters(session)
+        analyses_deleted = await repos.delete_expired_analyses(session)
         drafts_expired = await repos.expire_pending_drafts(session)
         await session.commit()
 
     logger.info(
-        "TTL cleanup: deleted_news=%s deleted_clusters=%s expired_drafts=%s",
+        "TTL cleanup: deleted_news=%s deleted_analyses=%s expired_drafts=%s",
         new_deleted,
-        clusters_deleted,
+        analyses_deleted,
         drafts_expired,
     )
 

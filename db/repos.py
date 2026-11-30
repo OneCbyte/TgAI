@@ -824,7 +824,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         fetched_at=fetched_at,
         expires_at=fetched_at + timedelta(hours=72),
         status="new",
-        cluster_id=None,
+        analysis_id=None,
     )
     result = await session.execute(statement.prefix_with("IGNORE"))
     return result.rowcount == 1
@@ -843,13 +843,13 @@ async def get_new_items(
     return list(result.all())
 
 
-async def get_cluster_image_urls(
+async def get_analysis_image_urls(
     session: AsyncSession,
-    cluster_id: int,
+    analysis_id: int,
 ) -> list[str]:
     rows = await session.scalars(
         select(m.NewsItem)
-        .where(m.NewsItem.cluster_id == cluster_id)
+        .where(m.NewsItem.analysis_id == analysis_id)
         .order_by(m.NewsItem.id)
     )
     image_urls: list[str] = []
@@ -871,7 +871,7 @@ async def count_news_by_topic(session: AsyncSession) -> dict[str, int]:
     return {topic_code: count for topic_code, count in result.all()}
 
 
-async def insert_cluster(
+async def insert_analysis(
     session: AsyncSession,
     topic_code: str,
     fingerprint: str,
@@ -885,7 +885,7 @@ async def insert_cluster(
         raise ValueError(f"Unknown topic code: {topic_code}")
 
     created_at = utcnow()
-    statement = mysql_insert(m.EventCluster).values(
+    statement = mysql_insert(m.NewsAnalysis).values(
         topic_id=topic_id,
         fingerprint=fingerprint,
         summary=summary,
@@ -898,14 +898,14 @@ async def insert_cluster(
     if result.rowcount != 1:
         return None
     if result.lastrowid is None:
-        raise RuntimeError("Cluster insert completed without returning a cluster id")
+        raise RuntimeError("Analysis insert completed without returning an id")
     return int(result.lastrowid)
 
 
-async def mark_items_clustered(
+async def attach_items_to_analysis(
     session: AsyncSession,
     item_ids: list[int],
-    cluster_id: int,
+    analysis_id: int,
 ) -> None:
     if not item_ids:
         return
@@ -913,7 +913,7 @@ async def mark_items_clustered(
     await session.execute(
         update(m.NewsItem)
         .where(m.NewsItem.id.in_(item_ids))
-        .values(status="clustered", cluster_id=cluster_id)
+        .values(status="clustered", analysis_id=analysis_id)
     )
 
 
@@ -961,34 +961,34 @@ async def delete_expired_news(session: AsyncSession) -> int:
     return result.rowcount or 0
 
 
-async def delete_expired_clusters(session: AsyncSession) -> int:
+async def delete_expired_analyses(session: AsyncSession) -> int:
     result = await session.execute(
-        delete(m.EventCluster).where(m.EventCluster.expires_at < utcnow())
+        delete(m.NewsAnalysis).where(m.NewsAnalysis.expires_at < utcnow())
     )
     return result.rowcount or 0
 
 
-async def pick_fresh_cluster(
+async def pick_fresh_analysis(
     session: AsyncSession,
     channel_id: int,
-) -> m.EventCluster | None:
+) -> m.NewsAnalysis | None:
     existing_draft = (
         select(m.Draft.id)
         .where(
             m.Draft.channel_id == channel_id,
-            m.Draft.cluster_id == m.EventCluster.id,
+            m.Draft.analysis_id == m.NewsAnalysis.id,
         )
         .exists()
     )
     return await session.scalar(
-        select(m.EventCluster)
-        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.EventCluster.topic_id)
+        select(m.NewsAnalysis)
+        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.NewsAnalysis.topic_id)
         .where(
             m.ChannelTopic.channel_id == channel_id,
-            m.EventCluster.status == "fresh",
+            m.NewsAnalysis.status == "fresh",
             ~existing_draft,
         )
-        .order_by(m.EventCluster.created_at.desc())
+        .order_by(m.NewsAnalysis.created_at.desc())
         .limit(1)
     )
 
@@ -1006,7 +1006,7 @@ async def count_pending_drafts(session: AsyncSession, channel_id: int) -> int:
 async def create_draft(
     session: AsyncSession,
     channel_id: int,
-    cluster_id: int | None,
+    analysis_id: int | None,
     text: str,
     image_url: str | None = None,
     image_file_id: str | None = None,
@@ -1049,7 +1049,7 @@ async def create_draft(
 
     draft = m.Draft(
         channel_id=channel_id,
-        cluster_id=cluster_id,
+        analysis_id=analysis_id,
         version=1,
         text=text,
         image_url=normalized_image_urls[0] if normalized_image_urls else None,
@@ -1650,14 +1650,15 @@ __all__ = [
     "get_topic_rubrics",
     "upsert_news_item",
     "get_new_items",
+    "get_analysis_image_urls",
     "count_news_by_topic",
-    "insert_cluster",
-    "mark_items_clustered",
+    "insert_analysis",
+    "attach_items_to_analysis",
     "get_ripe_topics",
     "update_topic_last_collected",
     "delete_expired_news",
-    "delete_expired_clusters",
-    "pick_fresh_cluster",
+    "delete_expired_analyses",
+    "pick_fresh_analysis",
     "count_pending_drafts",
     "create_draft",
     "get_draft",

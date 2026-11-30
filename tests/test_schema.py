@@ -18,7 +18,8 @@ EXPECTED_TABLES = {
     "jobs",
     "news_items",
     "image_cache",
-    "event_clusters",
+    "news_analyses",
+    "news_opinions",
     "drafts",
     "draft_previews",
     "publications",
@@ -47,6 +48,7 @@ async def test_key_unique_constraints(engine):
                     "drafts",
                     "publications",
                     "news_items",
+                    "news_opinions",
                     "source_topic_rubrics",
                     "image_cache",
                 )
@@ -56,11 +58,53 @@ async def test_key_unique_constraints(engine):
 
     assert ("channel_id", "client_id") in uniques["channel_members"]
     assert ("draft_id", "client_id") in uniques["draft_previews"]
-    assert ("channel_id", "cluster_id") in uniques["drafts"]
+    assert ("channel_id", "analysis_id") in uniques["drafts"]
     assert any(cols == ("draft_id",) for cols in uniques["publications"])
     assert ("source_id", "external_id") in uniques["news_items"]
+    assert ("analysis_id", "position") in uniques["news_opinions"]
     assert ("source_id", "rubric_code") in uniques["source_topic_rubrics"]
     assert ("url_hash",) in uniques["image_cache"]
+
+
+@pytest.mark.asyncio
+async def test_phase_one_columns(engine):
+    async with engine.connect() as conn:
+        body_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'news_items' AND COLUMN_NAME = 'body'"
+            )
+        )
+        sleep_default = await conn.scalar(
+            text(
+                "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'channel_settings' "
+                "AND COLUMN_NAME = 'sleep_enabled'"
+            )
+        )
+        last_analyzed_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'topics' "
+                "AND COLUMN_NAME = 'last_analyzed_at'"
+            )
+        )
+        display_name_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'sources' "
+                "AND COLUMN_NAME = 'display_name'"
+            )
+        )
+
+    assert body_type == "mediumtext"
+    assert sleep_default == "0"
+    assert last_analyzed_type == "datetime"
+    assert display_name_type == "varchar"
 
 
 @pytest.mark.asyncio
