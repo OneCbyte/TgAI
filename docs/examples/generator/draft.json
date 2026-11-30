@@ -1,0 +1,45 @@
+{
+  "draft": {
+    "id": 1201,
+    "channel_id": 12,
+    "grouped_news_id": 501,
+    "source": "generated",
+    "version": 1,
+    "status": "pending",
+    "text": "Банк России повысил ключевую ставку до 17%. Регулятор объяснил решение ускорением инфляции и необходимостью вернуть её к цели. Следующее заседание совета директоров запланировано на декабрь.",
+    "source_links": [
+      {
+        "source_name": "Lenta.ru",
+        "url": "https://lenta.ru/news/2026/11/30/rate/"
+      },
+      {
+        "source_name": "РБК",
+        "url": "https://www.rbc.ru/economics/2026/11/30/rate/"
+      }
+    ],
+    "generation_meta": {
+      "style": {
+        "id": 1,
+        "code": "news",
+        "version": 1,
+        "is_system": 1
+      },
+      "persona": {
+        "id": 4,
+        "code": "correspondent",
+        "version": 1,
+        "is_system": 1
+      },
+      "emotion": {
+        "id": 9,
+        "code": "optimistic",
+        "version": 1,
+        "is_system": 1
+      },
+      "max_chars": 800,
+      "model": "deepseek-chat",
+      "source_count": 2
+    }
+  },
+  "note": "source_links добавляются кодом после генерации; LLM не должна выводить URL в тексте."
+}

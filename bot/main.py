@@ -11,6 +11,7 @@ from bot import (
     handlers_connect,
     handlers_content,
     handlers_drafts,
+    handlers_menu,
     handlers_new_post,
     handlers_prompts,
     handlers_settings,
@@ -61,6 +62,7 @@ dp.include_router(handlers_prompts.router)
 dp.include_router(handlers_drafts.router)
 dp.include_router(handlers_new_post.router)
 dp.include_router(handlers_chat_member.router)
+dp.include_router(handlers_menu.router)
 
 
 async def main() -> None:

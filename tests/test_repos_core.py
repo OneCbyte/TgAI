@@ -129,6 +129,33 @@ async def test_two_minute_generation_interval_and_batch_size(
 
 
 @pytest.mark.asyncio
+async def test_generation_interval_rejects_over_24_hours(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810107,
+            tg_channel_id=-100810000107,
+        )
+        with pytest.raises(ValueError):
+            await repos.save_settings(
+                session,
+                channel.id,
+                generate_interval_sec=86401,
+            )
+        await repos.save_settings(
+            session,
+            channel.id,
+            generate_interval_sec=86400,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.generate_interval_sec == 86400
+
+
+@pytest.mark.asyncio
 async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel, make_grouped_news):
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=810101, tg_channel_id=-100810000101)

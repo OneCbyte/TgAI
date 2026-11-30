@@ -1,3 +1,5 @@
+import html
+import re
 from datetime import time
 
 from aiogram import F, Router, types
@@ -7,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from bot.deps import session_factory
 from bot.keyboards import (
     collect_interval_keyboard,
+    exit_keyboard,
     generate_batch_keyboard,
     generate_interval_keyboard,
     mode_keyboard,
@@ -21,9 +24,98 @@ from db.session import utcnow
 
 router = Router()
 
+GENERATE_INTERVAL_PRESETS = (120, 300, 900, 1800)
+GENERATE_INTERVAL_MIN_SECONDS = 120
+GENERATE_INTERVAL_MAX_SECONDS = 24 * 60 * 60
+GENERATE_INTERVAL_MIN_MINUTES = GENERATE_INTERVAL_MIN_SECONDS // 60
+GENERATE_INTERVAL_MAX_MINUTES = GENERATE_INTERVAL_MAX_SECONDS // 60
+
+QUIET_PRESETS = {
+    "2308": (time(23, 0), time(8, 0)),
+    "0007": (time(0, 0), time(7, 0)),
+}
+QUIET_TIME_RE = re.compile(
+    r"^\s*(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})\s*$"
+)
+
 
 def _source_links_label(show_source_links: int | bool | None) -> str:
     return "✅ Показывать" if show_source_links else "❌ Не показывать"
+
+
+def _format_interval(seconds: int) -> str:
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600} ч"
+    if seconds < 3600:
+        if seconds % 60 == 0:
+            return f"{seconds // 60} мин"
+        return f"{seconds} сек"
+    hours, remainder = divmod(seconds, 3600)
+    minutes = remainder // 60
+    return f"{hours} ч {minutes} мин"
+
+
+def _generate_interval_menu(channel_label: str, seconds: int):
+    text = (
+        f"Текущий канал: «{html.escape(channel_label)}». "
+        "Таймер генерации поста: как часто ГЕНЕРИРОВАТЬ?"
+    )
+    if seconds not in GENERATE_INTERVAL_PRESETS:
+        text += (
+            "\n\nСвой интервал:\n"
+            f"<blockquote>{_format_interval(seconds)}</blockquote>"
+        )
+    return text, generate_interval_keyboard(seconds)
+
+
+def _quiet_times(data: dict) -> tuple[time, time] | None:
+    if not data.get("quiet_enabled"):
+        return None
+    from_raw = data.get("quiet_from")
+    to_raw = data.get("quiet_to")
+    if not from_raw or not to_raw:
+        return None
+    try:
+        return time.fromisoformat(from_raw), time.fromisoformat(to_raw)
+    except ValueError:
+        return None
+
+
+def _quiet_choice(data: dict) -> str:
+    times = _quiet_times(data)
+    if times is None:
+        return "off"
+    for choice, preset in QUIET_PRESETS.items():
+        if times == preset:
+            return choice
+    return "custom"
+
+
+def _quiet_range_label(data: dict) -> str | None:
+    times = _quiet_times(data)
+    if times is None:
+        return None
+    quiet_from, quiet_to = times
+    return (
+        f"{quiet_from.strftime('%H:%M')}–"
+        f"{quiet_to.strftime('%H:%M')}"
+    )
+
+
+def _quiet_menu(channel_label: str, data: dict):
+    choice = _quiet_choice(data)
+    text = (
+        f"Текущий канал: «{html.escape(channel_label)}». "
+        "Включать тихие часы (не публиковать)?"
+    )
+    if choice == "custom":
+        range_label = _quiet_range_label(data)
+        if range_label:
+            text += (
+                "\n\nСвой интервал тихих часов:\n"
+                f"<blockquote>{range_label}</blockquote>"
+            )
+    return text, quiet_keyboard(choice)
 
 
 @router.callback_query(F.data.startswith("topic:"), SettingsStates.choosing_topics)
@@ -94,11 +186,14 @@ async def choose_collect_interval(
     if action == "done":
         await state.set_state(SettingsStates.choosing_generate_interval)
         generate_interval_sec = int(data.get("generate_interval_sec") or 900)
-        await callback.message.edit_text(
-            f"Текущий канал: «{channel_label}». Как часто ГЕНЕРИРОВАТЬ посты?"
+        text, keyboard = _generate_interval_menu(
+            channel_label,
+            generate_interval_sec,
         )
-        await callback.message.edit_reply_markup(
-            reply_markup=generate_interval_keyboard(generate_interval_sec)
+        await callback.message.edit_text(
+            text,
+            reply_markup=keyboard,
+            parse_mode="HTML",
         )
         await callback.answer()
         return
@@ -136,12 +231,79 @@ async def choose_generate_interval(
         await callback.answer()
         return
 
+    if action == "custom":
+        await state.set_state(
+            SettingsStates.choosing_generate_interval_custom
+        )
+        await callback.message.answer(
+            "Пришли интервал генерации в минутах "
+            f"({GENERATE_INTERVAL_MIN_MINUTES}–"
+            f"{GENERATE_INTERVAL_MAX_MINUTES}). "
+            "Максимум — 24 часа.",
+            reply_markup=exit_keyboard(),
+        )
+        await callback.answer()
+        return
+
     seconds = int(action)
+    if not (
+        GENERATE_INTERVAL_MIN_SECONDS
+        <= seconds
+        <= GENERATE_INTERVAL_MAX_SECONDS
+    ):
+        await callback.answer("Некорректный интервал", show_alert=True)
+        return
     await state.update_data(generate_interval_sec=seconds)
-    await callback.message.edit_reply_markup(
-        reply_markup=generate_interval_keyboard(seconds)
+    text, keyboard = _generate_interval_menu(channel_label, seconds)
+    await callback.message.edit_text(
+        text,
+        reply_markup=keyboard,
+        parse_mode="HTML",
     )
     await callback.answer()
+
+
+@router.message(SettingsStates.choosing_generate_interval_custom)
+async def receive_generate_interval_custom(
+    message: types.Message,
+    state: FSMContext,
+) -> None:
+    text = (message.text or "").strip()
+    if not text.isdigit():
+        await message.answer(
+            "Нужно целое число минут от "
+            f"{GENERATE_INTERVAL_MIN_MINUTES} до "
+            f"{GENERATE_INTERVAL_MAX_MINUTES}.",
+            reply_markup=exit_keyboard(),
+        )
+        return
+
+    minutes = int(text)
+    if not (
+        GENERATE_INTERVAL_MIN_MINUTES
+        <= minutes
+        <= GENERATE_INTERVAL_MAX_MINUTES
+    ):
+        await message.answer(
+            "Интервал должен быть от "
+            f"{GENERATE_INTERVAL_MIN_MINUTES} минут до 24 часов "
+            f"({GENERATE_INTERVAL_MAX_MINUTES} минут).",
+            reply_markup=exit_keyboard(),
+        )
+        return
+
+    seconds = minutes * 60
+    data = await state.get_data()
+    channel_label = data.get("channel_label", "текущий канал")
+    await state.update_data(generate_interval_sec=seconds)
+    await state.set_state(SettingsStates.choosing_generate_interval)
+
+    text, keyboard = _generate_interval_menu(channel_label, seconds)
+    await message.answer(
+        text,
+        reply_markup=keyboard,
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(
@@ -179,10 +341,12 @@ async def choose_mode(callback: types.CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     channel_label = data.get("channel_label", "текущий канал")
     await state.set_state(SettingsStates.choosing_quiet)
+    text, keyboard = _quiet_menu(channel_label, data)
     await callback.message.edit_text(
-        f"Текущий канал: «{channel_label}». Включать тихие часы (не публиковать)?"
+        text,
+        reply_markup=keyboard,
+        parse_mode="HTML",
     )
-    await callback.message.edit_reply_markup(reply_markup=quiet_keyboard())
     await callback.answer()
 
 
@@ -192,33 +356,105 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
     data = await state.get_data()
     channel_label = data.get("channel_label", "текущий канал")
 
+    if option == "done":
+        await state.set_state(SettingsStates.choosing_source_links)
+        show_source_links = 1 if data.get("show_source_links") else 0
+        await callback.message.edit_text(
+            f"Текущий канал: «{channel_label}». "
+            "Показывать внизу поста ссылку на источник?\n"
+            f"Сейчас: {_source_links_label(show_source_links)}",
+            reply_markup=source_links_keyboard(show_source_links),
+        )
+        await callback.answer()
+        return
+
+    if option == "custom":
+        await state.set_state(SettingsStates.choosing_quiet_custom)
+        await callback.message.answer(
+            "Пришли тихие часы в формате ЧЧ:ММ–ЧЧ:ММ, "
+            "например 22:30–07:00.",
+            reply_markup=exit_keyboard(),
+        )
+        await callback.answer()
+        return
+
     quiet_enabled = 0
     quiet_from = None
     quiet_to = None
-    if option == "2308":
+    preset = QUIET_PRESETS.get(option)
+    if preset is not None:
         quiet_enabled = 1
-        quiet_from = time(23, 0)
-        quiet_to = time(8, 0)
-    elif option == "0007":
-        quiet_enabled = 1
-        quiet_from = time(0, 0)
-        quiet_to = time(7, 0)
+        quiet_from, quiet_to = preset
     await state.update_data(
         quiet_enabled=quiet_enabled,
         quiet_from=quiet_from.isoformat() if quiet_from else None,
         quiet_to=quiet_to.isoformat() if quiet_to else None,
     )
-    await state.set_state(SettingsStates.choosing_source_links)
-    show_source_links = 1 if data.get("show_source_links") else 0
+    await state.set_state(SettingsStates.choosing_quiet)
+    updated = await state.get_data()
+    text, keyboard = _quiet_menu(channel_label, updated)
     await callback.message.edit_text(
-        f"Текущий канал: «{channel_label}». "
-        "Показывать внизу поста ссылку на источник?\n"
-        f"Сейчас: {_source_links_label(show_source_links)}"
-    )
-    await callback.message.edit_reply_markup(
-        reply_markup=source_links_keyboard(show_source_links)
+        text,
+        reply_markup=keyboard,
+        parse_mode="HTML",
     )
     await callback.answer()
+
+
+@router.message(SettingsStates.choosing_quiet_custom)
+async def receive_quiet_custom(
+    message: types.Message,
+    state: FSMContext,
+) -> None:
+    text = (message.text or "").strip()
+    match = QUIET_TIME_RE.match(text)
+    if match is None:
+        await message.answer(
+            "Нужен интервал в формате ЧЧ:ММ–ЧЧ:ММ, "
+            "например 22:30–07:00.",
+            reply_markup=exit_keyboard(),
+        )
+        return
+
+    start_hour, start_minute, end_hour, end_minute = (
+        int(value) for value in match.groups()
+    )
+    if not (
+        0 <= start_hour <= 23
+        and 0 <= start_minute <= 59
+        and 0 <= end_hour <= 23
+        and 0 <= end_minute <= 59
+    ):
+        await message.answer(
+            "Проверь время: часы должны быть 00–23, минуты 00–59.",
+            reply_markup=exit_keyboard(),
+        )
+        return
+
+    quiet_from = time(start_hour, start_minute)
+    quiet_to = time(end_hour, end_minute)
+    if quiet_from == quiet_to:
+        await message.answer(
+            "Начало и конец тихих часов не должны совпадать.",
+            reply_markup=exit_keyboard(),
+        )
+        return
+
+    data = await state.get_data()
+    channel_label = data.get("channel_label", "текущий канал")
+    await state.update_data(
+        quiet_enabled=1,
+        quiet_from=quiet_from.isoformat(),
+        quiet_to=quiet_to.isoformat(),
+    )
+    await state.set_state(SettingsStates.choosing_quiet)
+    updated = await state.get_data()
+    text, keyboard = _quiet_menu(channel_label, updated)
+    await message.answer(
+        text,
+        reply_markup=keyboard,
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(
@@ -328,6 +564,8 @@ async def finish_source_links(
     await state.clear()
     await callback.message.edit_text(
         f"Настройка канала «{channel_label}» завершена ✅ "
+        f"Сбор: {_format_interval(collect_interval_sec)}, "
+        f"генерация: {_format_interval(generate_interval_sec)}. "
         f"Режим: {mode}{batch_label}, {quiet_label}, "
         f"ссылки: {links_label}. "
         "Воркер скоро начнёт сбор и генерацию по выбранным темам."

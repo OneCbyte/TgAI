@@ -1,6 +1,22 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
+EXIT_CALLBACK = "menu:exit"
+
+
+def menu_exit_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton(text="✖️ Выход", callback_data=EXIT_CALLBACK)
+
+
+def _with_exit(rows) -> InlineKeyboardMarkup:
+    rows.append([menu_exit_button()])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def exit_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[menu_exit_button()]])
+
+
 def topics_keyboard(
     selected_codes: set[str],
     topics: list,
@@ -17,14 +33,17 @@ def topics_keyboard(
     rows.append(
         [InlineKeyboardButton(text="Готово ➡️", callback_data="topics:done")]
     )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _with_exit(rows)
 
 
 def _interval_keyboard(
     prefix: str,
     current: int,
     options: tuple[tuple[str, int], ...],
+    *,
+    allow_custom: bool = False,
 ) -> InlineKeyboardMarkup:
+    preset_seconds = {seconds for _, seconds in options}
     rows = [
         [
             InlineKeyboardButton(
@@ -34,6 +53,19 @@ def _interval_keyboard(
         ]
         for label, seconds in options
     ]
+    if allow_custom:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=(
+                        "✅ Свой…"
+                        if current not in preset_seconds
+                        else "Свой…"
+                    ),
+                    callback_data=f"{prefix}:custom",
+                )
+            ]
+        )
     rows.append(
         [
             InlineKeyboardButton(
@@ -42,7 +74,7 @@ def _interval_keyboard(
             )
         ]
     )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _with_exit(rows)
 
 
 def collect_interval_keyboard(current: int) -> InlineKeyboardMarkup:
@@ -69,10 +101,8 @@ def generate_interval_keyboard(current: int) -> InlineKeyboardMarkup:
             ("5 мин", 300),
             ("15 мин", 900),
             ("30 мин", 1800),
-            ("60 мин", 3600),
-            ("2 часа", 7200),
-            ("6 часов", 21600),
         ),
+        allow_custom=True,
     )
 
 
@@ -89,7 +119,7 @@ def generate_batch_keyboard(current: int) -> InlineKeyboardMarkup:
     rows.append(
         [InlineKeyboardButton(text="Далее ➡️", callback_data="gbatch:done")]
     )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _with_exit(rows)
 
 
 def mode_keyboard() -> InlineKeyboardMarkup:
@@ -107,31 +137,50 @@ def mode_keyboard() -> InlineKeyboardMarkup:
                     callback_data="mode:auto",
                 )
             ],
+            [menu_exit_button()],
         ]
     )
 
 
-def quiet_keyboard() -> InlineKeyboardMarkup:
+def quiet_keyboard(current: str | None = None) -> InlineKeyboardMarkup:
+    def label(text: str, value: str) -> str:
+        if current is None:
+            return text
+        return ("✅ " if current == value else " ") + text
+
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🔔 Не нужны",
+                    text=label("🔔 Не нужны", "off"),
                     callback_data="quiet:off",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🌙 23:00–08:00",
+                    text=label("🌙 23:00–08:00", "2308"),
                     callback_data="quiet:2308",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🌙 00:00–07:00",
+                    text=label("🌙 00:00–07:00", "0007"),
                     callback_data="quiet:0007",
                 )
             ],
+            [
+                InlineKeyboardButton(
+                    text=label("🌙 Свой…", "custom"),
+                    callback_data="quiet:custom",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Далее ➡️",
+                    callback_data="quiet:done",
+                )
+            ],
+            [menu_exit_button()],
         ]
     )
 
@@ -156,6 +205,7 @@ def source_links_keyboard(show_source_links: int) -> InlineKeyboardMarkup:
                     callback_data="slinks:done",
                 )
             ],
+            [menu_exit_button()],
         ]
     )
 
@@ -174,6 +224,7 @@ def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKey
                 )
             ]
         )
+    rows.append([menu_exit_button()])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -198,6 +249,7 @@ def notification_settings_keyboard(
                     callback_data=f"notify:toggle:{channel_id}:publications",
                 )
             ],
+            [menu_exit_button()],
         ]
     )
 
@@ -256,7 +308,7 @@ def length_keyboard(current: str, has_custom: bool) -> InlineKeyboardMarkup:
                 )
             ]
         )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _with_exit(rows)
 
 
 def prompt_blocks_keyboard(
@@ -299,4 +351,4 @@ def prompt_blocks_keyboard(
             )
         ]
     )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return _with_exit(rows)

@@ -3,15 +3,25 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot import handlers_content, handlers_prompts, handlers_settings
+from bot import (
+    handlers_content,
+    handlers_menu,
+    handlers_prompts,
+    handlers_settings,
+)
 from bot.states import SettingsStates
 from bot.keyboards import (
+    active_channel_keyboard,
     collect_interval_keyboard,
     generate_batch_keyboard,
     generate_interval_keyboard,
     length_keyboard,
+    mode_keyboard,
+    notification_settings_keyboard,
     prompt_blocks_keyboard,
+    quiet_keyboard,
     source_links_keyboard,
+    topics_keyboard,
 )
 from db import repos
 from gen.generate import (
@@ -63,20 +73,29 @@ def test_interval_keyboards_mark_current_and_have_next():
     assert collect_texts[2] == "✅ 5 мин"
     assert sum(text.startswith("✅") for text in collect_texts) == 1
     assert collect.inline_keyboard[2][0].callback_data == "cint:300"
-    assert collect.inline_keyboard[-1][0].text == "Далее ➡️"
-    assert collect.inline_keyboard[-1][0].callback_data == "cint:done"
+    assert collect.inline_keyboard[-2][0].text == "Далее ➡️"
+    assert collect.inline_keyboard[-2][0].callback_data == "cint:done"
+    assert collect.inline_keyboard[-1][0].callback_data == "menu:exit"
 
     generate = generate_interval_keyboard(1800)
     generate_texts = [row[0].text for row in generate.inline_keyboard]
     assert generate_texts[3] == "✅ 30 мин"
     assert sum(text.startswith("✅") for text in generate_texts) == 1
     assert generate.inline_keyboard[3][0].callback_data == "gint:1800"
-    assert generate.inline_keyboard[-1][0].text == "Далее ➡️"
-    assert generate.inline_keyboard[-1][0].callback_data == "gint:done"
+    assert generate.inline_keyboard[4][0].text == "Свой…"
+    assert generate.inline_keyboard[4][0].callback_data == "gint:custom"
+    assert generate.inline_keyboard[-2][0].text == "Далее ➡️"
+    assert generate.inline_keyboard[-2][0].callback_data == "gint:done"
+    assert generate.inline_keyboard[-1][0].callback_data == "menu:exit"
 
     fast = generate_interval_keyboard(120)
     assert fast.inline_keyboard[0][0].text == "✅ 2 мин"
     assert fast.inline_keyboard[0][0].callback_data == "gint:120"
+
+    custom = generate_interval_keyboard(600)
+    custom_texts = [row[0].text for row in custom.inline_keyboard]
+    assert "✅ Свой…" in custom_texts
+    assert sum(text.startswith("✅") for text in custom_texts) == 1
 
 
 class FakeSettingsState:
@@ -113,6 +132,219 @@ async def test_settings_generation_interval_advances_to_batch():
 
 
 @pytest.mark.asyncio
+async def test_settings_generation_interval_custom_flow():
+    state = FakeSettingsState({"channel_label": "Test"})
+    callback = _callback("gint:custom", 1)
+
+    await handlers_settings.choose_generate_interval(callback, state)
+
+    assert state.state == SettingsStates.choosing_generate_interval_custom
+    prompt = callback.message.answer.await_args.args[0]
+    assert "в минутах" in prompt
+    assert "24 часа" in prompt
+    assert "menu:exit" in _callbacks(
+        callback.message.answer.await_args.kwargs["reply_markup"]
+    )
+
+    message = SimpleNamespace(
+        text="10",
+        from_user=SimpleNamespace(id=1, username=None, first_name="A"),
+        chat=SimpleNamespace(id=1),
+        answer=AsyncMock(),
+    )
+    await handlers_settings.receive_generate_interval_custom(message, state)
+
+    assert state.data["generate_interval_sec"] == 600
+    assert state.state == SettingsStates.choosing_generate_interval
+    text = message.answer.await_args.args[0]
+    assert "<blockquote>10 мин</blockquote>" in text
+    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
+    keyboard = message.answer.await_args.kwargs["reply_markup"]
+    assert any(
+        row[0].text == "✅ Свой…" for row in keyboard.inline_keyboard
+    )
+
+
+@pytest.mark.asyncio
+async def test_settings_generation_interval_custom_rejects_over_24h():
+    state = FakeSettingsState(
+        {
+            "channel_label": "Test",
+            "generate_interval_sec": 900,
+        }
+    )
+    state.state = SettingsStates.choosing_generate_interval_custom
+    message = SimpleNamespace(
+        text="1441",
+        from_user=SimpleNamespace(id=1, username=None, first_name="A"),
+        chat=SimpleNamespace(id=1),
+        answer=AsyncMock(),
+    )
+
+    await handlers_settings.receive_generate_interval_custom(message, state)
+
+    assert state.data["generate_interval_sec"] == 900
+    assert state.state == SettingsStates.choosing_generate_interval_custom
+    assert "24 часов" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_settings_generation_interval_preset_clears_custom_quote():
+    state = FakeSettingsState(
+        {
+            "channel_label": "Test",
+            "generate_interval_sec": 600,
+        }
+    )
+
+    callback = _callback("gint:300", 1)
+    await handlers_settings.choose_generate_interval(callback, state)
+
+    assert state.data["generate_interval_sec"] == 300
+    text = callback.message.edit_text.await_args.args[0]
+    assert "<blockquote>" not in text
+    keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
+    assert any(
+        row[0].text == "✅ 5 мин" for row in keyboard.inline_keyboard
+    )
+
+
+def test_quiet_keyboard_marks_current_and_has_custom():
+    keyboard = quiet_keyboard("custom")
+    texts = [row[0].text for row in keyboard.inline_keyboard]
+    assert "✅ 🌙 Свой…" in texts
+    assert "✅ 🔔 Не нужны" not in texts
+    assert keyboard.inline_keyboard[3][0].callback_data == "quiet:custom"
+    assert keyboard.inline_keyboard[-2][0].text == "Далее ➡️"
+    assert keyboard.inline_keyboard[-2][0].callback_data == "quiet:done"
+    assert keyboard.inline_keyboard[-1][0].callback_data == "menu:exit"
+
+    preset = quiet_keyboard("2308")
+    preset_texts = [row[0].text for row in preset.inline_keyboard]
+    assert "✅ 🌙 23:00–08:00" in preset_texts
+
+
+def test_quiet_menu_quotes_custom_range_only():
+    custom_text, custom_keyboard = handlers_settings._quiet_menu(
+        "Test",
+        {
+            "quiet_enabled": 1,
+            "quiet_from": "22:30:00",
+            "quiet_to": "07:00:00",
+        },
+    )
+    assert "<blockquote>22:30–07:00</blockquote>" in custom_text
+    assert any(
+        row[0].text == "✅ 🌙 Свой…"
+        for row in custom_keyboard.inline_keyboard
+    )
+
+    preset_text, preset_keyboard = handlers_settings._quiet_menu(
+        "Test",
+        {
+            "quiet_enabled": 1,
+            "quiet_from": "23:00:00",
+            "quiet_to": "08:00:00",
+        },
+    )
+    assert "<blockquote>" not in preset_text
+    assert any(
+        row[0].text == "✅ 🌙 23:00–08:00"
+        for row in preset_keyboard.inline_keyboard
+    )
+
+
+@pytest.mark.asyncio
+async def test_settings_quiet_custom_flow():
+    state = FakeSettingsState(
+        {
+            "channel_label": "Test",
+            "quiet_enabled": 0,
+            "quiet_from": None,
+            "quiet_to": None,
+        }
+    )
+    callback = _callback("quiet:custom", 1)
+
+    await handlers_settings.choose_quiet(callback, state)
+
+    assert state.state == SettingsStates.choosing_quiet_custom
+    prompt = callback.message.answer.await_args.args[0]
+    assert "ЧЧ:ММ–ЧЧ:ММ" in prompt
+    assert "menu:exit" in _callbacks(
+        callback.message.answer.await_args.kwargs["reply_markup"]
+    )
+
+    message = SimpleNamespace(
+        text="22:30-07:30",
+        from_user=SimpleNamespace(id=1, username=None, first_name="A"),
+        chat=SimpleNamespace(id=1),
+        answer=AsyncMock(),
+    )
+    await handlers_settings.receive_quiet_custom(message, state)
+
+    assert state.data["quiet_enabled"] == 1
+    assert state.data["quiet_from"] == "22:30:00"
+    assert state.data["quiet_to"] == "07:30:00"
+    assert state.state == SettingsStates.choosing_quiet
+    text = message.answer.await_args.args[0]
+    assert "<blockquote>22:30–07:30</blockquote>" in text
+    keyboard = message.answer.await_args.kwargs["reply_markup"]
+    assert any(
+        row[0].text == "✅ 🌙 Свой…" for row in keyboard.inline_keyboard
+    )
+
+
+@pytest.mark.asyncio
+async def test_settings_quiet_custom_rejects_equal_times():
+    state = FakeSettingsState({"channel_label": "Test"})
+    state.state = SettingsStates.choosing_quiet_custom
+    message = SimpleNamespace(
+        text="07:00-07:00",
+        from_user=SimpleNamespace(id=1, username=None, first_name="A"),
+        chat=SimpleNamespace(id=1),
+        answer=AsyncMock(),
+    )
+
+    await handlers_settings.receive_quiet_custom(message, state)
+
+    assert state.state == SettingsStates.choosing_quiet_custom
+    assert "не должны совпадать" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_settings_quiet_preset_then_done():
+    state = FakeSettingsState(
+        {
+            "channel_label": "Test",
+            "quiet_enabled": 0,
+            "quiet_from": None,
+            "quiet_to": None,
+            "show_source_links": 0,
+        }
+    )
+    callback = _callback("quiet:2308", 1)
+
+    await handlers_settings.choose_quiet(callback, state)
+
+    assert state.data["quiet_enabled"] == 1
+    assert state.data["quiet_from"] == "23:00:00"
+    assert state.data["quiet_to"] == "08:00:00"
+    assert state.state == SettingsStates.choosing_quiet
+    keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
+    assert any(
+        row[0].text == "✅ 🌙 23:00–08:00"
+        for row in keyboard.inline_keyboard
+    )
+
+    callback = _callback("quiet:done", 1)
+    await handlers_settings.choose_quiet(callback, state)
+
+    assert state.state == SettingsStates.choosing_source_links
+    assert callback.message.edit_text.await_args.kwargs["reply_markup"]
+
+
+@pytest.mark.asyncio
 async def test_settings_batch_selection_then_mode():
     state = FakeSettingsState({"channel_label": "Test"})
 
@@ -133,8 +365,9 @@ def test_generate_batch_keyboard_marks_current_and_has_next():
     assert texts[2] == "✅ 3"
     assert sum(text.startswith("✅") for text in texts) == 1
     assert keyboard.inline_keyboard[2][0].callback_data == "gbatch:3"
-    assert keyboard.inline_keyboard[-1][0].text == "Далее ➡️"
-    assert keyboard.inline_keyboard[-1][0].callback_data == "gbatch:done"
+    assert keyboard.inline_keyboard[-2][0].text == "Далее ➡️"
+    assert keyboard.inline_keyboard[-2][0].callback_data == "gbatch:done"
+    assert keyboard.inline_keyboard[-1][0].callback_data == "menu:exit"
 
 
 def test_prompt_blocks_keyboard_marks_selected_and_custom_delete():
@@ -161,10 +394,55 @@ def test_source_links_keyboard_is_toggle_plus_done():
     assert off.inline_keyboard[0][0].callback_data == "slinks:toggle"
     assert off.inline_keyboard[1][0].text == "Готово ➡️"
     assert off.inline_keyboard[1][0].callback_data == "slinks:done"
+    assert off.inline_keyboard[2][0].callback_data == "menu:exit"
 
     on = source_links_keyboard(1)
     assert on.inline_keyboard[0][0].text == "❌ Не показывать"
     assert on.inline_keyboard[0][0].callback_data == "slinks:toggle"
+
+
+def test_all_menu_keyboards_have_exit_button():
+    blocks = [
+        SimpleNamespace(id=1, title="Новостной", is_system=1),
+    ]
+    keyboards = [
+        topics_keyboard(
+            set(),
+            [SimpleNamespace(code="russia", name_ru="Россия")],
+        ),
+        collect_interval_keyboard(60),
+        generate_interval_keyboard(900),
+        generate_batch_keyboard(3),
+        mode_keyboard(),
+        quiet_keyboard("off"),
+        source_links_keyboard(0),
+        active_channel_keyboard(
+            [SimpleNamespace(id=1, title="Test", username="test")],
+            1,
+        ),
+        notification_settings_keyboard(0, 0, 1),
+        length_keyboard("medium", False),
+        prompt_blocks_keyboard("style", blocks, blocks[0]),
+    ]
+
+    for keyboard in keyboards:
+        callbacks = _callbacks(keyboard)
+        assert "menu:exit" in callbacks
+        assert keyboard.inline_keyboard[-1][0].text == "✖️ Выход"
+
+
+@pytest.mark.asyncio
+async def test_menu_exit_closes_and_clears_state():
+    state = AsyncMock()
+    callback = _callback("menu:exit", 1)
+
+    await handlers_menu.close_menu(callback, state)
+
+    state.clear.assert_awaited_once()
+    callback.message.edit_text.assert_awaited_once_with(
+        "Меню закрыто. Открыть снова: /start."
+    )
+    callback.answer.assert_awaited_once_with("Меню закрыто")
 
 
 def test_resolve_max_chars():

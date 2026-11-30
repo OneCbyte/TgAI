@@ -589,6 +589,13 @@ async def save_settings(
     clear_post_style_prompt: bool = False,
     clear_post_emotion_prompt: bool = False,
 ) -> None:
+    if generate_interval_sec is not None and not (
+        120 <= generate_interval_sec <= 86400
+    ):
+        raise ValueError(
+            "generate_interval_sec must be between 120 and 86400 seconds"
+        )
+
     settings_values = {
         "mode": mode,
         "collect_interval_sec": collect_interval_sec,
@@ -841,6 +848,26 @@ async def get_topic_by_code(
 ) -> m.Topic | None:
     return await session.scalar(
         select(m.Topic).where(m.Topic.code == topic_code)
+    )
+
+
+async def get_channel_primary_topic(
+    session: AsyncSession,
+    channel_id: int,
+) -> m.Topic | None:
+    topic = await session.scalar(
+        select(m.Topic)
+        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.Topic.id)
+        .where(m.ChannelTopic.channel_id == channel_id)
+        .order_by(m.Topic.sort_order, m.Topic.code)
+        .limit(1)
+    )
+    if topic is not None:
+        return topic
+    return await session.scalar(
+        select(m.Topic)
+        .order_by(m.Topic.sort_order, m.Topic.code)
+        .limit(1)
     )
 
 
@@ -1204,8 +1231,8 @@ async def insert_grouped_news_source_data(
     session: AsyncSession,
     *,
     grouped_news_id: int,
-    news_item_id: int,
-    source_id: int,
+    news_item_id: int | None,
+    source_id: int | None,
     source_name: str,
     title: str,
     body: str | None,
@@ -1255,6 +1282,44 @@ async def insert_grouped_news_source(
         published_at=item.published_at,
         position=position,
     )
+
+
+async def upsert_manual_grouped_news_source(
+    session: AsyncSession,
+    grouped_news_id: int,
+    *,
+    title: str,
+    body: str,
+) -> None:
+    existing = await session.scalar(
+        select(m.GroupedNewsSource)
+        .where(
+            m.GroupedNewsSource.grouped_news_id == grouped_news_id,
+            m.GroupedNewsSource.news_item_id.is_(None),
+            m.GroupedNewsSource.source_name == "Ручной черновик",
+        )
+        .order_by(m.GroupedNewsSource.id)
+        .limit(1)
+    )
+    if existing is None:
+        session.add(
+            m.GroupedNewsSource(
+                grouped_news_id=grouped_news_id,
+                news_item_id=None,
+                source_id=None,
+                source_name="Ручной черновик",
+                title=title,
+                body=body,
+                url=None,
+                published_at=None,
+                position=0,
+                created_at=utcnow(),
+            )
+        )
+    else:
+        existing.title = title
+        existing.body = body
+    await session.flush()
 
 
 async def get_ripe_topics(session: AsyncSession) -> list[str]:
@@ -1717,6 +1782,7 @@ async def update_draft_cas(
     image_file_id: str | None = None,
     image_file_ids: list[str] | None = None,
     image_urls: list[str] | None = None,
+    generation_meta: dict | None = None,
 ) -> bool:
     values: dict[str, Any] = {
         "version": m.Draft.version + 1,
@@ -1724,6 +1790,8 @@ async def update_draft_cas(
     }
     if text is not None:
         values["text"] = text
+    if generation_meta is not None:
+        values["generation_meta"] = generation_meta
     if image_file_ids is not None:
         normalized_file_ids = list(dict.fromkeys(image_file_ids))
         values["image_file_ids"] = normalized_file_ids or None
@@ -1740,6 +1808,22 @@ async def update_draft_cas(
         update(m.Draft)
         .where(m.Draft.id == draft_id, m.Draft.status == "pending")
         .values(**values)
+    )
+    return result.rowcount == 1
+
+
+async def link_draft_to_grouped_news(
+    session: AsyncSession,
+    draft_id: int,
+    grouped_news_id: int,
+) -> bool:
+    result = await session.execute(
+        update(m.Draft)
+        .where(m.Draft.id == draft_id, m.Draft.status == "pending")
+        .values(
+            grouped_news_id=grouped_news_id,
+            updated_at=utcnow(),
+        )
     )
     return result.rowcount == 1
 
@@ -2080,6 +2164,7 @@ __all__ = [
     "set_channel_prompt_block",
     "set_channel_topics",
     "get_channel_topic_codes",
+    "get_channel_primary_topic",
     "get_topic_by_code",
     "get_active_topics",
     "TOPIC_ALIASES",
@@ -2102,6 +2187,7 @@ __all__ = [
     "insert_grouped_news",
     "insert_grouped_news_source",
     "insert_grouped_news_source_data",
+    "upsert_manual_grouped_news_source",
     "attach_items_to_group",
     "get_ripe_topics",
     "update_topic_last_collected",
@@ -2126,6 +2212,7 @@ __all__ = [
     "approve_draft_cas",
     "reject_draft_cas",
     "update_draft_cas",
+    "link_draft_to_grouped_news",
     "set_draft_status",
     "expire_pending_drafts",
     "get_publication_by_draft",

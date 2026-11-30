@@ -46,6 +46,49 @@ async def test_preview_single_photo_sends_photo(session_factory, make_channel, m
     assert kwargs["photo"] == "file-1"
     assert "hello text" in kwargs["caption"]
     assert kwargs["reply_markup"] is not None
+    callbacks = [
+        button.callback_data
+        for row in kwargs["reply_markup"].inline_keyboard
+        for button in row
+    ]
+    assert f"draft:stylize:{draft_id}" in callbacks
+
+
+@pytest.mark.asyncio
+async def test_preview_generated_draft_has_no_stylize_button(
+    session_factory,
+    make_channel,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=910003, tg_channel_id=-100910000003
+        )
+        draft_id = await repos.create_draft(
+            session,
+            channel.id,
+            None,
+            "generated text",
+            source="generated",
+        )
+        await session.commit()
+        label = channel.title
+
+    async with session_factory() as session:
+        sent = await previews.fanout_draft_preview(
+            mock_bot, session, draft_id, "generated text", 1, label
+        )
+        await session.commit()
+
+    assert sent == 1
+    callbacks = [
+        button.callback_data
+        for row in mock_bot.send_message.await_args.kwargs[
+            "reply_markup"
+        ].inline_keyboard
+        for button in row
+    ]
+    assert all(not callback.startswith("draft:stylize:") for callback in callbacks)
 
 
 @pytest.mark.asyncio

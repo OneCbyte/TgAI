@@ -9,6 +9,8 @@ from aiogram.fsm.context import FSMContext
 from bot.deps import session_factory
 from bot.keyboards import (
     active_channel_keyboard,
+    exit_keyboard,
+    menu_exit_button,
     notification_settings_keyboard,
     topics_keyboard,
 )
@@ -62,6 +64,7 @@ def _unlink_keyboard(channels: list) -> types.InlineKeyboardMarkup:
                 )
             ]
         )
+    rows.append([menu_exit_button()])
     return types.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -98,6 +101,23 @@ async def _start_settings(
             if channel_settings is not None
             else 5
         )
+        quiet_enabled = (
+            channel_settings.quiet_enabled
+            if channel_settings is not None
+            else 0
+        )
+        quiet_from = (
+            channel_settings.quiet_from.isoformat()
+            if channel_settings is not None
+            and channel_settings.quiet_from is not None
+            else None
+        )
+        quiet_to = (
+            channel_settings.quiet_to.isoformat()
+            if channel_settings is not None
+            and channel_settings.quiet_to is not None
+            else None
+        )
         await session.commit()
 
     await state.update_data(
@@ -107,6 +127,9 @@ async def _start_settings(
         collect_interval_sec=collect_interval_sec,
         generate_interval_sec=generate_interval_sec,
         generate_batch_size=generate_batch_size,
+        quiet_enabled=quiet_enabled,
+        quiet_from=quiet_from,
+        quiet_to=quiet_to,
         show_source_links=(
             channel_settings.show_source_links
             if channel_settings is not None
@@ -257,7 +280,8 @@ async def cmd_connect(
     await state.set_state(ConnectStates.waiting_username)
     await message.answer(
         f"Сначала добавь {bot_label} администратором канала с правом публикации сообщений, "
-        "затем пришли @username ПУБЛИЧНОГО канала."
+        "затем пришли @username ПУБЛИЧНОГО канала.",
+        reply_markup=exit_keyboard(),
     )
 
 
@@ -651,7 +675,8 @@ async def select_channel_to_unlink(
     await callback.message.answer(
         f"Для подтверждения отключения канала «{channel.title or channel.username}» "
         f"пришли его username ({channel.username}) или публичную ссылку t.me. "
-        "Если username не совпадёт, сценарий завершится — запусти /unlink заново."
+        "Если username не совпадёт, сценарий завершится — запусти /unlink заново.",
+        reply_markup=exit_keyboard(),
     )
     await callback.answer()
 

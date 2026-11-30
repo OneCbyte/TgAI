@@ -60,7 +60,7 @@ entity "channel_settings" as settings {
 channel_id : BIGINT UNSIGNED <<PK, FK channels>>
 mode : ENUM('manual','auto') = 'manual'
 collect_interval_sec : INT UNSIGNED = 60  [CHECK >= 30]
-generate_interval_sec : INT UNSIGNED = 900  [CHECK >= 120]
+generate_interval_sec : INT UNSIGNED = 900  [CHECK 120..86400]
 generate_batch_size : TINYINT UNSIGNED = 5  [CHECK 1..10]
 quiet_enabled : TINYINT(1) = 0
 quiet_from : TIME NULL

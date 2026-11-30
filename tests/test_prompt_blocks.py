@@ -25,6 +25,7 @@ async def test_prompt_blocks_list_and_selection(
             "news",
             "digest",
             "mixed",
+            "kids_tv",
         }
 
         custom_id = await repos.create_custom_prompt_block(

@@ -278,6 +278,10 @@ class ChannelSetting(TimestampMixin, Base):
             name="ck_channel_settings_generate_interval_min",
         ),
         CheckConstraint(
+            "generate_interval_sec <= 86400",
+            name="ck_channel_settings_generate_interval_max",
+        ),
+        CheckConstraint(
             "generate_batch_size BETWEEN 1 AND 10",
             name="ck_channel_settings_generate_batch_size",
         ),

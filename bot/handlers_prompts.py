@@ -6,7 +6,7 @@ from aiogram.fsm.context import FSMContext
 
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
-from bot.keyboards import prompt_blocks_keyboard
+from bot.keyboards import exit_keyboard, prompt_blocks_keyboard
 from bot.render import trim_plain, utf16_len
 from bot.states import ContentStates
 from db import repos
@@ -137,7 +137,8 @@ async def handle_prompt_block(
         )
         await callback.message.answer(
             "Пришли название своего варианта "
-            f"(до {TITLE_MAX} символов):"
+            f"(до {TITLE_MAX} символов):",
+            reply_markup=exit_keyboard(),
         )
         await callback.answer()
         return
@@ -232,14 +233,16 @@ async def receive_block_title(
     title = (message.text or "").strip()
     if not title or len(title) > TITLE_MAX:
         await message.answer(
-            f"Нужно название от 1 до {TITLE_MAX} символов."
+            f"Нужно название от 1 до {TITLE_MAX} символов.",
+            reply_markup=exit_keyboard(),
         )
         return
     await state.update_data(block_title=title)
     await state.set_state(ContentStates.waiting_block_body)
     await message.answer(
         "Теперь пришли текст промпта "
-        f"(до {PROMPT_MAX} символов):"
+        f"(до {PROMPT_MAX} символов):",
+        reply_markup=exit_keyboard(),
     )
 
 
@@ -251,7 +254,8 @@ async def receive_block_body(
     body = (message.text or "").strip()
     if not body or len(body) > PROMPT_MAX:
         await message.answer(
-            f"Нужен текст от 1 до {PROMPT_MAX} символов."
+            f"Нужен текст от 1 до {PROMPT_MAX} символов.",
+            reply_markup=exit_keyboard(),
         )
         return
 

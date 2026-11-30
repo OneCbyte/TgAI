@@ -1,0 +1,21 @@
+# Пример содержимого prompt_blocks. Это не рантайм-файл:
+# системные блоки создаются scripts/seed_prompt_blocks.py,
+# кастомные блоки — через /style, /persona, /emotions.
+
+style:
+  code: news
+  title: Новостной
+  body: |
+    Пиши строго новостным стилем: только факты, без оценок и эмоций.
+
+persona:
+  code: correspondent
+  title: Корреспондент
+  body: |
+    Говори как корреспондент: нейтрально, по делу, с опорой на факты.
+
+emotion:
+  code: optimistic
+  title: Оптимистичный
+  body: |
+    Тон весёлый, оптимистичный.

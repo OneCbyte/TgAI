@@ -49,27 +49,57 @@ def _preview_caption(
     return f"{prefix}\n\n{body}{note}"
 
 
-async def _send_preview_photo(bot, chat_id, draft_id, caption, images):
+async def _send_preview_photo(
+    bot,
+    chat_id,
+    draft_id,
+    caption,
+    images,
+    *,
+    allow_stylize: bool = False,
+):
     return await bot.send_photo(
         chat_id=chat_id,
         photo=images[0],
         caption=caption,
         parse_mode="HTML",
-        reply_markup=draft_keyboard(draft_id),
+        reply_markup=draft_keyboard(
+            draft_id,
+            allow_stylize=allow_stylize,
+        ),
     )
 
 
-async def _send_preview_message(bot, chat_id, draft_id, preview, caption, images):
+async def _send_preview_message(
+    bot,
+    chat_id,
+    draft_id,
+    preview,
+    caption,
+    images,
+    *,
+    allow_stylize: bool = False,
+):
     if not images:
         return await bot.send_message(
             chat_id=chat_id,
             text=preview,
             parse_mode="HTML",
-            reply_markup=draft_keyboard(draft_id),
+            reply_markup=draft_keyboard(
+                draft_id,
+                allow_stylize=allow_stylize,
+            ),
             link_preview_options=NO_LINK_PREVIEW,
         )
     try:
-        return await _send_preview_photo(bot, chat_id, draft_id, caption, images)
+        return await _send_preview_photo(
+            bot,
+            chat_id,
+            draft_id,
+            caption,
+            images,
+            allow_stylize=allow_stylize,
+        )
     except Exception:
         logger.warning(
             "Не удалось отправить фото превью draft=%s; отправляю текст",
@@ -80,7 +110,10 @@ async def _send_preview_message(bot, chat_id, draft_id, preview, caption, images
             chat_id=chat_id,
             text=preview,
             parse_mode="HTML",
-            reply_markup=draft_keyboard(draft_id),
+            reply_markup=draft_keyboard(
+                draft_id,
+                allow_stylize=allow_stylize,
+            ),
             link_preview_options=NO_LINK_PREVIEW,
         )
 
@@ -106,6 +139,7 @@ async def fanout_draft_preview(
         and member["client"].tg_chat_id is not None
         and not member["client"].is_bot_blocked
     ]
+    allow_stylize = context["draft"].source == "manual"
     # End the read transaction before making Telegram API calls.
     await session.commit()
 
@@ -136,6 +170,7 @@ async def fanout_draft_preview(
                 preview,
                 caption,
                 images,
+                allow_stylize=allow_stylize,
             )
         except (TelegramBadRequest, TelegramForbiddenError) as exc:
             logger.warning(
@@ -220,6 +255,30 @@ async def close_draft_previews(
         except TelegramAPIError:
             logger.warning(
                 "Не удалось закрыть превью draft=%s chat=%s message=%s",
+                draft_id,
+                chat_id,
+                message_id,
+                exc_info=True,
+            )
+
+
+async def delete_draft_previews(
+    bot: Bot,
+    session: AsyncSession,
+    draft_id: int,
+) -> None:
+    previews = await repos.list_draft_previews(session, draft_id)
+    targets = [(preview.chat_id, preview.message_id) for preview in previews]
+    await session.commit()
+    for chat_id, message_id in targets:
+        try:
+            await bot.delete_message(
+                chat_id=chat_id,
+                message_id=message_id,
+            )
+        except TelegramAPIError:
+            logger.warning(
+                "Не удалось удалить превью draft=%s chat=%s message=%s",
                 draft_id,
                 chat_id,
                 message_id,

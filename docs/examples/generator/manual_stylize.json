@@ -1,0 +1,49 @@
+{
+  "flow": "manual_stylize",
+  "before": {
+    "draft_id": 1301,
+    "source": "manual",
+    "status": "pending",
+    "text": "ЦБ поднял ставку до 17%. Инфляция ускоряется, поэтому регулятор ужесточает политику. Следующее заседание в декабре.",
+    "grouped_news_id": null
+  },
+  "after_group_creation": {
+    "grouped_news": {
+      "id": 777,
+      "title": "ЦБ поднял ставку до 17%",
+      "topic_code": "economics",
+      "fingerprint": "sha256(economics|manual-draft-1301)"
+    },
+    "grouped_news_source": {
+      "news_item_id": null,
+      "source_id": null,
+      "source_name": "Ручной черновик",
+      "title": "ЦБ поднял ставку до 17%",
+      "body": "ЦБ поднял ставку до 17%. Инфляция ускоряется, поэтому регулятор ужесточает политику. Следующее заседание в декабре.",
+      "url": null,
+      "position": 0
+    }
+  },
+  "after_generation": {
+    "draft_id": 1301,
+    "source": "manual",
+    "status": "pending",
+    "version": 2,
+    "text": "Банк России повысил ключевую ставку до 17%. Причина — ускорение инфляции. Следующее заседание совета директоров состоится в декабре.",
+    "generation_meta": {
+      "style": {
+        "id": 1,
+        "code": "news",
+        "version": 1,
+        "is_system": 1
+      },
+      "persona": null,
+      "emotion": null,
+      "max_chars": 800,
+      "model": "deepseek-chat",
+      "source_count": 1,
+      "mode": "manual_stylize"
+    }
+  },
+  "note": "Группа создаётся и связывается с черновиком до вызова LLM, поэтому worker не создаст второй черновик. Повторное нажатие переиспользует ту же группу."
+}

@@ -17,9 +17,11 @@ class SettingsStates(StatesGroup):
     choosing_topics = State()
     choosing_collect_interval = State()
     choosing_generate_interval = State()
+    choosing_generate_interval_custom = State()
     choosing_generate_batch = State()
     choosing_mode = State()
     choosing_quiet = State()
+    choosing_quiet_custom = State()
     choosing_source_links = State()
 
 

@@ -1,10 +1,23 @@
+import logging
+
 from aiogram import Bot, F, Router, types
 from aiogram.fsm.context import FSMContext
 
 from bot.deps import get_arq, session_factory
-from bot.previews import close_draft_previews, refresh_draft_previews
+from bot.previews import (
+    close_draft_previews,
+    delete_draft_previews,
+    refresh_draft_previews,
+)
 from bot.states import EditDraft
+from config import settings
+from contracts.clusters import group_fingerprint
+from db import models as m
 from db import repos
+from gen.generate import generate_post_from_group, resolve_max_chars
+
+
+logger = logging.getLogger(__name__)
 
 
 router = Router()
@@ -49,6 +62,82 @@ def _channel_title(ctx: dict) -> str:
     return channel.title or channel.username or str(channel.id)
 
 
+def _draft_title(text: str) -> str:
+    for line in text.splitlines():
+        title = line.strip().lstrip("#").strip()
+        if title:
+            return title[:200]
+    return "Ручной пост"
+
+
+def _block_meta(block) -> dict | None:
+    if block is None:
+        return None
+    return {
+        "id": block.id,
+        "code": block.code,
+        "version": block.version,
+        "is_system": int(block.is_system),
+    }
+
+
+def _make_llm_client():
+    if settings.use_stubs:
+        from llm.mock import MockLLMClient
+
+        return MockLLMClient()
+    from llm.deepseek import DeepSeekClient
+
+    return DeepSeekClient()
+
+
+def _generation_params(selection: dict) -> tuple[dict, int]:
+    settings_row = selection["settings"]
+    style_block = selection["style"]
+    persona_block = selection["persona"]
+    emotion_block = selection["emotion"]
+
+    post_style = (
+        "custom"
+        if style_block is not None
+        else (settings_row.post_style if settings_row else "news")
+    )
+    post_style_prompt = (
+        style_block.body
+        if style_block is not None
+        else (settings_row.post_style_prompt if settings_row else None)
+    )
+    post_emotion = (
+        "custom"
+        if emotion_block is not None
+        else (settings_row.post_emotion if settings_row else "neutral")
+    )
+    post_emotion_prompt = (
+        emotion_block.body
+        if emotion_block is not None
+        else (settings_row.post_emotion_prompt if settings_row else None)
+    )
+    post_length = settings_row.post_length if settings_row else "medium"
+    post_length_custom = (
+        settings_row.post_length_custom if settings_row else None
+    )
+    max_chars = resolve_max_chars(post_length, post_length_custom)
+    return (
+        {
+            "post_length": post_length,
+            "post_length_custom": post_length_custom,
+            "post_style": post_style,
+            "post_style_prompt": post_style_prompt,
+            "post_persona_prompt": (
+                persona_block.body if persona_block is not None else None
+            ),
+            "post_emotion": post_emotion,
+            "post_emotion_prompt": post_emotion_prompt,
+        },
+        max_chars,
+    )
+
+
 @router.callback_query(F.data == "noop")
 async def handle_noop(callback: types.CallbackQuery) -> None:
     await callback.answer()
@@ -57,11 +146,6 @@ async def handle_noop(callback: types.CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("draft:approve:"))
 async def approve_draft(callback: types.CallbackQuery, bot: Bot) -> None:
     draft_id = int(callback.data.split(":")[2])
-    actor_label = (
-        f"@{callback.from_user.username}"
-        if callback.from_user.username
-        else f"ID {callback.from_user.id}"
-    )
     status_after_cas = None
     channel_title = None
     async with session_factory() as session:
@@ -114,23 +198,13 @@ async def approve_draft(callback: types.CallbackQuery, bot: Bot) -> None:
     arq = await get_arq()
     await arq.enqueue_job("publish_draft", draft_id)
     async with session_factory() as session:
-        await close_draft_previews(
-            bot,
-            session,
-            draft_id,
-            f"✅ Одобрено: {actor_label}",
-        )
+        await delete_draft_previews(bot, session, draft_id)
     await callback.answer(f"Канал «{channel_title}»: публикую…")
 
 
 @router.callback_query(F.data.startswith("draft:reject:"))
 async def reject_draft(callback: types.CallbackQuery, bot: Bot) -> None:
     draft_id = int(callback.data.split(":")[2])
-    actor_label = (
-        f"@{callback.from_user.username}"
-        if callback.from_user.username
-        else f"ID {callback.from_user.id}"
-    )
     status_after_cas = None
     channel_title = None
     async with session_factory() as session:
@@ -182,13 +256,213 @@ async def reject_draft(callback: types.CallbackQuery, bot: Bot) -> None:
         return
 
     async with session_factory() as session:
-        await close_draft_previews(
+        await delete_draft_previews(bot, session, draft_id)
+    await callback.answer(f"Канал «{channel_title}»: отклонено")
+
+
+@router.callback_query(F.data.startswith("draft:stylize:"))
+async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
+    try:
+        draft_id = int(callback.data.split(":")[2])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+
+    async with session_factory() as session:
+        ctx = await _load_accessible(
+            session,
+            draft_id,
+            callback.from_user.id,
+            callback.message.chat.id,
+            callback.from_user.username,
+            callback.from_user.first_name,
+        )
+        if ctx is None:
+            await callback.answer("Черновик не найден", show_alert=True)
+            return
+        if ctx.get("access_denied"):
+            await callback.answer(
+                f"Канал «{_channel_title(ctx)}»: нет доступа к черновику",
+                show_alert=True,
+            )
+            return
+
+        draft = ctx["draft"]
+        channel = ctx["channel"]
+        channel_title = _channel_title(ctx)
+        if draft.source != "manual":
+            await callback.answer(
+                "Стилизация доступна только для ручных черновиков",
+                show_alert=True,
+            )
+            return
+        if draft.status != "pending":
+            await callback.answer(
+                f"Канал «{channel_title}»: черновик уже обработан",
+                show_alert=True,
+            )
+            return
+
+        source_text = (draft.text or "").strip()
+        if not source_text:
+            await callback.answer(
+                "Добавь текст в черновик, чтобы применить стилизацию",
+                show_alert=True,
+            )
+            return
+
+        group_id = draft.grouped_news_id
+        if group_id is None:
+            topic = await repos.get_channel_primary_topic(session, channel.id)
+            if topic is None:
+                await callback.answer(
+                    "Не найден топик для стилизации черновика",
+                    show_alert=True,
+                )
+                return
+            title = _draft_title(source_text)
+            fingerprint = group_fingerprint(
+                topic.code,
+                [f"manual-draft-{draft_id}"],
+            )
+            group_id = await repos.insert_grouped_news(
+                session,
+                topic.code,
+                fingerprint,
+                title,
+            )
+            if group_id is None:
+                existing_group = await repos.get_grouped_news_by_fingerprint(
+                    session,
+                    fingerprint,
+                )
+                if existing_group is None:
+                    await callback.answer(
+                        "Не удалось создать группу для стилизации",
+                        show_alert=True,
+                    )
+                    return
+                group_id = existing_group.id
+            if not await repos.link_draft_to_grouped_news(
+                session,
+                draft_id,
+                group_id,
+            ):
+                await session.rollback()
+                await callback.answer(
+                    f"Канал «{channel_title}»: черновик уже обработан",
+                    show_alert=True,
+                )
+                return
+
+        group = await session.get(m.GroupedNews, group_id)
+        if group is None:
+            await session.rollback()
+            await callback.answer(
+                "Группа для стилизации не найдена",
+                show_alert=True,
+            )
+            return
+
+        title = _draft_title(source_text)
+        group.title = title
+        await repos.upsert_manual_grouped_news_source(
+            session,
+            group_id,
+            title=title,
+            body=source_text,
+        )
+        sources = await repos.get_grouped_news_sources(session, group_id)
+        if not sources:
+            await session.rollback()
+            await callback.answer(
+                "Не удалось подготовить источник для стилизации",
+                show_alert=True,
+            )
+            return
+        topic = await session.get(m.Topic, group.topic_id)
+        topic_name = topic.name_ru if topic is not None else str(group.topic_id)
+        selection = await repos.get_channel_prompt_selection(session, channel.id)
+        params, max_chars = _generation_params(selection)
+        await session.commit()
+
+    await callback.answer("🎨 Стилизую…")
+    try:
+        llm_client = _make_llm_client()
+        styled_text = await generate_post_from_group(
+            group,
+            sources,
+            topic_name,
+            llm_client,
+            **params,
+        )
+    except Exception:
+        logger.exception(
+            "manual stylize failed draft=%s channel=%s",
+            draft_id,
+            channel.id,
+        )
+        await callback.message.answer(
+            f"Канал «{channel_title}»: не удалось применить стилизацию. "
+            "Попробуй ещё раз."
+        )
+        return
+
+    if not styled_text.strip():
+        await callback.message.answer(
+            f"Канал «{channel_title}»: модель вернула пустой текст."
+        )
+        return
+
+    settings_row = selection["settings"]
+    style_block = selection["style"]
+    persona_block = selection["persona"]
+    emotion_block = selection["emotion"]
+    model = getattr(llm_client, "model", None)
+    if not isinstance(model, str):
+        model = None
+    generation_meta = {
+        "style": _block_meta(style_block)
+        or {"legacy": settings_row.post_style if settings_row else "news"},
+        "persona": _block_meta(persona_block),
+        "emotion": _block_meta(emotion_block)
+        or {
+            "legacy": (
+                settings_row.post_emotion if settings_row else "neutral"
+            )
+        },
+        "max_chars": max_chars,
+        "model": model,
+        "source_count": len(sources),
+        "mode": "manual_stylize",
+    }
+
+    async with session_factory() as session:
+        updated = await repos.update_draft_cas(
+            session,
+            draft_id,
+            text=styled_text,
+            generation_meta=generation_meta,
+        )
+        if not updated:
+            await session.rollback()
+            await callback.message.answer(
+                f"Канал «{channel_title}»: черновик уже обработан, "
+                "стилизация не сохранена."
+            )
+            return
+        await session.commit()
+        draft = await repos.get_draft(session, draft_id)
+        version = draft.version if draft is not None else 1
+        await refresh_draft_previews(
             bot,
             session,
             draft_id,
-            f"❌ Отклонено: {actor_label}",
+            text=styled_text,
+            version=version,
+            channel_title=channel_title,
         )
-    await callback.answer(f"Канал «{channel_title}»: отклонено")
+        await session.commit()
 
 
 @router.callback_query(F.data.startswith("draft:edit:"))

@@ -1,0 +1,54 @@
+{
+  "note": "Концептуальный пример входа генератора. В коде используются ORM-объекты GroupedNews и GroupedNewsSource, а не этот JSON.",
+  "group": {
+    "id": 501,
+    "title": "ЦБ повысил ключевую ставку до 17%",
+    "topic_code": "economics",
+    "topic_name": "Экономика"
+  },
+  "sources": [
+    {
+      "source_name": "Lenta.ru",
+      "title": "Центробанк повысил ключевую ставку до 17%",
+      "body": "Совет директоров Банка России принял решение повысить ключевую ставку на 1 п.п. Причина — ускорение инфляции.",
+      "url": "https://lenta.ru/news/2026/11/30/rate/",
+      "published_at": "2026-11-30T10:15:00"
+    },
+    {
+      "source_name": "РБК",
+      "title": "Банк России поднял ставку до 17%",
+      "body": "Регулятор объяснил решение необходимостью вернуть инфляцию к цели. Следующее заседание запланировано на декабрь.",
+      "url": "https://www.rbc.ru/economics/2026/11/30/rate/",
+      "published_at": "2026-11-30T10:18:00"
+    }
+  ],
+  "channel_settings": {
+    "post_length": "medium",
+    "post_length_custom": null,
+    "show_source_links": 1
+  },
+  "prompt_selection": {
+    "style": {
+      "kind": "style",
+      "code": "news",
+      "title": "Новостной",
+      "version": 1,
+      "is_system": true
+    },
+    "persona": {
+      "kind": "persona",
+      "code": "correspondent",
+      "title": "Корреспондент",
+      "version": 1,
+      "is_system": true
+    },
+    "emotion": {
+      "kind": "emotion",
+      "code": "optimistic",
+      "title": "Оптимистичный",
+      "version": 1,
+      "is_system": true
+    }
+  },
+  "effective_max_chars": 800
+}

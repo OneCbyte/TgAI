@@ -4,7 +4,7 @@ from aiogram.fsm.context import FSMContext
 
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
-from bot.keyboards import length_keyboard
+from bot.keyboards import exit_keyboard, length_keyboard
 from bot.states import ContentStates
 from db import repos
 
@@ -70,7 +70,8 @@ async def set_length(callback: types.CallbackQuery, state: FSMContext) -> None:
     if value == "custom":
         await state.set_state(ContentStates.waiting_length_custom)
         await callback.message.answer(
-            f"Пришли длину поста в символах ({LENGTH_MIN}–{LENGTH_MAX}):"
+            f"Пришли длину поста в символах ({LENGTH_MIN}–{LENGTH_MAX}):",
+            reply_markup=exit_keyboard(),
         )
         await callback.answer()
         return
@@ -97,7 +98,10 @@ async def receive_length_custom(
 ) -> None:
     text = (message.text or "").strip()
     if not text.isdigit() or not LENGTH_MIN <= int(text) <= LENGTH_MAX:
-        await message.answer(f"Нужно число от {LENGTH_MIN} до {LENGTH_MAX}.")
+        await message.answer(
+            f"Нужно число от {LENGTH_MIN} до {LENGTH_MAX}.",
+            reply_markup=exit_keyboard(),
+        )
         return
 
     async with session_factory() as session:
