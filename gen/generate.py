@@ -114,8 +114,8 @@ async def generate_post(
     post_emotion_prompt: str | None = None,
 ) -> str:
     prompt = load_prompt(prompt_id)
-    summary = cluster.summary or ""
-    facts = cluster.facts or []
+    summary = getattr(cluster, "title", None) or getattr(cluster, "summary", "") or ""
+    facts = getattr(cluster, "facts", None) or []
     facts_str = "\n".join(f"- {fact}" for fact in facts) if facts else ""
     user_content = prompt["user"].format(summary=summary, facts=facts_str)
     max_chars = resolve_max_chars(post_length, post_length_custom)

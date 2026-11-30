@@ -261,6 +261,12 @@ class ChannelSetting(TimestampMixin, Base):
         server_default="0",
         nullable=False,
     )
+    show_source_links: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
     drafts_limit: Mapped[int] = mapped_column(
         SMALLINT_UNSIGNED_AS_TINYINT,
         default=50,
@@ -331,7 +337,7 @@ class Topic(Base):
         DATETIME_3,
         nullable=True,
     )
-    last_analyzed_at: Mapped[datetime | None] = mapped_column(
+    last_grouped_at: Mapped[datetime | None] = mapped_column(
         DATETIME_3,
         nullable=True,
     )
@@ -499,7 +505,7 @@ class NewsItem(Base):
             "status",
             "published_at",
         ),
-        Index("ix_news_items_analysis_id", "analysis_id"),
+        Index("ix_news_items_grouped_news_id", "grouped_news_id"),
         Index("ix_news_items_expires_at", "expires_at"),
         Index("ix_news_items_dedup_hash", "dedup_hash"),
     )
@@ -523,6 +529,7 @@ class NewsItem(Base):
     dedup_hash: Mapped[str | None] = mapped_column(CHAR_64_ASCII_BIN, nullable=True)
     url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
+    snippet: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     body: Mapped[str | None] = mapped_column(MEDIUMTEXT, nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
@@ -531,12 +538,12 @@ class NewsItem(Base):
     fetched_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
     status: Mapped[str] = mapped_column(
-        Enum("new", "clustered", "expired", name="news_item_status"),
+        Enum("new", "grouped", "expired", name="news_item_status"),
         nullable=False,
     )
-    analysis_id: Mapped[int | None] = mapped_column(
+    grouped_news_id: Mapped[int | None] = mapped_column(
         BIGINT_UNSIGNED,
-        ForeignKey("news_analyses.id", ondelete="SET NULL"),
+        ForeignKey("grouped_news.id", ondelete="SET NULL"),
         nullable=True,
     )
 
@@ -557,16 +564,16 @@ class ImageCache(TimestampMixin, Base):
     tg_file_id: Mapped[str] = mapped_column(String(128), nullable=False)
 
 
-class NewsAnalysis(Base):
-    __tablename__ = "news_analyses"
+class GroupedNews(Base):
+    __tablename__ = "grouped_news"
     __table_args__ = (
         Index(
-            "ix_news_analyses_topic_status_created_at",
+            "ix_grouped_news_topic_status_created_at",
             "topic_id",
             "status",
             "created_at",
         ),
-        Index("ix_news_analyses_expires_at", "expires_at"),
+        Index("ix_grouped_news_expires_at", "expires_at"),
     )
 
     id: Mapped[int] = mapped_column(
@@ -584,10 +591,9 @@ class NewsAnalysis(Base):
         unique=True,
         nullable=False,
     )
-    summary: Mapped[str] = mapped_column(String(1024), nullable=False)
-    facts: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
+    title: Mapped[str] = mapped_column(String(1024), nullable=False)
     status: Mapped[str] = mapped_column(
-        Enum("fresh", "expired", name="news_analysis_status"),
+        Enum("fresh", "expired", name="grouped_news_status"),
         default="fresh",
         nullable=False,
     )
@@ -595,17 +601,17 @@ class NewsAnalysis(Base):
     expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
 
 
-class NewsOpinion(Base):
-    __tablename__ = "news_opinions"
+class GroupedNewsSource(Base):
+    __tablename__ = "grouped_news_sources"
     __table_args__ = (
         UniqueConstraint(
-            "analysis_id",
-            "position",
-            name="uq_news_opinions_analysis_position",
+            "grouped_news_id",
+            "news_item_id",
+            name="uq_grouped_news_sources_group_item",
         ),
-        Index("ix_news_opinions_analysis_id", "analysis_id"),
-        Index("ix_news_opinions_news_item_id", "news_item_id"),
-        Index("ix_news_opinions_source_id", "source_id"),
+        Index("ix_grouped_news_sources_grouped_news_id", "grouped_news_id"),
+        Index("ix_grouped_news_sources_news_item_id", "news_item_id"),
+        Index("ix_grouped_news_sources_source_id", "source_id"),
     )
 
     id: Mapped[int] = mapped_column(
@@ -613,9 +619,9 @@ class NewsOpinion(Base):
         primary_key=True,
         autoincrement=True,
     )
-    analysis_id: Mapped[int] = mapped_column(
+    grouped_news_id: Mapped[int] = mapped_column(
         BIGINT_UNSIGNED,
-        ForeignKey("news_analyses.id", ondelete="CASCADE"),
+        ForeignKey("grouped_news.id", ondelete="CASCADE"),
         nullable=False,
     )
     news_item_id: Mapped[int | None] = mapped_column(
@@ -629,12 +635,14 @@ class NewsOpinion(Base):
         nullable=True,
     )
     source_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    body: Mapped[str | None] = mapped_column(MEDIUMTEXT, nullable=True)
+    url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
     position: Mapped[int] = mapped_column(
         SMALLINT_UNSIGNED_AS_TINYINT,
         nullable=False,
     )
-    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
-    text: Mapped[str] = mapped_column(MEDIUMTEXT, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
 
 
@@ -643,8 +651,8 @@ class Draft(TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint(
             "channel_id",
-            "analysis_id",
-            name="uq_drafts_channel_analysis",
+            "grouped_news_id",
+            name="uq_drafts_channel_grouped_news",
         ),
         Index("ix_drafts_channel_status", "channel_id", "status"),
     )
@@ -659,13 +667,14 @@ class Draft(TimestampMixin, Base):
         ForeignKey("channels.id", ondelete="CASCADE"),
         nullable=False,
     )
-    analysis_id: Mapped[int | None] = mapped_column(
+    grouped_news_id: Mapped[int | None] = mapped_column(
         BIGINT_UNSIGNED,
-        ForeignKey("news_analyses.id", ondelete="SET NULL"),
+        ForeignKey("grouped_news.id", ondelete="SET NULL"),
         nullable=True,
     )
     version: Mapped[int] = mapped_column(INTEGER_UNSIGNED, default=1, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_links: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     image_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

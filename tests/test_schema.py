@@ -18,8 +18,8 @@ EXPECTED_TABLES = {
     "jobs",
     "news_items",
     "image_cache",
-    "news_analyses",
-    "news_opinions",
+    "grouped_news",
+    "grouped_news_sources",
     "drafts",
     "draft_previews",
     "publications",
@@ -48,7 +48,7 @@ async def test_key_unique_constraints(engine):
                     "drafts",
                     "publications",
                     "news_items",
-                    "news_opinions",
+                    "grouped_news_sources",
                     "source_topic_rubrics",
                     "image_cache",
                 )
@@ -58,10 +58,10 @@ async def test_key_unique_constraints(engine):
 
     assert ("channel_id", "client_id") in uniques["channel_members"]
     assert ("draft_id", "client_id") in uniques["draft_previews"]
-    assert ("channel_id", "analysis_id") in uniques["drafts"]
+    assert ("channel_id", "grouped_news_id") in uniques["drafts"]
     assert any(cols == ("draft_id",) for cols in uniques["publications"])
     assert ("source_id", "external_id") in uniques["news_items"]
-    assert ("analysis_id", "position") in uniques["news_opinions"]
+    assert ("grouped_news_id", "news_item_id") in uniques["grouped_news_sources"]
     assert ("source_id", "rubric_code") in uniques["source_topic_rubrics"]
     assert ("url_hash",) in uniques["image_cache"]
 
@@ -84,12 +84,12 @@ async def test_phase_one_columns(engine):
                 "AND COLUMN_NAME = 'sleep_enabled'"
             )
         )
-        last_analyzed_type = await conn.scalar(
+        last_grouped_type = await conn.scalar(
             text(
                 "SELECT DATA_TYPE FROM information_schema.COLUMNS "
                 "WHERE TABLE_SCHEMA = DATABASE() "
                 "AND TABLE_NAME = 'topics' "
-                "AND COLUMN_NAME = 'last_analyzed_at'"
+                "AND COLUMN_NAME = 'last_grouped_at'"
             )
         )
         display_name_type = await conn.scalar(
@@ -100,11 +100,38 @@ async def test_phase_one_columns(engine):
                 "AND COLUMN_NAME = 'display_name'"
             )
         )
+        snippet_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'news_items' "
+                "AND COLUMN_NAME = 'snippet'"
+            )
+        )
+        source_links_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'drafts' "
+                "AND COLUMN_NAME = 'source_links'"
+            )
+        )
+        show_links_default = await conn.scalar(
+            text(
+                "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'channel_settings' "
+                "AND COLUMN_NAME = 'show_source_links'"
+            )
+        )
 
     assert body_type == "mediumtext"
     assert sleep_default == "0"
-    assert last_analyzed_type == "datetime"
+    assert last_grouped_type == "datetime"
     assert display_name_type == "varchar"
+    assert snippet_type == "varchar"
+    assert source_links_type == "json"
+    assert show_links_default == "0"
 
 
 @pytest.mark.asyncio

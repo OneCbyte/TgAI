@@ -18,6 +18,7 @@ class NewsItem(BaseModel):
     topic_code: str
     url: str | None = None
     title: str
+    snippet: str | None = None
     body: str | None = None
     image_url: str | None = None
     image_urls: list[str] = Field(default_factory=list)
@@ -68,6 +69,7 @@ class NewsItem(BaseModel):
             "topic_code",
             "url",
             "title",
+            "snippet",
             "body",
             "image_url",
             "image_urls",

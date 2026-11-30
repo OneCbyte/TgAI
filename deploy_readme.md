@@ -42,6 +42,7 @@ BOT_TOKEN=ваш_токен
 PROXY_URL=
 MYSQL_DSN=mysql+aiomysql://tgai:tgai@localhost:3306/tgai
 REDIS_URL=redis://localhost:6379/0
+DEEPSEEK_API_KEY=
 USE_STUBS=1
 OPERATOR_CHAT_ID=
 ```
@@ -68,6 +69,8 @@ alembic upgrade head
 python -m scripts.seed_data
 ```
 
+Текущая голова миграций: `8c4d1e2f9a70`.
+
 `seed_data` идемпотентен: создаёт 3 источника, 13 тем (9 рубрик Lenta + «Все рубрики» + алиасы `security`/`economy`/`tech`) и 10 маппингов `source_topic_rubrics` (Lenta `bloc` 0–9). Новые топики и источники подключаются функциями `db.repos.create_topic` и `upsert_source_topic`.
 
 Для проверки сбора воркером создайте тестового клиента, канал и подписки:
@@ -90,7 +93,7 @@ python -m bot.main
 
 Откройте Telegram и отправьте боту `/start`: он покажет описание и полный список команд. Для подключения каждого публичного канала отдельно используйте `/connect`: добавьте бота администратором с правом публикации, отправьте `@username` канала или ссылку `https://t.me/username`, затем выберите темы, интервалы, режим и тихие часы. Подключённый канал сразу становится активным для вашей учётной записи; чтобы переключиться между каналами, используйте `/list`. Активный выбор хранится в `client_preferences.active_channel_id` отдельно для каждого пользователя.
 
-## 6. Запустить воркер (для сбора новостей и публикации)
+## 6. Запустить воркер
 
 Откройте второй PowerShell в `E:\TgAI`, активируйте то же окружение и запустите:
 
@@ -99,7 +102,11 @@ conda activate tgai
 arq worker.main.WorkerSettings
 ```
 
-Воркер запускает сбор при старте и далее каждые 30 секунд; генератор каналов проверяется в секунды 15 и 45; TTL-очистка выполняется раз в час; восстановление зависших публикаций (`sending` старше 15 минут) — каждые 5 минут. На канал действует Redis-lock, чтобы цикл генерации не выполнялся параллельно. Тихие часы учитываются в генерации по часовому поясу владельца (`clients.timezone`). Для сбора используется `DevSplit` с `LentaParser` (async, `type=1`, ретраи, пагинация) и наивной схемой «одна новость — один кластер». Генерация использует настройки `/length`, `/style`, `/emotions` и локальный `MockLLMClient`; публикация — отдельная ARQ-задача с кэшем `image_cache` (URL → `tg_file_id`).
+Воркер запускает сбор при старте и далее каждые 30 секунд; генератор каналов проверяется в секунды 15 и 45; TTL-очистка выполняется раз в час; восстановление зависших публикаций (`sending` старше 15 минут) — каждые 5 минут. На канал действует Redis-lock, чтобы цикл генерации не выполнялся параллельно. Тихие часы учитываются в генерации по часовому поясу владельца (`clients.timezone`).
+
+Сейчас для сбора используется `DevSplit` с `LentaParser` (async, `type=1`, ретраи, пагинация) и fallback-схемой «одна новость — одна `grouped_news`». При создании группы источник копируется в `grouped_news_sources` (`title`, `body`, `url`). Полноценный `split/grouping.py` с группировкой по заголовку и инкрементальным пополнением — следующий этап.
+
+Генерация использует настройки `/length`, `/style`, `/emotions` и локальный `MockLLMClient`; промпт со всеми источниками группы — следующий этап. Публикация — отдельная ARQ-задача с кэшем `image_cache` (URL → `tg_file_id`).
 
 ### Команды и сценарии в Telegram
 
@@ -117,6 +124,8 @@ arq worker.main.WorkerSettings
 - `/members` — список участников активного канала (владелец).
 - `/unlink` — выбрать канал: владелец отключает его, администратор выходит. Для публичного канала нужно подтвердить действие отправкой username (`@name`) или публичной ссылки `t.me`.
 
+`/sleep` и переключатель `show_source_links` в `/settings` (`⬜ Пусто` / `✅ Галочка`) появятся на следующих этапах. Поля в схеме уже подготовлены: `channel_settings.sleep_enabled`, `channel_settings.show_source_links`, `drafts.source_links`.
+
 Роль хранится отдельно для каждого членства (`channel_members.role`): `owner` управляет настройками и участниками, `admin` создаёт и согласует черновики. Владелец создаёт одноразовую ссылку командой `/invite`; приглашённый открывает её и нажимает `/start`, после чего получает роль `admin`. Команды управления каналом применяются к активному каналу пользователя.
 
 В режиме `manual` участники с `notify_approvals=1` получают превью с кнопками Approve/Reject/Edit. В режиме `auto` пост после генерации ставится в очередь публикации. После публикации ручного поста уведомление всегда получает его автор, а также участники с `notify_publications=1`; для `generated`-постов уведомляются только участники с этим флагом. `/notifications` показывает и переключает оба личных флага текущего участника (команда доступна ролям `owner` и `admin`). Значения хранятся в `channel_members`; `channel_settings.notify_publications` задаёт только дефолт для новых участников.
@@ -130,6 +139,8 @@ arq worker.main.WorkerSettings
 ```powershell
 python -m scripts.collect_once russia
 ```
+
+Скрипт использует `DevSplit`: соберёт новости, создаст `grouped_news` и `grouped_news_sources` (одна новость — одна группа) и проставит `news_items.status='grouped'`.
 
 ## Остановка
 
@@ -147,6 +158,7 @@ Named volumes не удаляются этой командой, поэтому 
 - `python -m scripts.smoke_db` записывает тестовые строки в БД.
 - Для DB-команд и миграций также требуется корректный `.env`, поскольку они импортируют `config.settings`.
 - `parsers/legacy_LentaRu.py` — исходный legacy-парсер, `parsers/fallback_lenta_legacy.py` — fallback; в работе используется `parsers/lenta.py`.
+- `news_items.body` — полный текст новости, `news_items.snippet` — короткий лид до 1000 символов.
 
 ## Тесты
 
@@ -166,9 +178,9 @@ python -m pytest tests -q
 python -m pip install pytest pytest-asyncio
 ```
 
-Тесты не ходят в реальный Telegram/Lenta: сеть и бот замоканы (`AsyncMock`).
+Тесты не ходят в реальный Telegram/Lenta: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **141 passed**.
 
-## Управление MySQL и проверка регистрации
+## Управление MySQL и проверка данных
 
 Команды выполняются из корня проекта.
 
@@ -205,6 +217,38 @@ SELECT VERSION();
 SHOW TABLES;
 ```
 
+Проверить новую схему новостей:
+
+```sql
+SHOW TABLES LIKE 'grouped%';
+SHOW COLUMNS FROM grouped_news;
+SHOW COLUMNS FROM grouped_news_sources;
+SHOW COLUMNS FROM news_items LIKE 'body';
+SHOW COLUMNS FROM news_items LIKE 'snippet';
+SHOW COLUMNS FROM drafts LIKE 'source_links';
+SHOW COLUMNS FROM channel_settings LIKE 'show_source_links';
+SHOW COLUMNS FROM topics LIKE 'last_grouped_at';
+```
+
+Проверить последние новости и группы:
+
+```sql
+SELECT id, title, status, grouped_news_id
+FROM news_items
+ORDER BY id DESC
+LIMIT 10;
+
+SELECT id, topic_id, title, status, created_at
+FROM grouped_news
+ORDER BY id DESC
+LIMIT 10;
+
+SELECT grouped_news_id, source_name, title, CHAR_LENGTH(body) AS body_len, url
+FROM grouped_news_sources
+ORDER BY id DESC
+LIMIT 10;
+```
+
 Проверить последние регистрации через `/start`:
 
 ```sql
@@ -231,5 +275,13 @@ exit
 Для разового запроса без интерактивного ввода можно использовать команду ниже. Она передаёт локальный пароль в аргументах процесса и подходит только для dev-конфигурации:
 
 ```powershell
-docker exec tgai-mysql mysql -utgai -ptgai tgai -e "SELECT id, tg_user_id, tg_chat_id, username, first_name, created_at, updated_at FROM clients ORDER BY updated_at DESC LIMIT 10;"
+docker exec tgai-mysql mysql -utgai -ptgai tgai -e "SELECT id, title, status, grouped_news_id FROM news_items ORDER BY id DESC LIMIT 10;"
 ```
+
+## Что ещё не реализовано
+
+- `split/grouping.py`: группировка по заголовку и `snippet`, полная и инкрементальная.
+- Генератор по одной `grouped_news` со всеми источниками.
+- Настройка `show_source_links` в `/settings` и рендер ссылок в постах.
+- `/sleep` и splitter-гейт.
+- Боевой DeepSeek-клиент, Telegram-пресет и `news_tbd`.

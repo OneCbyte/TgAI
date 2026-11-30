@@ -14,10 +14,10 @@ async def main() -> None:
         split = DevSplit(session_factory)
 
         collected = await split.collect(topic_code)
-        clustered = await split.cluster(topic_code)
+        grouped = await split.cluster(topic_code)
 
         print(f"collected = {collected}")
-        print(f"clustered = {clustered}")
+        print(f"grouped = {grouped}")
     finally:
         await engine.dispose()
 

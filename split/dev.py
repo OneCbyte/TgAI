@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from contracts.clusters import analysis_fingerprint
+from contracts.clusters import group_fingerprint
 from contracts.interfaces import Split
 from db import repos
 from parsers.registry import PARSERS
@@ -49,16 +49,22 @@ class DevSplit(Split):
 
             count = 0
             for row in rows:
-                fingerprint = analysis_fingerprint(canonical, [row.external_id])
-                analysis_id = await repos.insert_analysis(
+                fingerprint = group_fingerprint(canonical, [row.external_id])
+                grouped_news_id = await repos.insert_grouped_news(
                     session,
                     canonical,
                     fingerprint,
-                    summary=row.title,
+                    title=row.title,
                 )
-                if analysis_id is not None:
-                    await repos.attach_items_to_analysis(
-                        session, [row.id], analysis_id
+                if grouped_news_id is not None:
+                    await repos.attach_items_to_group(
+                        session, [row.id], grouped_news_id
+                    )
+                    await repos.insert_grouped_news_source(
+                        session,
+                        grouped_news_id,
+                        row,
+                        position=0,
                     )
                     count += 1
 

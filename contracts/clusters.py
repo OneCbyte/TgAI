@@ -57,7 +57,7 @@ def validate_cluster_response(
     return response
 
 
-def analysis_fingerprint(topic_code: str, external_ids: list[str]) -> str:
+def group_fingerprint(topic_code: str, external_ids: list[str]) -> str:
     value = f"{topic_code}|" + "|".join(sorted(external_ids))
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -68,5 +68,5 @@ __all__ = [
     "ClusterBatchResponse",
     "ClusterValidationError",
     "validate_cluster_response",
-    "analysis_fingerprint",
+    "group_fingerprint",
 ]

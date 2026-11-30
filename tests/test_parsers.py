@@ -57,6 +57,7 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
                 "url": "https://lenta.ru/1",
                 "title": "Title one",
                 "text": "<p>Full <b>body</b> text</p>",
+                "snippet": "Lead <b>snippet</b>",
                 "image_url": "https://img/1.jpg",
             },
             {
@@ -80,7 +81,9 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
     assert items[0].external_id == "1"
     assert items[0].image_url == "https://img/1.jpg"
     assert items[0].body == "Full body text"
+    assert items[0].snippet == "Lead snippet"
     assert items[1].body == "Short snippet"
+    assert items[1].snippet == "Short snippet"
 
 
 @pytest.mark.asyncio

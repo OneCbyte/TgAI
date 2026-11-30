@@ -1,5 +1,5 @@
 @startuml
-title TgAI v3.4 — сервисные события: права, сбои, отвязка
+title TgAI v4.0 — сервисные события: сон, группировка, ссылки, права
 autonumber
 skinparam responseMessageBelowArrow true
 skinparam maxMessageSize 230
@@ -10,52 +10,97 @@ participant "TG Бот" as Bot
 database "MySQL" as DB
 queue "ARQ / Redis" as ARQ
 participant "Worker" as Worker
+participant "Grouping Splitter" as Grouping
 participant "DeepSeek API" as DS
-== Запуск бота (bot.main) ==
-Bot -> DB : SELECT DISTINCT clients.tg_chat_id\n(channel_members.role='owner',\nis_bot_blocked=0)
-Bot -> Operator : "✅ TgAI запущен и готов к работе"
-Bot -> User : "✅ TgAI запущен и готов к работе"\n(каждому owner-чату один раз)
-note over Bot, DB : Сбой уведомления не мешает polling;\nесли оператор — владелец, сообщение одно.
-== Потеря прав / удаление бота (my_chat_member, без поллинга) ==
-alt разжаловали (can_post_messages=false)
-  TG -> Bot : my_chat_member: restricted
-  Bot -> DB : channels.status=paused_no_rights;\njobs.status=paused; notification_log(rights_lost)
-  Bot -> User : "Право публикации отозвано, канал на паузе.\nВерни права и нажми кнопку" + [Перепроверить]
-else бота удалили из канала
-  TG -> Bot : my_chat_member: left / kicked
-  Bot -> DB : status=removed; job=paused; notification_log(bot_removed)
-  Bot -> User : "Меня удалили из канала, постинг остановлен.\nДобавь снова и нажми [Перепроверить]"
+== Запуск бота ==
+Bot -> DB : SELECT DISTINCT owner chat_id
+Bot -> Operator : "✅ TgAI запущен"
+Bot -> User : "✅ TgAI запущен" (owner, один раз)
+== Режим сна ==
+User -> Bot : /sleep
+Bot -> DB : channel_settings.sleep_enabled = 1
+Bot -> User : "😴 Режим сна включён.\nСбор продолжается, /new_post доступен"
+ARQ -> Worker : collect_topic()
+Worker -> DB : UPSERT news_items
+note over Worker, DB : Collector работает, даже если все каналы спят
+ARQ -> Worker : grouping_tick()
+Worker -> DB : COUNT active non-sleeping channels топика
+alt есть active non-sleeping канал
+  Worker -> Grouping : группировка
+else все каналы топика спят
+  Worker -> Worker : splitter пропущен, news_items копятся
 end
-note over Bot, DB : Удаление канала Telegram отдельным событием НЕ сообщает.\nЛовится при публикации (400 chat not found):\nstatus=deleted, job=paused, notification_log(channel_deleted)
-== Реактивация (проверка прав — только по кнопке) ==
-User -> Bot : [Перепроверить]
-Bot -> TG : getChatMember(bot_id)
-alt права восстановлены
-  Bot -> DB : status=active; upsert job(scheduled);\nnotification_log(reactivated)
-  Bot -> User : "Доступ восстановлен, продолжаю"
-else прав всё ещё нет
-  Bot -> User : "Прав по-прежнему нет / канал недоступен"
+ARQ -> Worker : generate_for_channel()
+Worker -> DB : sleep_enabled=1
+Worker -> Worker : генерация пропущена
+User -> Bot : /sleep (повторно)
+Bot -> DB : sleep_enabled = 0
+Bot -> DB : job.next_run_at = now
+Bot -> User : "☀️ Генерация возобновлена"
+== Инкрементальная группировка ==
+ARQ -> Worker : grouping_tick()
+Worker -> DB : свежие grouped_news за 24 ч
+Worker -> Grouping : existing groups + new news
+Grouping -> DS : title/snippet/source/time + existing titles
+DS --> Grouping : groups[] с existing_grouped_news_id
+alt existing_grouped_news_id = N
+  Worker -> DB : INSERT grouped_news_sources\nUPDATE news_items.grouped_news_id=N
+  note right : title существующей группы не меняется
+else existing_grouped_news_id = null
+  Worker -> DB : INSERT grouped_news + sources
 end
-== Отвязка: владелец удаляет канал, админ выходит ==
-User -> Bot : /unlink
-Bot -> DB : owner → DELETE channel (каскад);\nadmin → DELETE channel_members(client, channel)
-Bot -> DB : пересчитать active_channel_id\n(первый доступный или NULL)
-Bot -> User : "Канал отвязан / вы вышли из канала"
-note over Bot, DB : Новый владелец привязывает канал через @username.\nЕсли status=removed — перехват: client_id перезаписывается.
-== Сбои генерации / кластеризации ==
-Worker -> DS : generate / cluster
-ref over Worker, DS : retry x3: backoff 30с -> 2м -> 10м;\n429: уважать retry_after;\n402 (баланс): breaker + длинный cooldown
-alt успех (в т.ч. после ретраев)
-  Worker -> DB : jobs.consecutive_failures = 0;\nlast_error/error_notified_at очищены
-else 3 неудачи подряд
-  Worker -> DB : consecutive_failures++, last_error,\nerror_notified_at
-  Worker -> Bot : notify_operator (OPERATOR_CHAT_ID)
-  Bot -> Operator : "Генерация канала N падает 3 раза подряд"
+== Дубли и повторный запуск ==
+Worker -> DB : fingerprint по набору news_item_id
+alt fingerprint уже есть
+  Worker -> DB : переиспользовать grouped_news
+else новый fingerprint
+  Worker -> DB : INSERT grouped_news
 end
-note over Worker, DB : Circuit breaker в Redis — общий на все каналы:\nпри лежащем DeepSeek не жжём по 3 ретрая на каждый канал
-== Зависшая публикация (stale sending) ==
-ARQ -> Worker : recover_stale_publications (каждые 5 мин)
-Worker -> DB : sending старше 15 мин → failed;\nnotification_log(publish_stale)
-Worker -> Bot : уведомить владельца
-note over Worker, DB : Авто-повтор не делаем —\nриск двойного поста; владелец проверяет канал.
+note right : Повторный запуск не должен создавать дубль
+== Ошибка splitter'а ==
+Worker -> Grouping : group()/match()
+Grouping -> DS : запрос
+DS --> Grouping : невалидный JSON / 5xx / 402
+alt 5xx/сеть
+  Grouping -> Grouping : retry до 3
+else 402
+  Grouping -> Worker : breaker + инцидент
+else невалидный ответ
+  Worker -> DB : ничего не пишем
+  Worker -> Worker : news_items остаются new
+  Worker -> Operator : инцидент после N ошибок
+end
+== Ссылки на источники ==
+User -> Bot : /settings
+Bot -> User : "Показывать ссылку на источник?"\n[⬜ Пусто] [✅ Галочка]
+User -> Bot : ✅ Галочка
+Bot -> DB : show_source_links=1
+Worker -> DB : generate draft
+Worker -> Worker : source_links = все источники группы
+alt один источник с URL
+  Worker -> Worker : Источник: <a>Name</a>
+else несколько источников
+  Worker -> Worker : Источник: <a>First</a> и ещё N
+else нет URL
+  Worker -> Worker : Источник: Name и ещё N (без ссылки)
+end
+note right : source_links — снимок.\nВыключение настройки позже не убирает ссылки\nиз уже созданного черновика.
+== Ручной пост ==
+User -> Bot : /new_post
+Bot -> DB : INSERT draft(grouped_news_id=NULL, source_links=NULL)
+Bot -> User : превью
+note right : ссылки не добавляются
+== Потеря прав / удаление бота ==
+TG -> Bot : my_chat_member: restricted
+Bot -> DB : channels.status=paused_no_rights; jobs.paused
+Bot -> User : "Право публикации отозвано" + [Перепроверить]
+TG -> Bot : my_chat_member: left / kicked
+Bot -> DB : status=removed; jobs.paused
+Bot -> User : "Меня удалили из канала" + [Перепроверить]
+TG -> Bot : ошибка публикации 400 chat not found
+Bot -> DB : status=deleted; jobs.paused; notification_log
+== Зависшая публикация ==
+ARQ -> Worker : recover_stale_publications()
+Worker -> DB : sending старше 15 мин → failed
+Worker -> User : "Публикация зависла, проверьте канал"
 @enduml

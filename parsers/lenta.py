@@ -162,13 +162,17 @@ class LentaParser:
             or match.get("images")
             or match.get("image_url")
         )
+        snippet = clean_body(match.get("snippet"))
+        if snippet:
+            snippet = snippet[:1000]
         return NewsItem(
             source_code=NewsSource.LENTA,
             external_id=str(docid or url),
             topic_code=topic_code,
             url=url,
             title=match.get("title", "Без заголовка"),
-            body=clean_body(match.get("text") or match.get("snippet")),
+            snippet=snippet,
+            body=clean_body(match.get("text")) or snippet,
             image_url=match.get("image_url"),
             image_urls=image_urls,
             published_at=published_at,

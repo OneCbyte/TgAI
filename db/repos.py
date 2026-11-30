@@ -526,6 +526,7 @@ async def save_settings(
     quiet_enabled: int | None = None,
     quiet_from: time | None = None,
     quiet_to: time | None = None,
+    show_source_links: int | None = None,
     drafts_limit: int | None = None,
     post_length: str | None = None,
     post_length_custom: int | None = None,
@@ -544,6 +545,7 @@ async def save_settings(
         "quiet_enabled": quiet_enabled,
         "quiet_from": quiet_from,
         "quiet_to": quiet_to,
+        "show_source_links": show_source_links,
         "drafts_limit": drafts_limit,
         "post_length": post_length,
         "post_length_custom": post_length_custom,
@@ -816,6 +818,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         dedup_hash=item.dedup_hash(),
         url=item.url,
         title=item.title,
+        snippet=item.snippet,
         body=item.body,
         image_url=item.image_url,
         image_urls=item.image_urls or ([item.image_url] if item.image_url else None),
@@ -824,7 +827,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         fetched_at=fetched_at,
         expires_at=fetched_at + timedelta(hours=72),
         status="new",
-        analysis_id=None,
+        grouped_news_id=None,
     )
     result = await session.execute(statement.prefix_with("IGNORE"))
     return result.rowcount == 1
@@ -843,13 +846,13 @@ async def get_new_items(
     return list(result.all())
 
 
-async def get_analysis_image_urls(
+async def get_grouped_news_image_urls(
     session: AsyncSession,
-    analysis_id: int,
+    grouped_news_id: int,
 ) -> list[str]:
     rows = await session.scalars(
         select(m.NewsItem)
-        .where(m.NewsItem.analysis_id == analysis_id)
+        .where(m.NewsItem.grouped_news_id == grouped_news_id)
         .order_by(m.NewsItem.id)
     )
     image_urls: list[str] = []
@@ -871,12 +874,11 @@ async def count_news_by_topic(session: AsyncSession) -> dict[str, int]:
     return {topic_code: count for topic_code, count in result.all()}
 
 
-async def insert_analysis(
+async def insert_grouped_news(
     session: AsyncSession,
     topic_code: str,
     fingerprint: str,
-    summary: str,
-    facts: dict[str, Any] | list[Any] | None = None,
+    title: str,
 ) -> int | None:
     topic_id = await session.scalar(
         select(m.Topic.id).where(m.Topic.code == topic_code)
@@ -885,11 +887,10 @@ async def insert_analysis(
         raise ValueError(f"Unknown topic code: {topic_code}")
 
     created_at = utcnow()
-    statement = mysql_insert(m.NewsAnalysis).values(
+    statement = mysql_insert(m.GroupedNews).values(
         topic_id=topic_id,
         fingerprint=fingerprint,
-        summary=summary,
-        facts=facts,
+        title=title,
         status="fresh",
         created_at=created_at,
         expires_at=created_at + timedelta(hours=48),
@@ -898,14 +899,14 @@ async def insert_analysis(
     if result.rowcount != 1:
         return None
     if result.lastrowid is None:
-        raise RuntimeError("Analysis insert completed without returning an id")
+        raise RuntimeError("Grouped news insert completed without returning an id")
     return int(result.lastrowid)
 
 
-async def attach_items_to_analysis(
+async def attach_items_to_group(
     session: AsyncSession,
     item_ids: list[int],
-    analysis_id: int,
+    grouped_news_id: int,
 ) -> None:
     if not item_ids:
         return
@@ -913,8 +914,36 @@ async def attach_items_to_analysis(
     await session.execute(
         update(m.NewsItem)
         .where(m.NewsItem.id.in_(item_ids))
-        .values(status="clustered", analysis_id=analysis_id)
+        .values(status="grouped", grouped_news_id=grouped_news_id)
     )
+
+
+async def insert_grouped_news_source(
+    session: AsyncSession,
+    grouped_news_id: int,
+    item: m.NewsItem,
+    position: int = 0,
+) -> None:
+    source_name = await session.scalar(
+        select(m.Source.display_name).where(m.Source.id == item.source_id)
+    )
+    if not source_name:
+        source_name = await session.scalar(
+            select(m.Source.code).where(m.Source.id == item.source_id)
+        )
+    statement = mysql_insert(m.GroupedNewsSource).values(
+        grouped_news_id=grouped_news_id,
+        news_item_id=item.id,
+        source_id=item.source_id,
+        source_name=source_name or str(item.source_id),
+        title=item.title,
+        body=item.body,
+        url=item.url,
+        published_at=item.published_at,
+        position=position,
+        created_at=utcnow(),
+    )
+    await session.execute(statement.prefix_with("IGNORE"))
 
 
 async def get_ripe_topics(session: AsyncSession) -> list[str]:
@@ -961,34 +990,34 @@ async def delete_expired_news(session: AsyncSession) -> int:
     return result.rowcount or 0
 
 
-async def delete_expired_analyses(session: AsyncSession) -> int:
+async def delete_expired_grouped_news(session: AsyncSession) -> int:
     result = await session.execute(
-        delete(m.NewsAnalysis).where(m.NewsAnalysis.expires_at < utcnow())
+        delete(m.GroupedNews).where(m.GroupedNews.expires_at < utcnow())
     )
     return result.rowcount or 0
 
 
-async def pick_fresh_analysis(
+async def pick_fresh_grouped_news(
     session: AsyncSession,
     channel_id: int,
-) -> m.NewsAnalysis | None:
+) -> m.GroupedNews | None:
     existing_draft = (
         select(m.Draft.id)
         .where(
             m.Draft.channel_id == channel_id,
-            m.Draft.analysis_id == m.NewsAnalysis.id,
+            m.Draft.grouped_news_id == m.GroupedNews.id,
         )
         .exists()
     )
     return await session.scalar(
-        select(m.NewsAnalysis)
-        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.NewsAnalysis.topic_id)
+        select(m.GroupedNews)
+        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.GroupedNews.topic_id)
         .where(
             m.ChannelTopic.channel_id == channel_id,
-            m.NewsAnalysis.status == "fresh",
+            m.GroupedNews.status == "fresh",
             ~existing_draft,
         )
-        .order_by(m.NewsAnalysis.created_at.desc())
+        .order_by(m.GroupedNews.created_at.desc())
         .limit(1)
     )
 
@@ -1006,7 +1035,7 @@ async def count_pending_drafts(session: AsyncSession, channel_id: int) -> int:
 async def create_draft(
     session: AsyncSession,
     channel_id: int,
-    analysis_id: int | None,
+    grouped_news_id: int | None,
     text: str,
     image_url: str | None = None,
     image_file_id: str | None = None,
@@ -1014,6 +1043,7 @@ async def create_draft(
     source: str = "generated",
     image_urls: list[str] | None = None,
     image_file_ids: list[str] | None = None,
+    source_links: list[dict] | None = None,
 ) -> int:
     drafts_limit = await session.scalar(
         select(m.ChannelSetting.drafts_limit)
@@ -1049,9 +1079,10 @@ async def create_draft(
 
     draft = m.Draft(
         channel_id=channel_id,
-        analysis_id=analysis_id,
+        grouped_news_id=grouped_news_id,
         version=1,
         text=text,
+        source_links=source_links,
         image_url=normalized_image_urls[0] if normalized_image_urls else None,
         image_urls=normalized_image_urls or None,
         image_file_id=normalized_image_file_ids[0] if normalized_image_file_ids else None,
@@ -1531,6 +1562,7 @@ async def get_channels_due_for_generation(
             m.ChannelSetting.quiet_enabled,
             m.ChannelSetting.quiet_from,
             m.ChannelSetting.quiet_to,
+            m.ChannelSetting.show_source_links,
             m.ChannelSetting.post_length,
             m.ChannelSetting.post_length_custom,
             m.ChannelSetting.post_style,
@@ -1650,15 +1682,16 @@ __all__ = [
     "get_topic_rubrics",
     "upsert_news_item",
     "get_new_items",
-    "get_analysis_image_urls",
+    "get_grouped_news_image_urls",
     "count_news_by_topic",
-    "insert_analysis",
-    "attach_items_to_analysis",
+    "insert_grouped_news",
+    "insert_grouped_news_source",
+    "attach_items_to_group",
     "get_ripe_topics",
     "update_topic_last_collected",
     "delete_expired_news",
-    "delete_expired_analyses",
-    "pick_fresh_analysis",
+    "delete_expired_grouped_news",
+    "pick_fresh_grouped_news",
     "count_pending_drafts",
     "create_draft",
     "get_draft",

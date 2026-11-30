@@ -26,7 +26,7 @@ from db import models as m
 from db.repos import (
     add_member,
     bind_channel,
-    insert_analysis,
+    insert_grouped_news,
     save_settings,
     set_member_flags,
     upsert_client,
@@ -71,8 +71,8 @@ async def reset_test_database(session_factory):
             m.Channel,
             m.Client,
             m.NewsItem,
-            m.NewsOpinion,
-            m.NewsAnalysis,
+            m.GroupedNewsSource,
+            m.GroupedNews,
         ):
             await session.execute(delete(table))
         await seed_sources(session)
@@ -164,24 +164,24 @@ def make_membership():
 
 
 @pytest.fixture
-def make_analysis():
+def make_grouped_news():
     async def factory(
         session,
         *,
         topic_code="russia",
-        summary="Test analysis",
+        title="Test grouped news",
         fingerprint=None,
     ):
         import uuid
 
-        analysis_id = await insert_analysis(
+        grouped_news_id = await insert_grouped_news(
             session,
             topic_code=topic_code,
             fingerprint=fingerprint or uuid.uuid4().hex + uuid.uuid4().hex,
-            summary=summary,
+            title=title,
         )
-        assert analysis_id is not None
-        return await session.get(m.NewsAnalysis, analysis_id)
+        assert grouped_news_id is not None
+        return await session.get(m.GroupedNews, grouped_news_id)
 
     return factory
 
@@ -192,7 +192,7 @@ def make_draft():
         session,
         channel_id,
         *,
-        analysis_id=None,
+        grouped_news_id=None,
         text="Test draft",
         status="pending",
         source="generated",
@@ -203,7 +203,7 @@ def make_draft():
         draft_id = await create_draft(
             session,
             channel_id,
-            analysis_id,
+            grouped_news_id,
             text,
             source=source,
             created_by_client_id=created_by_client_id,
