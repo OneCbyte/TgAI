@@ -101,6 +101,7 @@ async def test_default_drafts_limit_is_50(session_factory, make_client):
     assert settings.drafts_limit == 50
     assert settings.sleep_enabled == 0
     assert settings.show_source_links == 0
+    assert settings.collect_interval_sec == 120
     assert settings.generate_interval_sec == 900
     assert settings.generate_batch_size == 5
 
@@ -126,6 +127,46 @@ async def test_two_minute_generation_interval_and_batch_size(
         settings = await repos.get_channel_settings(session, channel.id)
     assert settings.generate_interval_sec == 120
     assert settings.generate_batch_size == 4
+
+
+@pytest.mark.asyncio
+async def test_collection_interval_requires_at_least_two_minutes(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810108,
+            tg_channel_id=-100810000108,
+        )
+        with pytest.raises(ValueError):
+            await repos.save_settings(
+                session,
+                channel.id,
+                collect_interval_sec=60,
+            )
+        await repos.save_settings(
+            session,
+            channel.id,
+            collect_interval_sec=120,
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            collect_interval_sec=86400,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.collect_interval_sec == 86400
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError):
+            await repos.save_settings(
+                session,
+                channel.id,
+                collect_interval_sec=86401,
+            )
 
 
 @pytest.mark.asyncio

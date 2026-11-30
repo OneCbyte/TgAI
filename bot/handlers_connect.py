@@ -7,11 +7,12 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 
+from bot import channel_sync
 from bot import menu as menu_ui
 from bot.deps import session_factory
 from bot.keyboards import (
     active_channel_keyboard,
-    exit_keyboard,
+    back_exit_keyboard,
     menu_back_keyboard,
     menu_exit_button,
     notification_settings_keyboard,
@@ -110,9 +111,9 @@ async def _start_settings(
             if resolved in active_codes and resolved not in selected_codes:
                 selected_codes.append(resolved)
         collect_interval_sec = (
-            (channel_settings.collect_interval_sec or 60)
+            (channel_settings.collect_interval_sec or 120)
             if channel_settings is not None
-            else 60
+            else 120
         )
         generate_interval_sec = (
             (channel_settings.generate_interval_sec or 900)
@@ -168,6 +169,7 @@ async def _start_settings(
         reply_markup=topics_keyboard(
             selected_codes=set(selected_codes),
             topics=topics,
+            back_callback="menu:settings",
         ),
         parse_mode="HTML",
     )
@@ -243,8 +245,15 @@ async def cmd_start_deep_link(
 async def cmd_start(
     message: types.Message,
     state: FSMContext,
+    bot: Bot | None = None,
 ) -> None:
     await state.clear()
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            message.from_user,
+            message.chat.id,
+        )
     async with session_factory() as session:
         context = await menu_ui.load_menu_context(
             session,
@@ -286,7 +295,7 @@ async def cmd_connect(
         f"Добавь {bot_label} администратором канала с правом публикации "
         "сообщений.\n\n"
         f"{menu_ui.format_hint('Затем пришли @username ПУБЛИЧНОГО канала.')}",
-        reply_markup=exit_keyboard(),
+        reply_markup=back_exit_keyboard("menu:cabinet"),
         parse_mode="HTML",
     )
 
@@ -379,7 +388,7 @@ async def process_channel_username(
             session,
             channel_id,
             mode="manual",
-            collect_interval_sec=60,
+            collect_interval_sec=120,
             generate_interval_sec=900,
         )
         try:
@@ -721,7 +730,7 @@ async def select_channel_to_unlink(
         f"(<code>{html.escape(channel.username)}</code>) или публичную "
         "ссылку <code>t.me/...</code>.\n\n"
         f"{menu_ui.format_hint('Если username не совпадёт, сценарий завершится — запустите /unlink заново.')}",
-        reply_markup=exit_keyboard(),
+        reply_markup=back_exit_keyboard("menu:cabinet"),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -938,8 +947,18 @@ async def activate_channel(callback: types.CallbackQuery) -> None:
 
 
 @router.message(Command("settings"))
-async def cmd_settings(message: types.Message, state: FSMContext) -> None:
+async def cmd_settings(
+    message: types.Message,
+    state: FSMContext,
+    bot: Bot | None = None,
+) -> None:
     await state.clear()
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            message.from_user,
+            message.chat.id,
+        )
     async with session_factory() as session:
         context = await menu_ui.load_menu_context(
             session,
@@ -1003,7 +1022,7 @@ async def cmd_status(message: types.Message) -> None:
             pending = await repos.count_pending_drafts(session, channel.id)
             mode = channel_settings.mode if channel_settings else "manual"
             collect_interval_sec = (
-                channel_settings.collect_interval_sec if channel_settings else 60
+                channel_settings.collect_interval_sec if channel_settings else 120
             )
             generate_interval_sec = (
                 channel_settings.generate_interval_sec if channel_settings else 900

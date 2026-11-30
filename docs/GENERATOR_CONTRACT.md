@@ -1,6 +1,6 @@
 # Контракт генератора постов TgAI
 
-**Версия:** 1.1<br>
+**Версия:** 1.2<br>
 **Дата:** 2026-12-01<br>
 **Адресат:** Александр<br>
 **Реализация:** `gen/generate.py`, `worker/generation.py`, `bot/handlers_drafts.py`<br>
@@ -224,8 +224,9 @@ def build_system_prompt(
     ...
 ```
 
-`build_system_prompt()` можно использовать отдельно для предпросмотра промпта
-без вызова LLM.
+`build_system_prompt()` используется генератором и может вызываться отдельно
+для отладки без запроса к LLM. UI-предпросмотр в боте показывает только
+кастомные блоки канала, без base prompt и системных пресетов.
 
 ---
 
@@ -325,6 +326,8 @@ User-шаблон: `prompts/generate_post_v1.yaml`.
 | `aggressive` | Агрессивный | `prompts/Emotion/aggressive_emotion.txt` |
 | `pessimistic` | Пессимистичный | `prompts/Emotion/pessimistic_emotion.txt` |
 | `optimistic` | Оптимистичный | `prompts/Emotion/optimistic_emotion.txt` |
+| `neutral` | Нейтральный | `prompts/Emotion/neutral_emotion.txt` |
+| `no_emotion` | Без эмоций | `prompts/Emotion/no_emotion.txt` |
 
 При наличии выбранного блока worker передаёт `post_emotion="custom"` и `body`
 блока. Legacy-значения `neutral/aggressive/melancholic/cheerful` и словарь
@@ -899,9 +902,9 @@ print(prompt)
 
 Проверка в боте:
 
-1. `/style` → «Показать system prompt»;
-2. `/persona` → «Показать system prompt»;
-3. `/emotions` → «Показать system prompt».
+1. `/style` → «Показать свои промпты»;
+2. `/persona` → «Показать свои промпты»;
+3. `/emotions` → «Показать свои промпты».
 
 Живая проверка:
 
@@ -940,7 +943,7 @@ print(prompt)
 
 ### Приёмка
 
-- [ ] Проверен предпросмотр system prompt в боте.
+- [ ] Проверен предпросмотр своих промптов в боте.
 - [ ] Проверен живой вызов с реальным DeepSeek.
 - [ ] Проверены 2–3 группы с разным числом источников.
 - [ ] Проверены короткий, средний и длинный лимиты.
@@ -1013,3 +1016,4 @@ print(prompt)
 |---|---|---|
 | 1.0 | 2026-11-30 | Первый контракт: сборка system prompt, блоки style/persona/emotion, лимиты, generation_meta, manual stylize |
 | 1.1 | 2026-12-01 | Base prompt вынесен в `prompts/base_prompt.txt`; системные блоки загружаются seed-скриптом из `prompts/Style|Persona|Emotion` |
+| 1.2 | 2026-12-01 | Добавлены эмоции `neutral` и `no_emotion`; обновлён текст персоны `zhirinovsky` |

@@ -104,8 +104,45 @@ async def test_system_personas_include_zhirinovsky(
     block = by_code["zhirinovsky"]
     assert block.title == "Жириновский"
     assert len(block.title) <= 32
-    assert "стилизация" in block.body
-    assert "разжигать ненависть" in block.body
+    assert "Жириновского" in block.body
+    assert "без мата" in block.body
+    assert "не выдумывай" in block.body
+
+
+@pytest.mark.asyncio
+async def test_system_emotions_include_neutral_and_no_emotion(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=980007,
+            tg_channel_id=-100980000007,
+        )
+        emotions = await repos.list_prompt_blocks(
+            session,
+            "emotion",
+            channel.id,
+        )
+        await session.commit()
+
+    by_code = {block.code: block for block in emotions}
+    assert {
+        "aggressive",
+        "pessimistic",
+        "optimistic",
+        "neutral",
+        "no_emotion",
+    } <= set(by_code)
+    assert by_code["neutral"].title == "Нейтральный"
+    assert by_code["neutral"].body.startswith(
+        "Эмоциональный тон: нейтральный"
+    )
+    assert by_code["no_emotion"].title == "Без эмоций"
+    assert by_code["no_emotion"].body.startswith(
+        "Эмоциональный тон: без эмоций"
+    )
 
 
 @pytest.mark.asyncio

@@ -3,9 +3,34 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 EXIT_CALLBACK = "menu:exit"
 
+INTERVAL_PRESETS = (
+    ("2 мин", 120),
+    ("5 мин", 300),
+    ("15 мин", 900),
+    ("30 мин", 1800),
+)
+INTERVAL_PRESET_SECONDS = tuple(seconds for _, seconds in INTERVAL_PRESETS)
+
+WIZARD_BACK_TOPICS = "wizard:back:topics"
+WIZARD_BACK_COLLECT = "wizard:back:collect"
+WIZARD_BACK_GENERATE = "wizard:back:generate"
+WIZARD_BACK_BATCH = "wizard:back:batch"
+WIZARD_BACK_MODE = "wizard:back:mode"
+WIZARD_BACK_QUIET = "wizard:back:quiet"
+
 
 def menu_exit_button() -> InlineKeyboardButton:
     return InlineKeyboardButton(text="✖️ Выход", callback_data=EXIT_CALLBACK)
+
+
+def _grid(
+    buttons: list[InlineKeyboardButton],
+    columns: int,
+) -> list[list[InlineKeyboardButton]]:
+    return [
+        buttons[index:index + columns]
+        for index in range(0, len(buttons), columns)
+    ]
 
 
 def _with_exit(
@@ -44,39 +69,50 @@ def exit_keyboard() -> InlineKeyboardMarkup:
 def topics_keyboard(
     selected_codes: set[str],
     topics: list,
+    back_callback: str | None = None,
 ) -> InlineKeyboardMarkup:
-    rows = [
-        [
-            InlineKeyboardButton(
-                text=("✅ " if topic.code in selected_codes else " ") + topic.name_ru,
-                callback_data="topic:" + topic.code,
-            )
-        ]
+    buttons = [
+        InlineKeyboardButton(
+            text=("✅ " if topic.code in selected_codes else " ") + topic.name_ru,
+            callback_data="topic:" + topic.code,
+        )
         for topic in topics
     ]
+    all_buttons = [
+        button
+        for button, topic in zip(buttons, topics)
+        if topic.code == "all"
+    ]
+    other_buttons = [
+        button
+        for button, topic in zip(buttons, topics)
+        if topic.code != "all"
+    ]
+    rows = [[button] for button in all_buttons]
+    rows.extend(_grid(other_buttons, 2))
     rows.append(
         [InlineKeyboardButton(text="Готово ➡️", callback_data="topics:done")]
     )
-    return _with_exit(rows)
+    return _with_exit(rows, back_callback=back_callback)
 
 
 def _interval_keyboard(
     prefix: str,
     current: int,
-    options: tuple[tuple[str, int], ...],
+    options: tuple[tuple[str, int], ...] = INTERVAL_PRESETS,
     *,
-    allow_custom: bool = False,
+    allow_custom: bool = True,
+    back_callback: str | None = None,
 ) -> InlineKeyboardMarkup:
     preset_seconds = {seconds for _, seconds in options}
-    rows = [
-        [
-            InlineKeyboardButton(
-                text=("✅ " if seconds == current else " ") + label,
-                callback_data=f"{prefix}:{seconds}",
-            )
-        ]
+    buttons = [
+        InlineKeyboardButton(
+            text=("✅ " if seconds == current else " ") + label,
+            callback_data=f"{prefix}:{seconds}",
+        )
         for label, seconds in options
     ]
+    rows = _grid(buttons, 2)
     if allow_custom:
         rows.append(
             [
@@ -98,140 +134,135 @@ def _interval_keyboard(
             )
         ]
     )
-    return _with_exit(rows)
+    return _with_exit(rows, back_callback=back_callback)
 
 
-def collect_interval_keyboard(current: int) -> InlineKeyboardMarkup:
+def collect_interval_keyboard(
+    current: int,
+    back_callback: str | None = None,
+) -> InlineKeyboardMarkup:
     return _interval_keyboard(
         "cint",
         current,
-        (
-            ("30 сек", 30),
-            ("1 мин", 60),
-            ("5 мин", 300),
-            ("15 мин", 900),
-            ("30 мин", 1800),
-            ("60 мин", 3600),
-        ),
+        back_callback=back_callback,
     )
 
 
-def generate_interval_keyboard(current: int) -> InlineKeyboardMarkup:
+def generate_interval_keyboard(
+    current: int,
+    back_callback: str | None = None,
+) -> InlineKeyboardMarkup:
     return _interval_keyboard(
         "gint",
         current,
-        (
-            ("2 мин", 120),
-            ("5 мин", 300),
-            ("15 мин", 900),
-            ("30 мин", 1800),
-        ),
-        allow_custom=True,
+        back_callback=back_callback,
     )
 
 
-def generate_batch_keyboard(current: int) -> InlineKeyboardMarkup:
-    rows = [
-        [
-            InlineKeyboardButton(
-                text=("✅ " if value == current else " ") + str(value),
-                callback_data=f"gbatch:{value}",
-            )
-        ]
+def generate_batch_keyboard(
+    current: int,
+    back_callback: str | None = None,
+) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(
+            text=("✅ " if value == current else " ") + str(value),
+            callback_data=f"gbatch:{value}",
+        )
         for value in range(1, 6)
     ]
+    rows = _grid(buttons, 3)
     rows.append(
         [InlineKeyboardButton(text="Далее ➡️", callback_data="gbatch:done")]
     )
-    return _with_exit(rows)
+    return _with_exit(rows, back_callback=back_callback)
 
 
-def mode_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="🖐 Ручной — проверять черновики",
-                    callback_data="mode:manual",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🤖 Авто — публиковать сразу",
-                    callback_data="mode:auto",
-                )
-            ],
-            [menu_exit_button()],
-        ]
-    )
+def mode_keyboard(back_callback: str | None = None) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text="🖐 Ручной — проверять черновики",
+                callback_data="mode:manual",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🤖 Авто — публиковать сразу",
+                callback_data="mode:auto",
+            )
+        ],
+    ]
+    return _with_exit(rows, back_callback=back_callback)
 
 
-def quiet_keyboard(current: str | None = None) -> InlineKeyboardMarkup:
+def quiet_keyboard(
+    current: str | None = None,
+    back_callback: str | None = None,
+) -> InlineKeyboardMarkup:
     def label(text: str, value: str) -> str:
         if current is None:
             return text
         return ("✅ " if current == value else " ") + text
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=label("🔔 Не нужны", "off"),
-                    callback_data="quiet:off",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=label("🌙 23:00–08:00", "2308"),
-                    callback_data="quiet:2308",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=label("🌙 00:00–07:00", "0007"),
-                    callback_data="quiet:0007",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=label("🌙 Свой…", "custom"),
-                    callback_data="quiet:custom",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="Далее ➡️",
-                    callback_data="quiet:done",
-                )
-            ],
-            [menu_exit_button()],
-        ]
-    )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=label("🔔 Не нужны", "off"),
+                callback_data="quiet:off",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=label("🌙 23:00–08:00", "2308"),
+                callback_data="quiet:2308",
+            ),
+            InlineKeyboardButton(
+                text=label("🌙 00:00–07:00", "0007"),
+                callback_data="quiet:0007",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=label("🌙 Свой…", "custom"),
+                callback_data="quiet:custom",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="Далее ➡️",
+                callback_data="quiet:done",
+            )
+        ],
+    ]
+    return _with_exit(rows, back_callback=back_callback)
 
 
-def source_links_keyboard(show_source_links: int) -> InlineKeyboardMarkup:
+def source_links_keyboard(
+    show_source_links: int,
+    back_callback: str | None = None,
+) -> InlineKeyboardMarkup:
     toggle_text = (
         "❌ Не показывать"
         if show_source_links
         else "✅ Показывать"
     )
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=toggle_text,
-                    callback_data="slinks:toggle",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="Готово ➡️",
-                    callback_data="slinks:done",
-                )
-            ],
-            [menu_exit_button()],
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=toggle_text,
+                callback_data="slinks:toggle",
+            ),
+            InlineKeyboardButton(
+                text="Готово ➡️",
+                callback_data="slinks:done",
+            ),
         ]
-    )
+    ]
+    return _with_exit(rows, back_callback=back_callback)
+
+
+def back_exit_keyboard(back_callback: str) -> InlineKeyboardMarkup:
+    return _with_exit([], back_callback=back_callback)
 
 
 def active_channel_keyboard(
@@ -284,7 +315,16 @@ def new_post_composition_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="✅ Готово", callback_data="newpost:done")],
-            [InlineKeyboardButton(text="Отмена", callback_data="newpost:cancel")],
+            [
+                InlineKeyboardButton(
+                    text="← Назад",
+                    callback_data="menu:channel",
+                ),
+                InlineKeyboardButton(
+                    text="Отмена",
+                    callback_data="newpost:cancel",
+                ),
+            ],
         ]
     )
 
@@ -377,7 +417,7 @@ def prompt_blocks_keyboard(
     rows.append(
         [
             InlineKeyboardButton(
-                text="👁 Показать system prompt",
+                text="👁 Показать свои промпты",
                 callback_data=f"pblock:{kind}:preview",
             )
         ]

@@ -367,20 +367,25 @@ def cabinet_keyboard(ctx: dict) -> InlineKeyboardMarkup:
 def settings_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     settings = ctx["settings"]
     sleep_text = (
-        "😴 Режим сна: включён"
+        "😴 Сон: вкл"
         if settings is not None and settings.sleep_enabled
-        else "😴 Режим сна: выключен"
+        else "😴 Сон: выкл"
     )
     rows = [
-        [_button("📏 Длина поста", MENU_SETTINGS_LENGTH)],
-        [_button("🎨 Стиль", MENU_SETTINGS_STYLE)],
-        [_button("🗣 Персона", MENU_SETTINGS_PERSONA)],
-        [_button("🎭 Эмоции", MENU_SETTINGS_EMOTIONS)],
-        [_button("📚 Темы и расписание", MENU_SETTINGS_WIZARD)],
-        [_button(sleep_text, MENU_SETTINGS_SLEEP)],
+        [
+            _button("📏 Длина", MENU_SETTINGS_LENGTH),
+            _button("🎨 Стиль", MENU_SETTINGS_STYLE),
+        ],
+        [
+            _button("🗣 Персона", MENU_SETTINGS_PERSONA),
+            _button("🎭 Эмоции", MENU_SETTINGS_EMOTIONS),
+        ],
+        [
+            _button("📚 Расписание", MENU_SETTINGS_WIZARD),
+            _button(sleep_text, MENU_SETTINGS_SLEEP),
+        ],
         [_button("🚪 Отключить канал", MENU_SETTINGS_UNLINK)],
-        _back_row(MENU_CABINET),
-        _exit_row(),
+        _back_row(MENU_CABINET) + _exit_row(),
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

@@ -21,6 +21,7 @@ from bot.menu import (
     format_local_dt,
     main_menu_keyboard,
     main_menu_text,
+    settings_keyboard,
     status_keyboard,
 )
 from db import repos
@@ -105,6 +106,24 @@ def test_channel_sleep_is_available_for_owner_and_admin():
         assert MENU_CHANNEL_SLEEP in _callbacks(channel_keyboard(context))
 
 
+def test_settings_keyboard_uses_two_columns():
+    keyboard = settings_keyboard(_context("owner"))
+
+    assert [button.text for button in keyboard.inline_keyboard[0]] == [
+        "📏 Длина",
+        "🎨 Стиль",
+    ]
+    assert [button.text for button in keyboard.inline_keyboard[1]] == [
+        "🗣 Персона",
+        "🎭 Эмоции",
+    ]
+    assert keyboard.inline_keyboard[2][0].text == "📚 Расписание"
+    assert keyboard.inline_keyboard[2][1].text == "😴 Сон: выкл"
+    assert keyboard.inline_keyboard[3][0].text == "🚪 Отключить канал"
+    assert keyboard.inline_keyboard[-1][0].text == "← Назад"
+    assert keyboard.inline_keyboard[-1][1].text == "✖️ Выход"
+
+
 def test_format_local_dt_uses_client_timezone():
     value = datetime(2026, 11, 30, 22, 40)
     assert (
@@ -158,6 +177,12 @@ async def test_start_shows_main_menu(
         "session_factory",
         session_factory,
     )
+    sync_identity = AsyncMock()
+    monkeypatch.setattr(
+        handlers_connect.channel_sync,
+        "sync_active_channel_identity",
+        sync_identity,
+    )
     message = SimpleNamespace(
         from_user=SimpleNamespace(
             id=tg_user_id,
@@ -169,8 +194,14 @@ async def test_start_shows_main_menu(
     )
 
     state = AsyncMock()
-    await handlers_connect.cmd_start(message, state)
+    bot = SimpleNamespace()
+    await handlers_connect.cmd_start(message, state, bot=bot)
 
+    sync_identity.assert_awaited_once_with(
+        bot,
+        message.from_user,
+        tg_user_id,
+    )
     state.clear.assert_awaited_once()
     message.answer.assert_awaited_once()
     text = message.answer.await_args.args[0]
@@ -377,8 +408,9 @@ async def test_settings_sleep_toggles_and_edits_hub(
     assert "режим сна" in callback.message.edit_text.await_args.args[0].lower()
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert any(
-        row[0].text == "😴 Режим сна: включён"
+        button.text == "😴 Сон: вкл"
         for row in keyboard.inline_keyboard
+        for button in row
     )
 
 

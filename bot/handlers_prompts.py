@@ -6,16 +6,10 @@ from aiogram.fsm.context import FSMContext
 
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
-from bot.keyboards import exit_keyboard, prompt_blocks_keyboard
-from bot.render import trim_plain, utf16_len
+from bot.keyboards import back_exit_keyboard, prompt_blocks_keyboard
+from bot.render import utf16_len
 from bot.states import ContentStates
 from db import repos
-from gen.generate import (
-    PromptBuildError,
-    build_system_prompt,
-    load_prompt,
-    resolve_max_chars,
-)
 
 
 router = Router()
@@ -23,6 +17,7 @@ router = Router()
 PROMPT_MAX = 2000
 TITLE_MAX = 64
 PERSONA_TITLE_MAX = 32
+PREVIEW_LIMIT = 3800
 KIND_LABELS = {
     "style": "оформление",
     "persona": "стиль речи",
@@ -41,6 +36,12 @@ def _title_max(kind: str) -> int:
 
 def _escape(value: str | None) -> str:
     return html.escape(value or "")
+
+
+def _block_back_callback(kind: str | None) -> str:
+    if kind in KIND_LABELS:
+        return f"menu:settings:{kind}"
+    return "menu:settings"
 
 
 async def _menu(user, chat_id, kind: str):
@@ -153,7 +154,7 @@ async def handle_prompt_block(
         await callback.message.answer(
             "Пришли название своего варианта "
             f"(до {_title_max(kind)} символов):",
-            reply_markup=exit_keyboard(),
+            reply_markup=back_exit_keyboard(_block_back_callback(kind)),
         )
         await callback.answer()
         return
@@ -252,7 +253,7 @@ async def receive_block_title(
     if not title or len(title) > title_max:
         await message.answer(
             f"Нужно название от 1 до {title_max} символов.",
-            reply_markup=exit_keyboard(),
+            reply_markup=back_exit_keyboard(_block_back_callback(kind)),
         )
         return
     await state.update_data(block_title=title)
@@ -260,7 +261,7 @@ async def receive_block_title(
     await message.answer(
         "Теперь пришли текст промпта "
         f"(до {PROMPT_MAX} символов):",
-        reply_markup=exit_keyboard(),
+        reply_markup=back_exit_keyboard(_block_back_callback(kind)),
     )
 
 
@@ -269,16 +270,16 @@ async def receive_block_body(
     message: types.Message,
     state: FSMContext,
 ) -> None:
+    data = await state.get_data()
+    kind = data.get("block_kind")
     body = (message.text or "").strip()
     if not body or len(body) > PROMPT_MAX:
         await message.answer(
             f"Нужен текст от 1 до {PROMPT_MAX} символов.",
-            reply_markup=exit_keyboard(),
+            reply_markup=back_exit_keyboard(_block_back_callback(kind)),
         )
         return
 
-    data = await state.get_data()
-    kind = data.get("block_kind")
     title = data.get("block_title")
     if kind not in KIND_LABELS or not title:
         await state.clear()
@@ -332,6 +333,121 @@ async def receive_block_body(
     await _send_menu(message, kind)
 
 
+def _preview_sections(selection: dict) -> list[tuple[str, str, str, str]]:
+    settings = selection["settings"]
+    sections: list[tuple[str, str, str, str]] = []
+
+    style_block = selection["style"]
+    if style_block is not None and not style_block.is_system:
+        sections.append(
+            ("🎨", "Оформление", style_block.title, style_block.body)
+        )
+    elif (
+        style_block is None
+        and settings is not None
+        and settings.post_style == "custom"
+        and settings.post_style_prompt
+    ):
+        sections.append(
+            ("🎨", "Оформление", "Свой стиль", settings.post_style_prompt)
+        )
+
+    persona_block = selection["persona"]
+    if persona_block is not None and not persona_block.is_system:
+        sections.append(
+            ("🗣", "Стиль речи", persona_block.title, persona_block.body)
+        )
+
+    emotion_block = selection["emotion"]
+    if emotion_block is not None and not emotion_block.is_system:
+        sections.append(
+            (
+                "🎭",
+                "Эмоциональный тон",
+                emotion_block.title,
+                emotion_block.body,
+            )
+        )
+    elif (
+        emotion_block is None
+        and settings is not None
+        and settings.post_emotion == "custom"
+        and settings.post_emotion_prompt
+    ):
+        sections.append(
+            (
+                "🎭",
+                "Эмоциональный тон",
+                "Свой тон",
+                settings.post_emotion_prompt,
+            )
+        )
+
+    return sections
+
+
+def _trim_escaped(text: str, limit: int) -> str:
+    if utf16_len(html.escape(text)) <= limit:
+        return text
+    if limit <= 0:
+        return ""
+
+    ellipsis = "…"
+    budget = limit - utf16_len(ellipsis)
+    parts: list[str] = []
+    used = 0
+    for char in text:
+        char_length = utf16_len(html.escape(char))
+        if used + char_length > budget:
+            break
+        parts.append(char)
+        used += char_length
+    return "".join(parts).rstrip() + ellipsis
+
+
+def _format_preview(
+    channel_title: str,
+    sections: list[tuple[str, str, str, str]],
+) -> str:
+    header = (
+        "🧩 <b>Свои промпты</b>\n"
+        f"<i>«{html.escape(channel_title)}»</i>"
+    )
+    if not sections:
+        return (
+            header
+            + "\n\n<blockquote>Свои промпты не заданы. Создайте свой "
+            "блок в /style, /persona или /emotions.</blockquote>"
+        )
+
+    section_headers = [
+        f"{emoji} <b>{label} — «{html.escape(title)}»</b>"
+        for emoji, label, title, _ in sections
+    ]
+    fixed_length = (
+        utf16_len(header)
+        + sum(utf16_len(item) for item in section_headers)
+        + utf16_len("<blockquote></blockquote>") * len(sections)
+        + utf16_len("\n") * len(sections)
+        + utf16_len("\n\n") * len(sections)
+    )
+    remaining = max(0, PREVIEW_LIMIT - fixed_length)
+    parts = [header]
+
+    for index, section in enumerate(sections):
+        remaining_sections = len(sections) - index
+        share = remaining // remaining_sections
+        body = _trim_escaped(section[3], share)
+        escaped_body = html.escape(body)
+        parts.append(
+            f"{section_headers[index]}\n"
+            f"<blockquote>{escaped_body}</blockquote>"
+        )
+        remaining -= utf16_len(escaped_body)
+
+    return "\n\n".join(parts)
+
+
 async def _send_preview(
     callback: types.CallbackQuery,
     channel_id: int,
@@ -341,46 +457,19 @@ async def _send_preview(
             session,
             channel_id,
         )
-        settings = selection["settings"]
+        channel = await repos.get_channel_by_id(session, channel_id)
+        channel_title = (
+            channel.title or channel.username or str(channel.id)
+            if channel is not None
+            else str(channel_id)
+        )
+        text = _format_preview(
+            channel_title,
+            _preview_sections(selection),
+        )
         await session.commit()
 
-    style_block = selection["style"]
-    persona_block = selection["persona"]
-    emotion_block = selection["emotion"]
-    max_chars = resolve_max_chars(
-        settings.post_length if settings else "medium",
-        settings.post_length_custom if settings else None,
-    )
-    base = load_prompt("generate_post_v1").get("system", "")
-    try:
-        system_prompt = build_system_prompt(
-            base,
-            post_style="custom" if style_block is not None
-            else (settings.post_style if settings else "news"),
-            post_style_prompt=(
-                style_block.body if style_block is not None
-                else (settings.post_style_prompt if settings else None)
-            ),
-            post_persona_prompt=(
-                persona_block.body if persona_block is not None else None
-            ),
-            post_emotion="custom" if emotion_block is not None
-            else (settings.post_emotion if settings else "neutral"),
-            post_emotion_prompt=(
-                emotion_block.body if emotion_block is not None
-                else (settings.post_emotion_prompt if settings else None)
-            ),
-            max_chars=max_chars,
-        )
-    except PromptBuildError as exc:
-        await callback.answer(str(exc), show_alert=True)
-        return
-
-    text = (
-        f"🧩 System prompt ({utf16_len(system_prompt)} символов)\n\n"
-        + trim_plain(system_prompt, 3900)
-    )
-    await callback.message.answer(text)
+    await callback.message.answer(text, parse_mode="HTML")
     await callback.answer()
 
 

@@ -68,6 +68,25 @@ async def get_client_timezone(
     return timezone_name or "Europe/Moscow"
 
 
+async def update_channel_identity(
+    session: AsyncSession,
+    channel_id: int,
+    *,
+    title: str | None,
+    username: str | None,
+) -> None:
+    await session.execute(
+        update(m.Channel)
+        .where(m.Channel.id == channel_id)
+        .values(
+            title=title,
+            username=username,
+            rights_checked_at=utcnow(),
+            updated_at=utcnow(),
+        )
+    )
+
+
 async def mark_client_blocked(session: AsyncSession, tg_chat_id: int) -> None:
     await session.execute(
         update(m.Client)
@@ -599,6 +618,12 @@ async def save_settings(
     clear_post_style_prompt: bool = False,
     clear_post_emotion_prompt: bool = False,
 ) -> None:
+    if collect_interval_sec is not None and not (
+        120 <= collect_interval_sec <= 86400
+    ):
+        raise ValueError(
+            "collect_interval_sec must be between 120 and 86400 seconds"
+        )
     if generate_interval_sec is not None and not (
         120 <= generate_interval_sec <= 86400
     ):
@@ -2140,6 +2165,7 @@ __all__ = [
     "NewsSource",
     "upsert_client",
     "get_client_timezone",
+    "update_channel_identity",
     "mark_client_blocked",
     "get_channel_by_tg_id",
     "get_channel_by_id",

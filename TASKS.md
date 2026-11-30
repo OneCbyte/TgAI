@@ -2,22 +2,18 @@
 
 ## Промпты от Александра
 
-- [ ] **Финальный промпт персоны «Жириновский»**
-  - Ждём готовый текст от Александра.
-  - Заменить текущую заготовку в `prompts/Persona/zhirinovsky_persona.txt`.
-  - Выполнить `python -m scripts.seed_prompt_blocks`, чтобы обновить блок в БД и поднять `version`.
-  - Проверить `/persona` → «Жириновский» и предпросмотр system prompt.
+- [x] **Финальный промпт персоны «Жириновский»**
+  - Получен, заменил `prompts/Persona/zhirinovsky_persona.txt`.
+  - Выполнен seed, блок обновлён в БД.
 
-- [ ] **Промпт нейтральной эмоции**
-  - Ждём готовый текст от Александра.
-  - Добавить файл `prompts/Emotion/neutral_emotion.txt`.
-  - Добавить `emotion/neutral` в `PROMPT_BLOCK_DEFINITIONS` в `scripts/seed_prompt_blocks.py`.
-  - Выполнить seed и проверить, что нейтральный тон доступен в `/emotions`.
-  - Проверить, что нейтральная эмоция не конфликтует с style/persona и укладывается в лимит system prompt 12 000 символов.
+- [x] **Промпты эмоций**
+  - Получены `neutral_emotion.txt` и `no_emotion.txt`.
+  - Добавлены в `prompts/Emotion/` и `PROMPT_BLOCK_DEFINITIONS`.
+  - Выполнен seed, обе эмоции доступны в `/emotions`.
 
-### После получения текстов
+### Проверки
 
-- [ ] Обновить `docs/GENERATOR_CONTRACT.md` и примеры prompt-блоков.
-- [ ] Добавить/обновить тесты состава системных блоков.
-- [ ] Прогнать полный pytest и `ruff`.
+- [x] Обновлены `docs/GENERATOR_CONTRACT.md` и README.
+- [x] Обновлены тесты состава системных блоков.
+- [x] Прогнаны pytest и `ruff`.
 - [ ] Проверить живой предпросмотр и генерацию с `USE_STUBS=0`.

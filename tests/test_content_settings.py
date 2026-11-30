@@ -69,33 +69,50 @@ def _callback(data: str, user_id: int):
     )
 
 
+def _buttons(keyboard):
+    return [button for row in keyboard.inline_keyboard for button in row]
+
+
 def test_interval_keyboards_mark_current_and_have_next():
-    collect = collect_interval_keyboard(300)
-    collect_texts = [row[0].text for row in collect.inline_keyboard]
-    assert collect_texts[2] == "✅ 5 мин"
+    collect = collect_interval_keyboard(
+        300,
+        back_callback="wizard:back:topics",
+    )
+    collect_buttons = _buttons(collect)
+    collect_texts = [button.text for button in collect_buttons]
+    assert "✅ 5 мин" in collect_texts
     assert sum(text.startswith("✅") for text in collect_texts) == 1
-    assert collect.inline_keyboard[2][0].callback_data == "cint:300"
-    assert collect.inline_keyboard[-2][0].text == "Далее ➡️"
-    assert collect.inline_keyboard[-2][0].callback_data == "cint:done"
+    assert any(
+        button.callback_data == "cint:300"
+        for button in collect_buttons
+    )
+    assert "Далее ➡️" in collect_texts
+    assert "wizard:back:topics" in _callbacks(collect)
     assert collect.inline_keyboard[-1][0].callback_data == "menu:exit"
 
     generate = generate_interval_keyboard(1800)
-    generate_texts = [row[0].text for row in generate.inline_keyboard]
-    assert generate_texts[3] == "✅ 30 мин"
+    generate_buttons = _buttons(generate)
+    generate_texts = [button.text for button in generate_buttons]
+    assert "✅ 30 мин" in generate_texts
     assert sum(text.startswith("✅") for text in generate_texts) == 1
-    assert generate.inline_keyboard[3][0].callback_data == "gint:1800"
-    assert generate.inline_keyboard[4][0].text == "Свой…"
-    assert generate.inline_keyboard[4][0].callback_data == "gint:custom"
-    assert generate.inline_keyboard[-2][0].text == "Далее ➡️"
-    assert generate.inline_keyboard[-2][0].callback_data == "gint:done"
+    assert any(
+        button.callback_data == "gint:1800"
+        for button in generate_buttons
+    )
+    assert "Свой…" in generate_texts
+    assert "gint:custom" in _callbacks(generate)
+    assert "Далее ➡️" in generate_texts
+    assert "gint:done" in _callbacks(generate)
     assert generate.inline_keyboard[-1][0].callback_data == "menu:exit"
 
     fast = generate_interval_keyboard(120)
-    assert fast.inline_keyboard[0][0].text == "✅ 2 мин"
-    assert fast.inline_keyboard[0][0].callback_data == "gint:120"
+    assert any(
+        button.text == "✅ 2 мин" and button.callback_data == "gint:120"
+        for button in _buttons(fast)
+    )
 
     custom = generate_interval_keyboard(600)
-    custom_texts = [row[0].text for row in custom.inline_keyboard]
+    custom_texts = [button.text for button in _buttons(custom)]
     assert "✅ Свой…" in custom_texts
     assert sum(text.startswith("✅") for text in custom_texts) == 1
 
@@ -131,6 +148,105 @@ async def test_settings_generation_interval_advances_to_batch():
     assert any(
         row[0].text == "✅ 4" for row in keyboard.inline_keyboard
     )
+
+
+def test_topics_keyboard_uses_two_columns_and_all_row():
+    topics = [
+        SimpleNamespace(code="all", name_ru="Все рубрики"),
+        SimpleNamespace(code="russia", name_ru="Россия"),
+        SimpleNamespace(code="world", name_ru="Мир"),
+        SimpleNamespace(code="economy", name_ru="Экономика"),
+    ]
+    keyboard = topics_keyboard(
+        {"russia"},
+        topics,
+        back_callback="menu:settings",
+    )
+
+    assert keyboard.inline_keyboard[0][0].callback_data == "topic:all"
+    assert len(keyboard.inline_keyboard[0]) == 1
+    assert len(keyboard.inline_keyboard[1]) == 2
+    assert "menu:settings" in _callbacks(keyboard)
+
+
+def test_wizard_keyboards_have_back_buttons():
+    assert "wizard:back:topics" in _callbacks(
+        collect_interval_keyboard(120, back_callback="wizard:back:topics")
+    )
+    assert "wizard:back:collect" in _callbacks(
+        generate_interval_keyboard(300, back_callback="wizard:back:collect")
+    )
+    assert "wizard:back:generate" in _callbacks(
+        generate_batch_keyboard(3, back_callback="wizard:back:generate")
+    )
+    assert "wizard:back:batch" in _callbacks(
+        mode_keyboard(back_callback="wizard:back:batch")
+    )
+    assert "wizard:back:mode" in _callbacks(
+        quiet_keyboard("off", back_callback="wizard:back:mode")
+    )
+    assert "wizard:back:quiet" in _callbacks(
+        source_links_keyboard(0, back_callback="wizard:back:quiet")
+    )
+
+
+def test_collect_and_generate_interval_keyboards_share_presets():
+    collect_callbacks = _callbacks(collect_interval_keyboard(120))
+    generate_callbacks = _callbacks(generate_interval_keyboard(120))
+    for seconds in (120, 300, 900, 1800):
+        assert f"cint:{seconds}" in collect_callbacks
+        assert f"gint:{seconds}" in generate_callbacks
+
+
+@pytest.mark.asyncio
+async def test_settings_collect_interval_custom_flow():
+    state = FakeSettingsState({"channel_label": "Test"})
+    callback = _callback("cint:custom", 1)
+
+    await handlers_settings.choose_collect_interval(callback, state)
+
+    assert state.state == SettingsStates.choosing_collect_interval_custom
+    prompt = callback.message.answer.await_args.args[0]
+    assert "интервал сбора" in prompt
+    assert callback.message.answer.await_args.kwargs["parse_mode"] == "HTML"
+    assert "wizard:back:topics" in _callbacks(
+        callback.message.answer.await_args.kwargs["reply_markup"]
+    )
+
+    message = SimpleNamespace(
+        text="10",
+        from_user=SimpleNamespace(id=1, username=None, first_name="A"),
+        chat=SimpleNamespace(id=1),
+        answer=AsyncMock(),
+    )
+    await handlers_settings.receive_collect_interval_custom(message, state)
+
+    assert state.data["collect_interval_sec"] == 600
+    assert state.state == SettingsStates.choosing_collect_interval
+    text = message.answer.await_args.args[0]
+    assert "<blockquote>10 мин</blockquote>" in text
+    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
+async def test_wizard_back_returns_to_previous_step():
+    state = FakeSettingsState(
+        {
+            "channel_label": "Test",
+            "collect_interval_sec": 300,
+        }
+    )
+    callback = _callback("wizard:back:collect", 1)
+
+    await handlers_settings.wizard_back(callback, state)
+
+    assert state.state == SettingsStates.choosing_collect_interval
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Шаг 2" in text
+    keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
+    assert "✅ 5 мин" in [button.text for button in _buttons(keyboard)]
+    assert "wizard:back:topics" in _callbacks(keyboard)
+    callback.answer.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
@@ -207,22 +323,21 @@ async def test_settings_generation_interval_preset_clears_custom_quote():
     assert "<blockquote>" not in text
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert any(
-        row[0].text == "✅ 5 мин" for row in keyboard.inline_keyboard
+        button.text == "✅ 5 мин" for button in _buttons(keyboard)
     )
 
 
 def test_quiet_keyboard_marks_current_and_has_custom():
     keyboard = quiet_keyboard("custom")
-    texts = [row[0].text for row in keyboard.inline_keyboard]
+    texts = [button.text for button in _buttons(keyboard)]
     assert "✅ 🌙 Свой…" in texts
     assert "✅ 🔔 Не нужны" not in texts
-    assert keyboard.inline_keyboard[3][0].callback_data == "quiet:custom"
-    assert keyboard.inline_keyboard[-2][0].text == "Далее ➡️"
-    assert keyboard.inline_keyboard[-2][0].callback_data == "quiet:done"
+    assert "quiet:custom" in _callbacks(keyboard)
+    assert "quiet:done" in _callbacks(keyboard)
     assert keyboard.inline_keyboard[-1][0].callback_data == "menu:exit"
 
     preset = quiet_keyboard("2308")
-    preset_texts = [row[0].text for row in preset.inline_keyboard]
+    preset_texts = [button.text for button in _buttons(preset)]
     assert "✅ 🌙 23:00–08:00" in preset_texts
 
 
@@ -417,13 +532,17 @@ async def test_settings_batch_selection_then_mode():
 
 
 def test_generate_batch_keyboard_marks_current_and_has_next():
-    keyboard = generate_batch_keyboard(3)
-    texts = [row[0].text for row in keyboard.inline_keyboard]
-    assert texts[2] == "✅ 3"
+    keyboard = generate_batch_keyboard(3, back_callback="wizard:back:generate")
+    buttons = _buttons(keyboard)
+    texts = [button.text for button in buttons]
+    assert "✅ 3" in texts
     assert sum(text.startswith("✅") for text in texts) == 1
-    assert keyboard.inline_keyboard[2][0].callback_data == "gbatch:3"
-    assert keyboard.inline_keyboard[-2][0].text == "Далее ➡️"
-    assert keyboard.inline_keyboard[-2][0].callback_data == "gbatch:done"
+    assert any(
+        button.callback_data == "gbatch:3" for button in buttons
+    )
+    assert "Далее ➡️" in texts
+    assert "gbatch:done" in _callbacks(keyboard)
+    assert "wizard:back:generate" in _callbacks(keyboard)
     assert keyboard.inline_keyboard[-1][0].callback_data == "menu:exit"
 
 
@@ -476,19 +595,126 @@ def test_prompt_blocks_keyboard_marks_selected_and_custom_delete():
     assert "pblock:style:new" in callbacks
     assert "pblock:style:delete" in callbacks
     assert "pblock:style:preview" in callbacks
+    assert "👁 Показать свои промпты" in [
+        button.text for button in _buttons(keyboard)
+    ]
     assert keyboard.inline_keyboard[1][0].text == "✅ Свой"
 
     system_selected = prompt_blocks_keyboard("style", blocks, blocks[0])
     assert "pblock:style:delete" not in _callbacks(system_selected)
 
 
+@pytest.mark.asyncio
+async def test_prompt_preview_shows_all_custom_blocks_without_base(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 960020
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100960000020,
+        )
+        for kind, title, body in (
+            ("style", "Мой стиль", "CUSTOM STYLE BODY"),
+            ("persona", "Моя персона", "CUSTOM PERSONA BODY"),
+            ("emotion", "Мой тон", "CUSTOM EMOTION BODY"),
+        ):
+            block_id = await repos.create_custom_prompt_block(
+                session,
+                channel_id=channel.id,
+                kind=kind,
+                title=title,
+                body=body,
+                created_by_client_id=channel.client_id,
+            )
+            await repos.set_channel_prompt_block(
+                session,
+                channel.id,
+                kind,
+                block_id,
+            )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_prompts,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback("pblock:style:preview", tg_user_id)
+
+    await handlers_prompts._send_preview(callback, channel_id)
+
+    text = callback.message.answer.await_args.args[0]
+    assert "<blockquote>CUSTOM STYLE BODY</blockquote>" in text
+    assert "<blockquote>CUSTOM PERSONA BODY</blockquote>" in text
+    assert "<blockquote>CUSTOM EMOTION BODY</blockquote>" in text
+    assert "Ты — редактор" not in text
+    assert callback.message.answer.await_args.kwargs["parse_mode"] == "HTML"
+    callback.answer.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_prompt_preview_reports_missing_custom_blocks(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 960021
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100960000021,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_prompts,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback("pblock:style:preview", tg_user_id)
+
+    await handlers_prompts._send_preview(callback, channel_id)
+
+    text = callback.message.answer.await_args.args[0]
+    assert "Свои промпты не заданы" in text
+    assert "Ты — редактор" not in text
+    assert callback.message.answer.await_args.kwargs["parse_mode"] == "HTML"
+
+
+def test_prompt_preview_fits_telegram_limit():
+    sections = [
+        ("🎨", "Оформление", "Стиль", "Ж" * 2000),
+        ("🗣", "Стиль речи", "Персона", "Ж" * 2000),
+        ("🎭", "Эмоциональный тон", "Тон", "Ж" * 2000),
+    ]
+
+    text = handlers_prompts._format_preview("Test channel", sections)
+
+    assert handlers_prompts.utf16_len(text) <= handlers_prompts.PREVIEW_LIMIT
+    assert "…" in text
+
+    escaped = handlers_prompts._format_preview(
+        "Test channel",
+        [("🎨", "Оформление", "Стиль", "&" * 2000)],
+    )
+    assert handlers_prompts.utf16_len(escaped) <= handlers_prompts.PREVIEW_LIMIT
+
+
 def test_source_links_keyboard_is_toggle_plus_done():
-    off = source_links_keyboard(0)
+    off = source_links_keyboard(0, back_callback="wizard:back:quiet")
     assert off.inline_keyboard[0][0].text == "✅ Показывать"
     assert off.inline_keyboard[0][0].callback_data == "slinks:toggle"
-    assert off.inline_keyboard[1][0].text == "Готово ➡️"
-    assert off.inline_keyboard[1][0].callback_data == "slinks:done"
-    assert off.inline_keyboard[2][0].callback_data == "menu:exit"
+    assert off.inline_keyboard[0][1].text == "Готово ➡️"
+    assert off.inline_keyboard[0][1].callback_data == "slinks:done"
+    assert "wizard:back:quiet" in _callbacks(off)
+    assert off.inline_keyboard[-1][0].callback_data == "menu:exit"
 
     on = source_links_keyboard(1)
     assert on.inline_keyboard[0][0].text == "❌ Не показывать"
@@ -504,7 +730,7 @@ def test_all_menu_keyboards_have_exit_button():
             set(),
             [SimpleNamespace(code="russia", name_ru="Россия")],
         ),
-        collect_interval_keyboard(60),
+        collect_interval_keyboard(120),
         generate_interval_keyboard(900),
         generate_batch_keyboard(3),
         mode_keyboard(),

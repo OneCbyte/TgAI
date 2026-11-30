@@ -270,8 +270,12 @@ class ChannelSetting(TimestampMixin, Base):
     __tablename__ = "channel_settings"
     __table_args__ = (
         CheckConstraint(
-            "collect_interval_sec >= 30",
+            "collect_interval_sec >= 120",
             name="ck_channel_settings_collect_interval_min",
+        ),
+        CheckConstraint(
+            "collect_interval_sec <= 86400",
+            name="ck_channel_settings_collect_interval_max",
         ),
         CheckConstraint(
             "generate_interval_sec >= 120",
@@ -304,7 +308,7 @@ class ChannelSetting(TimestampMixin, Base):
     )
     collect_interval_sec: Mapped[int] = mapped_column(
         INTEGER_UNSIGNED,
-        default=60,
+        default=120,
         nullable=False,
     )
     generate_interval_sec: Mapped[int] = mapped_column(

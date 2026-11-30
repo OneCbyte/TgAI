@@ -2,7 +2,13 @@ from aiogram import Bot, F, Router, types
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
-from bot import handlers_connect, handlers_content, handlers_new_post, handlers_prompts
+from bot import (
+    channel_sync,
+    handlers_connect,
+    handlers_content,
+    handlers_new_post,
+    handlers_prompts,
+)
 from bot import menu as menu_ui
 from bot.deps import session_factory
 from db import repos
@@ -136,7 +142,14 @@ async def _render_channel(
 async def open_main(
     callback: types.CallbackQuery,
     state: FSMContext,
+    bot: Bot | None = None,
 ) -> None:
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            callback.from_user,
+            callback.message.chat.id,
+        )
     await _render_main(callback, state)
     await callback.answer()
 
@@ -154,7 +167,14 @@ async def open_cabinet(
 async def open_settings(
     callback: types.CallbackQuery,
     state: FSMContext,
+    bot: Bot | None = None,
 ) -> None:
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            callback.from_user,
+            callback.message.chat.id,
+        )
     await _render_settings(callback, state)
     await callback.answer()
 

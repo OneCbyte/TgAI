@@ -94,6 +94,20 @@ PROMPT_BLOCK_DEFINITIONS = [
         "file": "Emotion/optimistic_emotion.txt",
         "sort_order": 30,
     },
+    {
+        "kind": "emotion",
+        "code": "neutral",
+        "title": "Нейтральный",
+        "file": "Emotion/neutral_emotion.txt",
+        "sort_order": 40,
+    },
+    {
+        "kind": "emotion",
+        "code": "no_emotion",
+        "title": "Без эмоций",
+        "file": "Emotion/no_emotion.txt",
+        "sort_order": 50,
+    },
 ]
 
 
