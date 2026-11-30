@@ -8,7 +8,7 @@ from bot.previews import fanout_draft_preview
 from db import models as m
 from db import repos
 from db.session import utcnow
-from gen.generate import generate_post
+from gen.generate import generate_post_from_group
 from notifications import notify_operator
 from redis_keys import channel_lock
 
@@ -114,6 +114,12 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
     llm_client = ctx["llm"]
 
     async with session_factory() as session:
+        if info.get("sleep_enabled"):
+            logger.info("режим сна, генерация пропущена channel=%s", channel_id)
+            await _reschedule(session, channel_id, interval_sec)
+            await session.commit()
+            return
+
         if is_quiet_now(info):
             logger.info("тихие часы, генерация пропущена channel=%s", channel_id)
             await _reschedule(session, channel_id, interval_sec)
@@ -135,8 +141,24 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
             await session.commit()
             return
 
-        text = await generate_post(
+        sources = await repos.get_grouped_news_sources(session, group.id)
+        if not sources:
+            logger.info("у группы нет источников group=%s", group.id)
+            await _reschedule(session, channel_id, interval_sec)
+            await session.commit()
+            return
+
+        topic = await session.get(m.Topic, group.topic_id)
+        topic_name = (
+            topic.name_ru
+            if topic is not None
+            else str(group.topic_id)
+        )
+
+        text = await generate_post_from_group(
             group,
+            sources,
+            topic_name,
             llm_client,
             post_length=info.get("post_length", "medium"),
             post_length_custom=info.get("post_length_custom"),
@@ -147,12 +169,19 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
         )
         try:
             image_urls = await repos.get_grouped_news_image_urls(session, group.id)
+            source_links = None
+            if info.get("show_source_links"):
+                source_links = [
+                    {"source_name": source.source_name, "url": source.url}
+                    for source in sources
+                ]
             draft_id = await repos.create_draft(
                 session,
                 channel_id,
                 group.id,
                 text,
                 image_urls=image_urls,
+                source_links=source_links,
             )
         except repos.DraftLimitExceeded:
             logger.info("очередь черновиков полна channel=%s", channel_id)

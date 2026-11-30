@@ -527,6 +527,7 @@ async def save_settings(
     quiet_from: time | None = None,
     quiet_to: time | None = None,
     show_source_links: int | None = None,
+    sleep_enabled: int | None = None,
     drafts_limit: int | None = None,
     post_length: str | None = None,
     post_length_custom: int | None = None,
@@ -546,6 +547,7 @@ async def save_settings(
         "quiet_from": quiet_from,
         "quiet_to": quiet_to,
         "show_source_links": show_source_links,
+        "sleep_enabled": sleep_enabled,
         "drafts_limit": drafts_limit,
         "post_length": post_length,
         "post_length_custom": post_length_custom,
@@ -836,14 +838,82 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
 async def get_new_items(
     session: AsyncSession,
     topic_code: str,
+    limit: int | None = None,
 ) -> list[m.NewsItem]:
-    result = await session.scalars(
+    statement = (
         select(m.NewsItem)
         .join(m.Topic, m.Topic.id == m.NewsItem.topic_id)
         .where(m.Topic.code == topic_code, m.NewsItem.status == "new")
         .order_by(m.NewsItem.published_at.desc(), m.NewsItem.fetched_at.desc())
     )
+    if limit is not None:
+        statement = statement.limit(limit)
+    result = await session.scalars(statement)
     return list(result.all())
+
+
+async def get_recent_grouped_news(
+    session: AsyncSession,
+    topic_code: str,
+    hours: int = 24,
+    limit: int = 20,
+) -> list[m.GroupedNews]:
+    cutoff = utcnow() - timedelta(hours=hours)
+    result = await session.scalars(
+        select(m.GroupedNews)
+        .join(m.Topic, m.Topic.id == m.GroupedNews.topic_id)
+        .where(
+            m.Topic.code == topic_code,
+            m.GroupedNews.status == "fresh",
+            m.GroupedNews.created_at >= cutoff,
+        )
+        .order_by(m.GroupedNews.created_at.desc())
+        .limit(limit)
+    )
+    return list(result.all())
+
+
+async def get_grouped_news_by_fingerprint(
+    session: AsyncSession,
+    fingerprint: str,
+) -> m.GroupedNews | None:
+    return await session.scalar(
+        select(m.GroupedNews).where(m.GroupedNews.fingerprint == fingerprint)
+    )
+
+
+async def get_grouped_news_sources(
+    session: AsyncSession,
+    grouped_news_id: int,
+) -> list[m.GroupedNewsSource]:
+    result = await session.scalars(
+        select(m.GroupedNewsSource)
+        .where(m.GroupedNewsSource.grouped_news_id == grouped_news_id)
+        .order_by(m.GroupedNewsSource.position, m.GroupedNewsSource.id)
+    )
+    return list(result.all())
+
+
+async def count_grouped_news_sources(
+    session: AsyncSession,
+    grouped_news_id: int,
+) -> int:
+    count = await session.scalar(
+        select(func.count(m.GroupedNewsSource.id)).where(
+            m.GroupedNewsSource.grouped_news_id == grouped_news_id
+        )
+    )
+    return int(count or 0)
+
+
+async def list_source_names(session: AsyncSession) -> dict[int, str]:
+    result = await session.execute(
+        select(m.Source.id, m.Source.display_name, m.Source.code)
+    )
+    return {
+        source_id: display_name or code
+        for source_id, display_name, code in result.all()
+    }
 
 
 async def get_grouped_news_image_urls(
@@ -918,20 +988,51 @@ async def attach_items_to_group(
     )
 
 
+async def insert_grouped_news_source_data(
+    session: AsyncSession,
+    *,
+    grouped_news_id: int,
+    news_item_id: int,
+    source_id: int,
+    source_name: str,
+    title: str,
+    body: str | None,
+    url: str | None,
+    published_at,
+    position: int,
+) -> None:
+    statement = mysql_insert(m.GroupedNewsSource).values(
+        grouped_news_id=grouped_news_id,
+        news_item_id=news_item_id,
+        source_id=source_id,
+        source_name=source_name,
+        title=title,
+        body=body,
+        url=url,
+        published_at=published_at,
+        position=position,
+        created_at=utcnow(),
+    )
+    await session.execute(statement.prefix_with("IGNORE"))
+
+
 async def insert_grouped_news_source(
     session: AsyncSession,
     grouped_news_id: int,
     item: m.NewsItem,
     position: int = 0,
+    source_name: str | None = None,
 ) -> None:
-    source_name = await session.scalar(
-        select(m.Source.display_name).where(m.Source.id == item.source_id)
-    )
+    if not source_name:
+        source_name = await session.scalar(
+            select(m.Source.display_name).where(m.Source.id == item.source_id)
+        )
     if not source_name:
         source_name = await session.scalar(
             select(m.Source.code).where(m.Source.id == item.source_id)
         )
-    statement = mysql_insert(m.GroupedNewsSource).values(
+    await insert_grouped_news_source_data(
+        session,
         grouped_news_id=grouped_news_id,
         news_item_id=item.id,
         source_id=item.source_id,
@@ -941,9 +1042,7 @@ async def insert_grouped_news_source(
         url=item.url,
         published_at=item.published_at,
         position=position,
-        created_at=utcnow(),
     )
-    await session.execute(statement.prefix_with("IGNORE"))
 
 
 async def get_ripe_topics(session: AsyncSession) -> list[str]:
@@ -981,6 +1080,36 @@ async def update_topic_last_collected(
         .where(m.Topic.code == topic_code)
         .values(last_collected_at=utcnow())
     )
+
+
+async def update_topic_last_grouped(
+    session: AsyncSession,
+    topic_code: str,
+) -> None:
+    await session.execute(
+        update(m.Topic)
+        .where(m.Topic.code == topic_code)
+        .values(last_grouped_at=utcnow())
+    )
+
+
+async def has_active_topic_channels(
+    session: AsyncSession,
+    topic_code: str,
+) -> bool:
+    count = await session.scalar(
+        select(func.count(func.distinct(m.Channel.id)))
+        .select_from(m.Topic)
+        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.Topic.id)
+        .join(m.Channel, m.Channel.id == m.ChannelTopic.channel_id)
+        .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
+        .where(
+            m.Topic.code == topic_code,
+            m.Channel.status == "active",
+            m.ChannelSetting.sleep_enabled == 0,
+        )
+    )
+    return bool(count)
 
 
 async def delete_expired_news(session: AsyncSession) -> int:
@@ -1563,6 +1692,7 @@ async def get_channels_due_for_generation(
             m.ChannelSetting.quiet_from,
             m.ChannelSetting.quiet_to,
             m.ChannelSetting.show_source_links,
+            m.ChannelSetting.sleep_enabled,
             m.ChannelSetting.post_length,
             m.ChannelSetting.post_length_custom,
             m.ChannelSetting.post_style,
@@ -1577,6 +1707,7 @@ async def get_channels_due_for_generation(
         .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
         .where(
             m.Channel.status == "active",
+            m.ChannelSetting.sleep_enabled == 0,
             m.Job.status == "scheduled",
             or_(m.Job.next_run_at.is_(None), m.Job.next_run_at <= now),
         )
@@ -1682,13 +1813,21 @@ __all__ = [
     "get_topic_rubrics",
     "upsert_news_item",
     "get_new_items",
+    "get_recent_grouped_news",
+    "get_grouped_news_by_fingerprint",
+    "get_grouped_news_sources",
+    "count_grouped_news_sources",
+    "list_source_names",
     "get_grouped_news_image_urls",
     "count_news_by_topic",
     "insert_grouped_news",
     "insert_grouped_news_source",
+    "insert_grouped_news_source_data",
     "attach_items_to_group",
     "get_ripe_topics",
     "update_topic_last_collected",
+    "update_topic_last_grouped",
+    "has_active_topic_channels",
     "delete_expired_news",
     "delete_expired_grouped_news",
     "pick_fresh_grouped_news",

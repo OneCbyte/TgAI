@@ -106,6 +106,25 @@ def quiet_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def source_links_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="⬜ Пусто",
+                    callback_data="slinks:0",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="✅ Галочка",
+                    callback_data="slinks:1",
+                )
+            ],
+        ]
+    )
+
+
 def active_channel_keyboard(channels: list, active_channel_id: int) -> InlineKeyboardMarkup:
     rows = []
     for channel in channels:

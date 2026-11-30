@@ -218,11 +218,19 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
         await session.commit()
 
         has_image = bool(_draft_images(draft))
-        if has_image and utf16_len(draft.text) <= 1024:
-            html_text = render_post_html(draft.text, None, limit=1024)
-            mode = "photo"
+        if has_image:
+            html_text = render_post_html(
+                draft.text,
+                limit=1024,
+                source_links=draft.source_links,
+            )
+            mode = "photo" if utf16_len(html_text) <= 1024 else "text"
         else:
-            html_text = render_post_html(draft.text, None, limit=4096)
+            html_text = render_post_html(
+                draft.text,
+                limit=4096,
+                source_links=draft.source_links,
+            )
             mode = "text"
 
         try:

@@ -96,6 +96,39 @@ async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel,
 
 
 @pytest.mark.asyncio
+async def test_has_active_topic_channels_respects_sleep(
+    session_factory, make_channel
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810201,
+            tg_channel_id=-100810000201,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await session.commit()
+        assert await repos.has_active_topic_channels(session, "russia") is True
+
+        await repos.save_settings(session, channel.id, sleep_enabled=1)
+        await session.commit()
+        assert await repos.has_active_topic_channels(session, "russia") is False
+
+
+@pytest.mark.asyncio
+async def test_show_source_links_setting_persists(session_factory, make_channel):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810202,
+            tg_channel_id=-100810000202,
+        )
+        await repos.save_settings(session, channel.id, show_source_links=1)
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.show_source_links == 1
+
+
+@pytest.mark.asyncio
 async def test_create_draft_limit(session_factory, make_channel, make_grouped_news):
     async with session_factory() as session:
         channel = await make_channel(

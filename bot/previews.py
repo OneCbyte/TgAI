@@ -82,7 +82,10 @@ async def fanout_draft_preview(
     await session.commit()
 
     images = _draft_images(context["draft"])
-    preview = f"Канал: {channel_title}\n\n{preview_text(text, version)}"
+    preview = (
+        f"Канал: {channel_title}\n\n"
+        f"{preview_text(text, version, context['draft'].source_links)}"
+    )
     sent_count = 0
     for client_id, chat_id in recipients:
         try:

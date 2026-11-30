@@ -5,12 +5,17 @@
 | `parsers/lenta.py` | production-парсер Lenta (async aiohttp, `type=1`, ретраи, пагинация) | — | Роман |
 | `parsers/fallback_lenta_legacy.py` | fallback-заглушка (бывший `lenta_dev.py`) | `parsers/lenta.py` | Миша |
 | `parsers/legacy_LentaRu.py` | исходный legacy-парсер (requests/pandas, не подключается) | — | Роман |
-| `split/dev.py` | `DevSplit`: наивная кластеризация (одна новость — один кластер) | production-split (DS strict JSON) | Миша |
-| `llm/mock.py` | `MockLLMClient` | `llm/deepseek.py` (retry×3, 429/402, breaker) | Миша |
-| `prompts/*_v0.yaml` | черновые промпты | боевые промпты v1 | Александр |
+| `split/dev.py` | `DevSplit`: fallback «одна новость — одна `grouped_news`» | `split/grouping.py` | Роман |
+| `split/grouping.py` | production-группировка по заголовку/snippet, полная и инкрементальная | — | Роман |
+| `llm/mock.py` | `MockLLMClient` для `USE_STUBS=1` | `llm/deepseek.py` | Роман |
+| `llm/deepseek.py` | клиент DeepSeek: JSON mode, ретраи 429/5xx, 402 | circuit breaker — следующий этап | Роман |
+| `prompts/generate_post_v1.yaml` | боевой промпт генерации по группе и источникам | — | Александр |
+| `prompts/generate_post_v0.yaml` | старый промпт для обратной совместимости | v1 | Александр |
 
 ## Правила замены
 
 - Заглушка должна быть 1-в-1 совместима по интерфейсу из `contracts/` (`Split`, `LLMClient`, `NewsParser`).
 - Замена происходит отдельным коммитом с упоминанием соответствующего интерфейса.
 - Новый источник подключается через `parsers/registry.py` (`PARSERS`) + маппинги `source_topic_rubrics`.
+- Splitter — наш компонент; Миша отвечает только за парсеры источников.
+- Следующие источники: Telegram-пресет и `news_tbd`.

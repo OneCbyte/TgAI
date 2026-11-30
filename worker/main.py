@@ -48,14 +48,20 @@ async def on_startup(ctx: dict) -> None:
 
     from split.dev import DevSplit
 
-    ctx["split"] = DevSplit(ctx["session_factory"])
-
     if settings.use_stubs:
         from llm.mock import MockLLMClient
 
         ctx["llm"] = MockLLMClient()
+        ctx["split"] = DevSplit(ctx["session_factory"])
     else:
-        raise NotImplementedError("реальный DeepSeek-клиент добавит Миша")
+        from llm.deepseek import DeepSeekClient
+        from split.grouping import GroupingSplitter
+
+        ctx["llm"] = DeepSeekClient()
+        ctx["split"] = GroupingSplitter(
+            ctx["session_factory"],
+            ctx["llm"],
+        )
 
 
 async def on_shutdown(ctx: dict) -> None:
@@ -82,6 +88,19 @@ async def tick_collector(ctx: dict) -> None:
         for topic_code in ripe_topics:
             try:
                 new_count = await split.collect(topic_code)
+                if not await repos.has_active_topic_channels(
+                    session, topic_code
+                ):
+                    await repos.update_topic_last_collected(
+                        session, topic_code
+                    )
+                    await session.commit()
+                    logger.info(
+                        "topic=%s new=%s grouped=0 (sleep)",
+                        topic_code,
+                        new_count,
+                    )
+                    continue
                 grouped_count = await split.cluster(topic_code)
                 await repos.update_topic_last_collected(session, topic_code)
                 await session.commit()

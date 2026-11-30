@@ -22,12 +22,40 @@ async def test_tick_collector_isolates_topic_failure(session_factory, monkeypatc
 
     monkeypatch.setattr(repos, "get_ripe_topics", AsyncMock(return_value=["russia", "world"]))
     monkeypatch.setattr(repos, "update_topic_last_collected", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        repos,
+        "has_active_topic_channels",
+        AsyncMock(return_value=True),
+    )
 
     ctx = {"session_factory": session_factory, "split": split}
     await tick_collector(ctx)  # must not raise
 
     assert split.collect.await_count == 2
     assert split.cluster.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_tick_collector_skips_grouping_when_topic_sleeps(
+    session_factory, monkeypatch
+):
+    split = AsyncMock()
+    split.collect = AsyncMock(return_value=1)
+    split.cluster = AsyncMock(return_value=0)
+
+    monkeypatch.setattr(repos, "get_ripe_topics", AsyncMock(return_value=["russia"]))
+    monkeypatch.setattr(repos, "update_topic_last_collected", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        repos,
+        "has_active_topic_channels",
+        AsyncMock(return_value=False),
+    )
+
+    ctx = {"session_factory": session_factory, "split": split}
+    await tick_collector(ctx)
+
+    assert split.collect.await_count == 1
+    assert split.cluster.await_count == 0
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,13 @@
 import pytest
 from unittest.mock import ANY, AsyncMock
 
-from bot.render import render_post_html, to_plain, trim_plain, utf16_len
+from bot.render import (
+    preview_text,
+    render_post_html,
+    to_plain,
+    trim_plain,
+    utf16_len,
+)
 from db import repos
 from worker.generation import generate_for_channel
 
@@ -35,6 +41,41 @@ def test_render_post_html_order_trim_escape_link():
     assert 'href="https://x.com/?a=1&amp;b=2"' in linked
     assert "Источник" in linked
     assert linked.endswith("</a>")
+
+
+def test_render_source_links_single_and_multiple():
+    single = render_post_html(
+        "text",
+        source_links=[{"source_name": "Lenta.ru", "url": "https://lenta.ru/1"}],
+        limit=4096,
+    )
+    assert '<a href="https://lenta.ru/1">Lenta.ru</a>' in single
+    assert "и ещё" not in single
+
+    multiple = render_post_html(
+        "text",
+        source_links=[
+            {"source_name": "Lenta.ru", "url": "https://lenta.ru/1"},
+            {"source_name": "РБК", "url": "https://rbc.ru/2"},
+            {"source_name": "Третий", "url": None},
+        ],
+        limit=4096,
+    )
+    assert '<a href="https://lenta.ru/1">Lenta.ru</a>' in multiple
+    assert "и ещё 2" in multiple
+    assert "rbc.ru" not in multiple
+
+
+def test_preview_text_includes_source_links():
+    preview = preview_text(
+        "post",
+        1,
+        source_links=[
+            {"source_name": "Lenta.ru", "url": "https://lenta.ru/1"},
+            {"source_name": "РБК", "url": None},
+        ],
+    )
+    assert "Источник: Lenta.ru — https://lenta.ru/1 и ещё 1" in preview
 
 
 @pytest.mark.asyncio
@@ -105,7 +146,19 @@ async def test_generate_for_channel_auto_creates_approved_draft(
             session, tg_user_id=820003, tg_channel_id=-100820000003, mode="auto"
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        await make_grouped_news(session)
+        group = await make_grouped_news(session, title="Group title")
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=None,
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+            url="https://example.test/news",
+            published_at=None,
+            position=0,
+        )
         await session.commit()
         channel_id = channel.id
 
@@ -122,8 +175,19 @@ async def test_generate_for_channel_auto_creates_approved_draft(
         "generate_interval_sec": 900,
         "drafts_limit": 10,
         "mode": "auto",
+        "show_source_links": 1,
     }
     await generate_for_channel(ctx, info)
 
     assert llm.chat.call_count == 1
+    user_message = llm.chat.await_args.args[0][1]["content"]
+    assert "Group title" in user_message
+    assert "Source title" in user_message
+    assert "Source body" in user_message
     redis.enqueue_job.assert_awaited_once_with("publish_draft", ANY)
+    draft_id = redis.enqueue_job.await_args.args[1]
+    async with session_factory() as session:
+        draft = await repos.get_draft(session, draft_id)
+    assert draft.source_links == [
+        {"source_name": "Lenta.ru", "url": "https://example.test/news"}
+    ]

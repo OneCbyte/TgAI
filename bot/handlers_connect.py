@@ -73,6 +73,7 @@ async def _start_settings(
         topics = await repos.get_active_topics(session)
         active_codes = {topic.code for topic in topics}
         raw_codes = await repos.get_channel_topic_codes(session, channel_id)
+        channel_settings = await repos.get_channel_settings(session, channel_id)
         selected_codes = []
         for code in raw_codes:
             resolved = repos.resolve_topic_code(code)
@@ -84,6 +85,11 @@ async def _start_settings(
         channel_id=channel_id,
         channel_label=channel_label,
         topics=selected_codes,
+        show_source_links=(
+            channel_settings.show_source_links
+            if channel_settings is not None
+            else 0
+        ),
     )
 
     await message.answer(
@@ -192,6 +198,7 @@ async def cmd_start(message: types.Message) -> None:
         "/connect — подключить канал и настроить его\n"
         "/list — каналы и выбор текущего\n"
         "/settings — настройки текущего канала\n"
+        "/sleep — режим сна: пауза автогенерации\n"
         "/length — длина поста\n"
         "/style — оформление поста\n"
         "/emotions — эмоциональный тон\n"
@@ -885,6 +892,12 @@ async def cmd_status(message: types.Message) -> None:
             post_emotion = (
                 channel_settings.post_emotion if channel_settings else "neutral"
             )
+            show_source_links = (
+                channel_settings.show_source_links if channel_settings else 0
+            )
+            sleep_enabled = (
+                channel_settings.sleep_enabled if channel_settings else 0
+            )
             approvals_notifications = (
                 "включены" if membership.notify_approvals else "выключены"
             )
@@ -900,6 +913,8 @@ async def cmd_status(message: types.Message) -> None:
                 f"{generate_interval_sec} сек\n"
                 f"Черновики: {pending}/{drafts_limit}\n"
                 f"Длина: {post_length}, стиль: {post_style}, тон: {post_emotion}\n"
+                f"Ссылки на источники: {'✅' if show_source_links else '⬜'}\n"
+                f"Режим сна: {'включён' if sleep_enabled else 'выключен'}\n"
                 f"Опубликовано постов: {channel.posts_count}\n"
                 f"Уведомления о согласованиях: {approvals_notifications}\n"
                 f"Уведомления о публикациях: {publication_notifications}"

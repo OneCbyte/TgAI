@@ -8,6 +8,8 @@ PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 LENGTH_CAPS = {"short": 400, "medium": 800, "long": 1600}
 DEFAULT_MAX_CHARS = 800
+MAX_SOURCE_CHARS = 8000
+MAX_TOTAL_SOURCE_CHARS = 32000
 
 STYLE_INSTRUCTIONS = {
     "news": "Пиши строго новостным стилем: только факты, без оценок и эмоций.",
@@ -99,6 +101,58 @@ def build_system_prompt(
 
     parts.append(f"Уложись в {max_chars} символов.")
     return "\n".join(part for part in parts if part)
+
+
+async def generate_post_from_group(
+    group,
+    sources: list,
+    topic_name: str,
+    llm_client,
+    prompt_id: str = "generate_post_v1",
+    *,
+    post_length: str = "medium",
+    post_length_custom: int | None = None,
+    post_style: str = "news",
+    post_style_prompt: str | None = None,
+    post_emotion: str = "neutral",
+    post_emotion_prompt: str | None = None,
+) -> str:
+    prompt = load_prompt(prompt_id)
+    source_blocks: list[str] = []
+    for source in sources:
+        body = source.body or source.title or ""
+        body = trim_utf16(body, MAX_SOURCE_CHARS)
+        source_blocks.append(
+            "Источник: "
+            f"{source.source_name}\n"
+            f"Заголовок источника: {source.title}\n"
+            f"Текст:\n{body or '[текст отсутствует]'}"
+        )
+    sources_text = trim_utf16(
+        "\n\n".join(source_blocks),
+        MAX_TOTAL_SOURCE_CHARS,
+    )
+    user_content = prompt["user"].format(
+        topic=topic_name,
+        title=group.title,
+        sources=sources_text,
+    )
+    max_chars = resolve_max_chars(post_length, post_length_custom)
+    system_content = build_system_prompt(
+        prompt.get("system", ""),
+        post_style=post_style,
+        post_style_prompt=post_style_prompt,
+        post_emotion=post_emotion,
+        post_emotion_prompt=post_emotion_prompt,
+        max_chars=max_chars,
+    )
+    messages = [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": user_content},
+    ]
+    raw = await llm_client.chat(messages)
+    text = to_plain_text(raw).strip()
+    return trim_utf16(text, max_chars)
 
 
 async def generate_post(

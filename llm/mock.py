@@ -22,11 +22,17 @@ class MockLLMClient(LLMClient):
              if message.get("role") == "user"),
             "",
         )
-        match = re.search(r"Событие:[ \t]*([^\r\n]*)", user_message)
+        match = re.search(
+            r"(?:Событие|Заголовок новости):[ \t]*\r?\n?[ \t]*([^\r\n]*)",
+            user_message,
+        )
         event = match.group(1).strip() if match else user_message[:120]
+        topic_match = re.search(r"Тема:[ \t]*([^\r\n]*)", user_message)
+        topic = topic_match.group(1).strip() if topic_match else ""
 
         logger.debug("Mock LLM generated deterministic response")
-        return f"📰 {event}\n\nКратко о главном. Подробности — в источнике."
+        prefix = f"📰 {topic}: {event}" if topic else f"📰 {event}"
+        return f"{prefix}\n\nКратко о главном. Подробности — в источнике."
 
 
 __all__ = ["MockLLMClient"]

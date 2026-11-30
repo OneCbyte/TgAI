@@ -34,6 +34,7 @@ BOT_COMMANDS = [
     BotCommand(command="connect", description="Подключить канал"),
     BotCommand(command="list", description="Каналы и выбор текущего"),
     BotCommand(command="settings", description="Настройки текущего канала"),
+    BotCommand(command="sleep", description="Режим сна: пауза автогенерации"),
     BotCommand(command="length", description="Длина поста"),
     BotCommand(command="style", description="Оформление поста"),
     BotCommand(command="emotions", description="Эмоциональный тон"),

@@ -2,7 +2,7 @@
 
 TgAI — прототип Telegram-ассистента для новостных каналов. Он собирает новости Lenta.ru по внутренним топикам, группирует одинаковые события, готовит посты с учётом настроек канала и публикует их вручную после согласования или автоматически.
 
-> **Текущее состояние:** реализованы мультиканальность (`owner`/`admin`, инвайты), настройки каналов, персональные уведомления, ручное согласование, контент-настройки (`/length`, `/style`, `/emotions`), публикация с ретраями и кэшем `tg_file_id`, Redis-lock, тихие часы, инциденты и уведомление о запуске. Схема переведена на `grouped_news` + `grouped_news_sources`; Lenta-парсер сохраняет `body` и `snippet`. Полноценный splitter группировки, генератор по всем источникам, ссылки на источники в постах и режим сна ещё в разработке. Генерация сейчас работает через `MockLLMClient`; при `USE_STUBS=0` worker завершает startup с `NotImplementedError`.
+> **Текущее состояние:** реализованы мультиканальность (`owner`/`admin`, инвайты), настройки каналов, персональные уведомления, ручное согласование, контент-настройки (`/length`, `/style`, `/emotions`), публикация с ретраями и кэшем `tg_file_id`, Redis-lock, тихие часы, инциденты и уведомление о запуске. Схема переведена на `grouped_news` + `grouped_news_sources`; Lenta-парсер сохраняет `body` и `snippet`. Реализованы группировка по заголовку (`split/grouping.py`), DeepSeek-клиент, генератор по одной группе со всеми источниками, ссылки на источники и режим сна `/sleep`. При `USE_STUBS=1` используются `DevSplit` и `MockLLMClient`.
 
 Целевой процесс, схема БД и сценарии — в `uml_diagrams/`.
 
@@ -66,7 +66,22 @@ publications            — результат публикации
 - `parsers/legacy_LentaRu.py` — исходный legacy-парсер, не импортируется; `parsers/fallback_lenta_legacy.py` — fallback-заглушка.
 - Топики кросс-источниковые: `topics` (канонические) + `source_topic_rubrics` (`source_id`, `topic_id`, `rubric_code`). Управление — функции `db.repos.create_topic`/`upsert_source_topic`/`remove_source_topic`/`list_topic_sources`/`list_source_topics`/`get_topic_rubrics`; алиасы `economy→economics`, `tech→science`, `security→forces`.
 - `split/dev.py`: fallback-сбор через `LentaParser` по маппингам `source_topic_rubrics` и **наивная группировка — одна новость на одну `grouped_news`**. При создании группы копирует источник в `grouped_news_sources`.
-- Полноценный `split/grouping.py` с группировкой по заголовкам и инкрементальным пополнением — следующий этап.
+- `split/grouping.py`: production-группировка по заголовку и `snippet` через DeepSeek; полная и инкрементальная (заголовки свежих групп за 24 часа, `existing_grouped_news_id`). Факты и мнения не выделяются.
+- `llm/deepseek.py`: клиент DeepSeek с JSON mode, ретраями 429/5xx и отдельной обработкой 402.
+
+### Генерация
+
+- `worker/generation.py` выбирает одну `grouped_news` для канала, загружает все её `grouped_news_sources` и передаёт в генератор `topic`, `grouped_news.title`, `source_name`, `source_title` и полный `source_text` с лимитами 8 000/32 000 символов.
+- `gen/generate.py`: `generate_post_from_group()` собирает промпт по всем источникам группы; `prompts/generate_post_v1.yaml` задаёт структуру.
+- Генерация использует настройки `/length`, `/style`, `/emotions`; при `USE_STUBS=1` работает `MockLLMClient`, при `USE_STUBS=0` — DeepSeek.
+
+### Ссылки на источники и режим сна
+
+- `show_source_links` настраивается в `/settings` (`⬜ Пусто` / `✅ Галочка`).
+- Внизу поста: один источник — кликабельная ссылка, несколько — первый источник + `и ещё N`.
+- `drafts.source_links` хранит снимок источников; выключение настройки не убирает ссылки из уже созданных черновиков.
+- `/sleep` ставит канал на паузу автогенерации; сбор новостей продолжается, splitter пропускается, если все каналы топика спят.
+- `/new_post` и ручное согласование работают в режиме сна.
 
 ### Схема БД
 
@@ -74,7 +89,7 @@ publications            — результат публикации
 - Ключевые таблицы: `news_items`, `grouped_news`, `grouped_news_sources`, `drafts`, `publications`.
 - `grouped_news` содержит `title`, `fingerprint`, `status`, TTL 48 часов.
 - `grouped_news_sources` содержит копии `title`/`body`/`url` источников.
-- В `channel_settings` уже есть поля `sleep_enabled` и `show_source_links`; в `drafts.source_links` зарезервирован JSON-снимок ссылок.
+- `channel_settings` содержит `sleep_enabled` и `show_source_links`; `drafts.source_links` хранит JSON-снимок ссылок.
 - Текущая миграция: `8c4d1e2f9a70`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
@@ -86,18 +101,13 @@ publications            — результат публикации
 
 ## В разработке
 
-- `split/grouping.py`: группировка новостей по заголовку и `snippet`, полная и инкрементальная.
-- Генератор по одной `grouped_news` со всеми источниками: `topic`, `grouped_news.title`, `source_name`, `source_title`, полный `body` источников с лимитами.
-- Ссылки на источники: настройка `show_source_links` в `/settings` с переключателем `⬜ Пусто` / `✅ Галочка`; внизу поста один источник — кликабельная ссылка, несколько — первый источник + `и ещё N`.
-- `/sleep`: пауза автогенерации; collector продолжает собирать новости, splitter работает только если у топика есть хотя бы один active-канал без сна.
-- Боевой DeepSeek-клиент, retry/circuit breaker, Telegram-пресеты и источник `news_tbd`.
+- Telegram-пресеты и источник `news_tbd`.
+- Circuit breaker и расширенная обработка инцидентов DeepSeek.
 
 ## Ограничения прототипа
 
-- Полноценная группировка нескольких источников пока не реализована: `DevSplit` создаёт одну группу на одну новость.
-- Генератор пока использует заголовок группы и `MockLLMClient`; промпт со всеми источниками — следующий этап.
-- `show_source_links`, `drafts.source_links` и `sleep_enabled` уже есть в схеме, но UI/рендер/команда `/sleep` ещё не подключены.
-- `USE_STUBS=1` включает `MockLLMClient`; при `USE_STUBS=0` worker пока не запускается и выдаёт `NotImplementedError`.
+- `USE_STUBS=1` включает fallback `DevSplit` (одна новость = одна группа) и `MockLLMClient`.
+- Для `USE_STUBS=0` нужен `DEEPSEEK_API_KEY`; без ключа запросы к DeepSeek завершатся ошибкой.
 - «Силовые структуры» (`forces`) пока без источника: в Lenta `bloc` 1–9 его нет, поэтому топик скрыт из picker'а (алиас `security` сохранён для совместимости подписок).
 - У пользователя может быть несколько доступных каналов. Активный канал хранится в `client_preferences.active_channel_id`; если доступ к нему потерян, бот выбирает другой доступный канал. `/list` позволяет переключить активный канал, остальные команды канального управления работают с ним.
 - Членство и роль хранятся в `channel_members` (`owner`/`admin`). Ссылки-приглашения одноразовые и ограничены по времени. `notify_approvals` и `notify_publications` — личные флаги каждого участника; `channel_settings.notify_publications` задаёт только начальное значение для новых участников.
@@ -113,8 +123,8 @@ publications            — результат публикации
 | `notifications.py` | Уведомления чата и оператора. |
 | `contracts/` | Контракт новости, ответ Split и протоколы `LLMClient`/`Split`/`NewsParser`. |
 | `parsers/` | `lenta.py` — production Lenta; `legacy_LentaRu.py`/`fallback_lenta_legacy.py` — legacy/fallback; `registry.py` — реестр парсеров. |
-| `split/` | `DevSplit` (fallback) и `SplitStub`; `grouping.py` — следующий этап. |
-| `gen/`, `llm/` | Генерация постов и клиенты LLM; сейчас используется локальный `MockLLMClient`. |
+| `split/` | `DevSplit` (fallback), `grouping.py` (production-группировка) и `SplitStub`. |
+| `gen/`, `llm/` | Генерация постов, `MockLLMClient` и `DeepSeekClient`. |
 | `alembic/` | Миграции схемы MySQL. |
 | `scripts/` | Сиды, smoke-проверки, разовый сбор и создание фикстуры. |
 | `tests/` | Контрактные и интеграционные тесты; guard на `_test`-БД. |
@@ -175,7 +185,7 @@ USE_STUBS=1
 OPERATOR_CHAT_ID=
 ```
 
-`config.py` читает `.env` при создании `settings`. Поэтому `BOT_TOKEN` обязателен не только для бота: команды Alembic и DB-скрипты тоже импортируют настройки. Не коммитьте `.env`; `.env.example` предназначен только для шаблона. `OPERATOR_CHAT_ID` (необязательно) — chat_id оператора для инцидентов и уведомления о запуске. `USE_STUBS=0` пока не включает боевую модель — worker завершит запуск с `NotImplementedError`.
+`config.py` читает `.env` при создании `settings`. Поэтому `BOT_TOKEN` обязателен не только для бота: команды Alembic и DB-скрипты тоже импортируют настройки. Не коммитьте `.env`; `.env.example` предназначен только для шаблона. `OPERATOR_CHAT_ID` (необязательно) — chat_id оператора для инцидентов и уведомления о запуске. `USE_STUBS=0` включает `DeepSeekClient` и `GroupingSplitter`; для этого нужен `DEEPSEEK_API_KEY`.
 
 ### 3. Запустить MySQL и Redis
 
@@ -238,9 +248,10 @@ arq worker.main.WorkerSettings
 - `/invite` — создать ссылку для приглашения администратора (владелец).
 - `/members` — список участников активного канала (владелец).
 - `/kick` — удалить администратора из активного канала (владелец).
+- `/sleep` — включить/выключить режим сна канала.
 - `/unlink` — отключить канал или покинуть его.
 
-`/sleep` и переключатель ссылок на источники в `/settings` появятся на следующих этапах.
+В `/settings` после тихих часов есть переключатель `⬜ Пусто` / `✅ Галочка` для ссылок на источники. Ссылки добавляются внизу поста и сохраняются в `drafts.source_links`.
 
 Лимит ожидающих черновиков общий на канал (по умолчанию 50): учитываются все черновики, независимо от автора. Персональные флаги участников не меняют настройки других участников.
 
@@ -298,4 +309,4 @@ python -m pytest tests -q
 
 ## Лицензия и статус
 
-Проект находится в стадии MVP. Боевой DeepSeek-клиент, production-группировка, Telegram-пресет и источник `news_tbd` ещё не подключены.
+Проект находится в стадии MVP. Ссылки на источники в постах, режим сна, Telegram-пресет и источник `news_tbd` ещё не подключены.

@@ -19,6 +19,7 @@ class SettingsStates(StatesGroup):
     choosing_generate_interval = State()
     choosing_mode = State()
     choosing_quiet = State()
+    choosing_source_links = State()
 
 
 class ContentStates(StatesGroup):

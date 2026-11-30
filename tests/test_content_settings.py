@@ -6,7 +6,13 @@ import pytest
 from bot import handlers_content
 from bot.keyboards import emotion_keyboard, length_keyboard, style_keyboard
 from db import repos
-from gen.generate import generate_post, resolve_max_chars, utf16_len
+from gen.generate import (
+    generate_post,
+    generate_post_from_group,
+    resolve_max_chars,
+    utf16_len,
+)
+from llm.mock import MockLLMClient
 
 
 class FakeLLM:
@@ -85,6 +91,65 @@ async def test_generate_post_custom_prompts():
     system = llm.messages[0]["content"]
     assert "МОЙ СТИЛЬ" in system
     assert "МОЙ ТОН" in system
+
+
+@pytest.mark.asyncio
+async def test_generate_post_from_group_passes_all_sources():
+    llm = FakeLLM("post")
+    group = SimpleNamespace(title="Group title")
+    sources = [
+        SimpleNamespace(
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+        ),
+        SimpleNamespace(
+            source_name="РБК",
+            title="Second title",
+            body="Second body",
+        ),
+    ]
+
+    await generate_post_from_group(
+        group,
+        sources,
+        "Россия",
+        llm,
+        post_length="short",
+    )
+
+    user = llm.messages[1]["content"]
+    assert "Тема: Россия" in user
+    assert "Group title" in user
+    assert "Lenta.ru" in user
+    assert "Source body" in user
+    assert "РБК" in user
+    assert "Second body" in user
+
+
+@pytest.mark.asyncio
+async def test_mock_llm_uses_group_prompt_title():
+    llm = MockLLMClient()
+    text = await llm.chat(
+        [
+            {"role": "system", "content": "system"},
+            {
+                "role": "user",
+                "content": (
+                    "Тема: Россия\n\n"
+                    "Заголовок новости:\n"
+                    "Новая группа\n\n"
+                    "Источники:\n"
+                    "Источник: Lenta.ru\n"
+                    "Текст:\n"
+                    "body"
+                ),
+            },
+        ]
+    )
+
+    assert "Россия" in text
+    assert "Новая группа" in text
 
 
 def test_style_keyboard_delete_only_for_custom():
