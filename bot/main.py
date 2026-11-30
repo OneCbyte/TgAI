@@ -3,7 +3,6 @@ import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.types import BotCommand
 from aiogram.fsm.storage.redis import RedisStorage
 
 from bot import (
@@ -17,6 +16,7 @@ from bot import (
     handlers_prompts,
     handlers_settings,
 )
+from bot.commands import BOT_COMMANDS
 from bot.deps import engine, session_factory
 from bot.startup import notify_startup
 from config import settings
@@ -24,31 +24,14 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 BOT_DESCRIPTION = (
-    "TgAI помогает управлять несколькими Telegram-каналами: собирает новости, "
-    "создаёт черновики и публикует их после согласования или автоматически. "
-    "В каждом канале есть владелец и администраторы; администраторов приглашают "
-    "по ссылке. Выбирай текущий канал командой /list. Начни с /start."
+    "TgAI — бот для авторов и редакций Telegram-каналов: собирает новости, "
+    "готовит черновики и публикует посты после согласования или автоматически. "
+    "В каждом канале есть владелец и администраторы. Текущий канал и все "
+    "разделы — в главном меню /start."
 )
 BOT_SHORT_DESCRIPTION = (
-    "Несколько каналов, черновики с согласованием и автопубликация."
+    "Сбор новостей, черновики с согласованием и автопубликация."
 )
-BOT_COMMANDS = [
-    BotCommand(command="start", description="Главное меню"),
-    BotCommand(command="connect", description="Подключить канал"),
-    BotCommand(command="list", description="Каналы и выбор текущего"),
-    BotCommand(command="settings", description="Настройки текущего канала"),
-    BotCommand(command="sleep", description="Режим сна: пауза автогенерации"),
-    BotCommand(command="length", description="Длина поста"),
-    BotCommand(command="style", description="Оформление поста"),
-    BotCommand(command="persona", description="Стиль речи"),
-    BotCommand(command="emotions", description="Эмоциональный тон"),
-    BotCommand(command="status", description="Статус текущего канала"),
-    BotCommand(command="new_post", description="Создать черновик поста"),
-    BotCommand(command="notifications", description="Ваши уведомления"),
-    BotCommand(command="invite", description="Ссылка для администратора"),
-    BotCommand(command="members", description="Участники текущего канала"),
-    BotCommand(command="unlink", description="Отключить канал или выйти"),
-]
 
 
 session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None

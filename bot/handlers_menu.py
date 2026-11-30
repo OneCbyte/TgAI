@@ -18,7 +18,9 @@ async def close_menu(
     if callback.message is not None:
         try:
             await callback.message.edit_text(
-                "Меню закрыто. Открыть снова: /start."
+                "🚪 <b>Меню закрыто</b>\n\n"
+                "<i>Открыть снова: /start.</i>",
+                parse_mode="HTML",
             )
         except Exception:
             with contextlib.suppress(Exception):

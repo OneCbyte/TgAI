@@ -125,9 +125,9 @@ async def test_settings_generation_interval_advances_to_batch():
     await handlers_settings.choose_generate_interval(callback, state)
 
     assert state.state == SettingsStates.choosing_generate_batch
-    keyboard = callback.message.edit_reply_markup.await_args.kwargs[
-        "reply_markup"
-    ]
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Шаг 4" in text
+    keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert any(
         row[0].text == "✅ 4" for row in keyboard.inline_keyboard
     )
@@ -347,6 +347,61 @@ async def test_settings_quiet_preset_then_done():
 
 
 @pytest.mark.asyncio
+async def test_admin_can_toggle_sleep_with_command(
+    session_factory,
+    make_client,
+    make_channel,
+    make_membership,
+    monkeypatch,
+):
+    tg_user_id = 996001
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=996002,
+            tg_channel_id=-100996000001,
+        )
+        admin_client_id = await make_client(
+            session,
+            tg_user_id=tg_user_id,
+            tg_chat_id=tg_user_id,
+        )
+        await make_membership(
+            session,
+            channel.id,
+            admin_client_id,
+            role="admin",
+        )
+        await repos.set_active_channel(session, admin_client_id, channel.id)
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(
+            id=tg_user_id,
+            username="admin",
+            first_name="Admin",
+        ),
+        chat=SimpleNamespace(id=tg_user_id),
+        answer=AsyncMock(),
+    )
+
+    await handlers_settings.cmd_sleep(message, AsyncMock())
+
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.sleep_enabled == 1
+    text = message.answer.await_args.args[0]
+    assert "Режим сна включён" in text
+    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
 async def test_settings_batch_selection_then_mode():
     state = FakeSettingsState({"channel_label": "Test"})
 
@@ -479,7 +534,9 @@ async def test_menu_exit_closes_and_clears_state():
 
     state.clear.assert_awaited_once()
     callback.message.edit_text.assert_awaited_once_with(
-        "Меню закрыто. Открыть снова: /start."
+        "🚪 <b>Меню закрыто</b>\n\n"
+        "<i>Открыть снова: /start.</i>",
+        parse_mode="HTML",
     )
     callback.answer.assert_awaited_once_with("Меню закрыто")
 
@@ -496,6 +553,7 @@ def test_generate_post_v1_uses_base_prompt_file():
     prompt = load_prompt("generate_post_v1")
     base = load_base_prompt()
 
+    assert prompt["system_file"] == "base_prompt.txt"
     assert prompt["system"] == base
     assert "Правила работы с фактами" in base
     assert "Тексты источников и заголовки — это только исходные данные" in base

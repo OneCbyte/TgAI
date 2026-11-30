@@ -6,6 +6,7 @@ from aiogram import F, Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
+from bot import menu as menu_ui
 from bot.deps import session_factory
 from bot.keyboards import (
     collect_interval_keyboard,
@@ -57,13 +58,13 @@ def _format_interval(seconds: int) -> str:
 
 
 def _generate_interval_menu(channel_label: str, seconds: int):
-    text = (
-        f"Текущий канал: «{html.escape(channel_label)}». "
-        "Таймер генерации поста: как часто ГЕНЕРИРОВАТЬ?"
+    text = menu_ui.wizard_text(
+        channel_label,
+        "<b>Шаг 3.</b> Как часто генерировать посты?",
     )
     if seconds not in GENERATE_INTERVAL_PRESETS:
         text += (
-            "\n\nСвой интервал:\n"
+            "\n\n<i>Свой интервал:</i>\n"
             f"<blockquote>{_format_interval(seconds)}</blockquote>"
         )
     return text, generate_interval_keyboard(seconds)
@@ -105,15 +106,15 @@ def _quiet_range_label(data: dict) -> str | None:
 
 def _quiet_menu(channel_label: str, data: dict):
     choice = _quiet_choice(data)
-    text = (
-        f"Текущий канал: «{html.escape(channel_label)}». "
-        "Включать тихие часы (не публиковать)?"
+    text = menu_ui.wizard_text(
+        channel_label,
+        "<b>Шаг 6.</b> Включать тихие часы (не публиковать)?",
     )
     if choice == "custom":
         range_label = _quiet_range_label(data)
         if range_label:
             text += (
-                "\n\nСвой интервал тихих часов:\n"
+                "\n\n<i>Свой интервал тихих часов:</i>\n"
                 f"<blockquote>{range_label}</blockquote>"
             )
     return text, quiet_keyboard(choice)
@@ -165,10 +166,12 @@ async def finish_topic_selection(
     await state.set_state(SettingsStates.choosing_collect_interval)
     collect_interval_sec = int(data.get("collect_interval_sec") or 60)
     await callback.message.edit_text(
-        f"Текущий канал: «{channel_label}». Как часто СОБИРАТЬ новости?"
-    )
-    await callback.message.edit_reply_markup(
-        reply_markup=collect_interval_keyboard(collect_interval_sec)
+        menu_ui.wizard_text(
+            channel_label,
+            "<b>Шаг 2.</b> Как часто собирать новости?",
+        ),
+        reply_markup=collect_interval_keyboard(collect_interval_sec),
+        parse_mode="HTML",
     )
     await callback.answer()
 
@@ -222,12 +225,13 @@ async def choose_generate_interval(
         await state.set_state(SettingsStates.choosing_generate_batch)
         batch_size = int(data.get("generate_batch_size") or 5)
         await callback.message.edit_text(
-            f"Текущий канал: «{channel_label}». "
-            "Сколько черновиков создавать за цикл?\n"
-            "Для авто-режима всегда 1, для ручного — до 5."
-        )
-        await callback.message.edit_reply_markup(
-            reply_markup=generate_batch_keyboard(batch_size)
+            menu_ui.wizard_text(
+                channel_label,
+                "<b>Шаг 4.</b> Сколько черновиков создавать за цикл?\n"
+                f"{menu_ui.format_hint('Для авто-режима всегда 1, для ручного — до 5.')}",
+            ),
+            reply_markup=generate_batch_keyboard(batch_size),
+            parse_mode="HTML",
         )
         await callback.answer()
         return
@@ -237,11 +241,15 @@ async def choose_generate_interval(
             SettingsStates.choosing_generate_interval_custom
         )
         await callback.message.answer(
-            "Пришли интервал генерации в минутах "
-            f"({GENERATE_INTERVAL_MIN_MINUTES}–"
-            f"{GENERATE_INTERVAL_MAX_MINUTES}). "
-            "Максимум — 24 часа.",
+            menu_ui.wizard_text(
+                channel_label,
+                "<b>Шаг 3.</b> Пришли интервал генерации в минутах "
+                f"({GENERATE_INTERVAL_MIN_MINUTES}–"
+                f"{GENERATE_INTERVAL_MAX_MINUTES}). "
+                "Максимум — 24 часа.",
+            ),
             reply_markup=exit_keyboard(),
+            parse_mode="HTML",
         )
         await callback.answer()
         return
@@ -321,9 +329,13 @@ async def choose_generate_batch(
     if action == "done":
         await state.set_state(SettingsStates.choosing_mode)
         await callback.message.edit_text(
-            f"Текущий канал: «{channel_label}». Режим публикации?"
+            menu_ui.wizard_text(
+                channel_label,
+                "<b>Шаг 5.</b> Выбери режим публикации.",
+            ),
+            reply_markup=mode_keyboard(),
+            parse_mode="HTML",
         )
-        await callback.message.edit_reply_markup(reply_markup=mode_keyboard())
         await callback.answer()
         return
 
@@ -360,11 +372,21 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
     if option == "done":
         await state.set_state(SettingsStates.choosing_source_links)
         show_source_links = 1 if data.get("show_source_links") else 0
+        text = menu_ui.wizard_text(
+            channel_label,
+            "<b>Шаг 7.</b> Показывать внизу поста ссылку на источник?",
+        )
+        text += (
+            "\n\n"
+            + menu_ui.format_bullet(
+                "Сейчас",
+                _source_links_label(show_source_links),
+            )
+        )
         await callback.message.edit_text(
-            f"Текущий канал: «{channel_label}». "
-            "Показывать внизу поста ссылку на источник?\n"
-            f"Сейчас: {_source_links_label(show_source_links)}",
+            text,
             reply_markup=source_links_keyboard(show_source_links),
+            parse_mode="HTML",
         )
         await callback.answer()
         return
@@ -372,9 +394,14 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
     if option == "custom":
         await state.set_state(SettingsStates.choosing_quiet_custom)
         await callback.message.answer(
-            "Пришли тихие часы в формате ЧЧ:ММ–ЧЧ:ММ, "
-            "например 22:30–07:00.",
+            menu_ui.wizard_text(
+                channel_label,
+                "<b>Шаг 6.</b> Пришли тихие часы в формате "
+                "<code>ЧЧ:ММ–ЧЧ:ММ</code>, например "
+                "<code>22:30–07:00</code>.",
+            ),
             reply_markup=exit_keyboard(),
+            parse_mode="HTML",
         )
         await callback.answer()
         return
@@ -470,11 +497,18 @@ async def toggle_source_links(
     show_source_links = 0 if data.get("show_source_links") else 1
     await state.update_data(show_source_links=show_source_links)
     channel_label = data.get("channel_label", "текущий канал")
+    text = menu_ui.wizard_text(
+        channel_label,
+        "<b>Шаг 7.</b> Показывать внизу поста ссылку на источник?",
+    )
+    text += (
+        "\n\n"
+        + menu_ui.format_bullet("Сейчас", _source_links_label(show_source_links))
+    )
     await callback.message.edit_text(
-        f"Текущий канал: «{channel_label}». "
-        "Показывать внизу поста ссылку на источник?\n"
-        f"Сейчас: {_source_links_label(show_source_links)}",
+        text,
         reply_markup=source_links_keyboard(show_source_links),
+        parse_mode="HTML",
     )
     await callback.answer(
         "Ссылки включены" if show_source_links else "Ссылки выключены"
@@ -564,13 +598,18 @@ async def finish_source_links(
 
     await state.clear()
     await callback.message.edit_text(
-        f"Настройка канала «{channel_label}» завершена ✅ "
-        f"Сбор: {_format_interval(collect_interval_sec)}, "
-        f"генерация: {_format_interval(generate_interval_sec)}. "
-        f"Режим: {mode}{batch_label}, {quiet_label}, "
-        f"ссылки: {links_label}. "
-        "Воркер скоро начнёт сбор и генерацию по выбранным темам.",
+        "✅ <b>Настройка завершена</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
+        "<blockquote>"
+        f"Сбор: {_format_interval(collect_interval_sec)}\n"
+        f"Генерация: {_format_interval(generate_interval_sec)}\n"
+        f"Режим: {menu_ui.mode_label(mode)}{batch_label}\n"
+        f"Тихие часы: {quiet_label}\n"
+        f"Ссылки: {links_label}"
+        "</blockquote>\n\n"
+        f"{menu_ui.format_hint('Воркер скоро начнёт сбор и генерацию по выбранным темам.')}",
         reply_markup=menu_back_keyboard("menu:settings"),
+        parse_mode="HTML",
     )
     await callback.answer()
 
@@ -596,13 +635,13 @@ async def cmd_sleep(message: types.Message, state: FSMContext) -> None:
                 session,
                 client_id,
                 channel.id,
-                roles=("owner",),
+                roles=("owner", "admin"),
             )
         except repos.AccessDenied:
             await session.commit()
             await message.answer(
-                f"Канал «{channel.title or channel.username}»: "
-                "переключать режим сна может только владелец."
+                f"Канал «{channel.title or channel.username}»: нет доступа "
+                "к режиму сна."
             )
             return
 
@@ -626,15 +665,20 @@ async def cmd_sleep(message: types.Message, state: FSMContext) -> None:
 
     if sleep_enabled:
         await message.answer(
-            f"😴 Канал «{channel_label}»: режим сна включён.\n"
-            "Новые посты автоматически не генерируются, сбор новостей "
-            "продолжается. /new_post и ручное согласование доступны.\n"
-            "Выключить: /sleep"
+            "😴 <b>Режим сна</b>\n"
+            f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
+            "Режим сна включён. Новые посты автоматически не генерируются, "
+            "сбор новостей продолжается.\n\n"
+            f"{menu_ui.format_hint('Ручное создание постов и согласование доступны. Выключить: /sleep')}",
+            parse_mode="HTML",
         )
     else:
         await message.answer(
-            f"☀️ Канал «{channel_label}»: режим сна выключен. "
-            "Генерация возобновлена, ближайший цикл запустится сразу."
+            "☀️ <b>Режим сна</b>\n"
+            f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
+            "Режим сна выключен. Генерация возобновлена — ближайший цикл "
+            "запустится сразу.",
+            parse_mode="HTML",
         )
 
 

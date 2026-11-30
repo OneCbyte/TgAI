@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,11 +12,18 @@ from bot.menu import (
     MENU_CABINET_LEAVE,
     MENU_CABINET_MEMBERS,
     MENU_CHANNEL,
+    MENU_CHANNEL_SLEEP,
+    MENU_CHANNEL_STATUS,
     MENU_MAIN,
     MENU_SETTINGS,
     cabinet_keyboard,
+    channel_keyboard,
+    format_local_dt,
     main_menu_keyboard,
+    main_menu_text,
+    status_keyboard,
 )
+from db import repos
 
 
 def _callback(data: str, user_id: int):
@@ -57,6 +65,7 @@ def _context(role: str, has_channel: bool = True) -> dict:
         "pending": 2,
         "drafts_limit": 50,
         "next_run_at": None,
+        "timezone": "Europe/Moscow",
     }
 
 
@@ -88,6 +97,45 @@ def test_admin_cabinet_hides_owner_only_actions_and_can_leave():
     assert MENU_CABINET_MEMBERS not in cabinet
     assert MENU_CABINET_INVITE not in cabinet
     assert MENU_CABINET_LEAVE in cabinet
+
+
+def test_channel_sleep_is_available_for_owner_and_admin():
+    for role in ("owner", "admin"):
+        context = _context(role)
+        assert MENU_CHANNEL_SLEEP in _callbacks(channel_keyboard(context))
+
+
+def test_format_local_dt_uses_client_timezone():
+    value = datetime(2026, 11, 30, 22, 40)
+    assert (
+        format_local_dt(value, "Europe/Moscow")
+        == "01.12 в 01:40 (МСК)"
+    )
+    assert (
+        format_local_dt(None, "Europe/Moscow", empty="не запланирована")
+        == "не запланирована"
+    )
+
+
+def test_main_menu_next_generation_is_shown_locally():
+    context = _context("owner")
+    context["next_run_at"] = datetime(2026, 11, 30, 22, 40)
+    user = SimpleNamespace(id=1, username="tester", first_name="Tester")
+
+    text = main_menu_text(context, user)
+
+    assert "01.12 в 01:40 (МСК)" in text
+    assert "UTC" not in text
+
+
+def test_refresh_buttons_rerender_current_screen():
+    context = _context("owner")
+
+    assert MENU_MAIN in _callbacks(main_menu_keyboard(context))
+    assert MENU_CHANNEL in _callbacks(channel_keyboard(context))
+    status = _callbacks(status_keyboard())
+    assert MENU_CHANNEL_STATUS in status
+    assert MENU_CHANNEL in status
 
 
 @pytest.mark.asyncio
@@ -128,6 +176,8 @@ async def test_start_shows_main_menu(
     text = message.answer.await_args.args[0]
     keyboard = message.answer.await_args.kwargs["reply_markup"]
     assert "TgAI" in text
+    assert "Главное меню TgAI" in text
+    assert "<blockquote>" in text
     assert MENU_CABINET in _callbacks(keyboard)
 
 
@@ -249,7 +299,7 @@ async def test_settings_length_edits_menu_in_place(
 
     callback.message.edit_text.assert_awaited_once()
     text = callback.message.edit_text.await_args.args[0]
-    assert "длина поста" in text
+    assert "длина поста" in text.lower()
     callback.message.answer.assert_not_awaited()
 
 
@@ -288,7 +338,7 @@ async def test_settings_style_edits_menu_in_place(
     callback.message.edit_text.assert_awaited_once()
     kwargs = callback.message.edit_text.await_args.kwargs
     assert kwargs["parse_mode"] == "HTML"
-    assert "оформление" in callback.message.edit_text.await_args.args[0]
+    assert "оформление" in callback.message.edit_text.await_args.args[0].lower()
     callback.message.answer.assert_not_awaited()
 
 
@@ -330,6 +380,54 @@ async def test_settings_sleep_toggles_and_edits_hub(
         row[0].text == "😴 Режим сна: включён"
         for row in keyboard.inline_keyboard
     )
+
+
+@pytest.mark.asyncio
+async def test_channel_sleep_toggles_for_admin(
+    session_factory,
+    make_client,
+    make_channel,
+    make_membership,
+    monkeypatch,
+):
+    tg_user_id = 995010
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=995011,
+            tg_channel_id=-100995000010,
+        )
+        admin_client_id = await make_client(
+            session,
+            tg_user_id=tg_user_id,
+            tg_chat_id=tg_user_id,
+        )
+        await make_membership(
+            session,
+            channel.id,
+            admin_client_id,
+            role="admin",
+        )
+        await repos.set_active_channel(session, admin_client_id, channel.id)
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_main_menu,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback("menu:channel:sleep", tg_user_id)
+    state = AsyncMock()
+
+    await handlers_main_menu.channel_sleep(callback, state)
+
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.sleep_enabled == 1
+    callback.answer.assert_awaited_once_with("Режим сна включён")
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Режим сна" in text
 
 
 @pytest.mark.asyncio

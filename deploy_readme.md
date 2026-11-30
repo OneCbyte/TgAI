@@ -228,7 +228,7 @@ python -m pytest tests -q
 python -m pip install pytest pytest-asyncio
 ```
 
-Тесты не ходят в реальный Telegram/Lenta/DeepSeek: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **236 passed**.
+Тесты не ходят в реальный Telegram/Lenta/DeepSeek: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **243 passed**.
 
 Дополнительные проверки:
 

@@ -295,22 +295,10 @@ async def settings_emotions(
     await callback.answer()
 
 
-@router.callback_query(F.data == menu_ui.MENU_SETTINGS_SLEEP)
-async def settings_sleep(
+async def _toggle_sleep(
     callback: types.CallbackQuery,
-    state: FSMContext,
+    context: dict,
 ) -> None:
-    context = await _context(callback)
-    if context["channel"] is None:
-        await callback.answer("Сначала подключите канал", show_alert=True)
-        return
-    if context["role"] != "owner":
-        await callback.answer(
-            "Настройки доступны только владельцу канала",
-            show_alert=True,
-        )
-        return
-
     channel = context["channel"]
     settings = context["settings"]
     current = settings.sleep_enabled if settings is not None else 0
@@ -333,7 +321,46 @@ async def settings_sleep(
     await callback.answer(
         "Режим сна включён" if sleep_enabled else "Режим сна выключен"
     )
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_SLEEP)
+async def settings_sleep(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return
+    if context["role"] != "owner":
+        await callback.answer(
+            "Настройки доступны только владельцу канала",
+            show_alert=True,
+        )
+        return
+
+    await _toggle_sleep(callback, context)
     await _render_settings(callback, state)
+
+
+@router.callback_query(F.data == menu_ui.MENU_CHANNEL_SLEEP)
+async def channel_sleep(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return
+    if context["role"] not in ("owner", "admin"):
+        await callback.answer(
+            "Нет доступа к настройкам канала",
+            show_alert=True,
+        )
+        return
+
+    await _toggle_sleep(callback, context)
+    await _render_channel(callback, state)
 
 
 @router.callback_query(F.data == menu_ui.MENU_SETTINGS_UNLINK)

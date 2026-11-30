@@ -28,6 +28,11 @@ KIND_LABELS = {
     "persona": "стиль речи",
     "emotion": "эмоциональный тон",
 }
+KIND_HEADERS = {
+    "style": ("🎨", "Оформление"),
+    "persona": ("🗣", "Стиль речи"),
+    "emotion": ("🎭", "Эмоциональный тон"),
+}
 
 
 def _title_max(kind: str) -> int:
@@ -55,12 +60,17 @@ async def _menu(user, chat_id, kind: str):
     selected_title = "не выбран"
     if selected is not None:
         selected_title = _escape(selected.title)
+    emoji, header = KIND_HEADERS[kind]
     text = (
-        f"Канал «{_escape(channel_label(channel))}»: "
-        f"{KIND_LABELS[kind]} — {selected_title}."
+        f"{emoji} <b>{header}</b>\n"
+        f"<i>«{_escape(channel_label(channel))}»</i>\n\n"
+        f"• <b>Сейчас:</b> {selected_title}"
     )
     if selected is not None and not selected.is_system:
         text += f"\n\n<blockquote>{_escape(selected.body)}</blockquote>"
+    text += (
+        "\n\n<i>Выберите блок ниже или создайте свой.</i>"
+    )
     return text, prompt_blocks_keyboard(kind, blocks, selected)
 
 

@@ -1,7 +1,10 @@
+import html
+
 from aiogram import F, Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
+from bot import menu as menu_ui
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
 from bot.keyboards import exit_keyboard, length_keyboard
@@ -24,14 +27,16 @@ async def _menu(user, chat_id, kind: str = "length"):
         settings = await repos.get_channel_settings(session, channel.id)
         await session.commit()
 
-    label = channel_label(channel)
+    label = html.escape(channel_label(channel))
     post_length = settings.post_length if settings else "medium"
     post_length_custom = settings.post_length_custom if settings else None
-    suffix = ""
-    if post_length == "custom" and post_length_custom:
-        suffix = f" ({post_length_custom} символов)"
+    text = (
+        "📏 <b>Длина поста</b>\n"
+        f"{menu_ui.format_hint('«' + label + '»')}\n\n"
+        f"{menu_ui.format_bullet('Сейчас', menu_ui.post_length_label(settings))}"
+    )
     return (
-        f"Канал «{label}»: длина поста — {post_length}{suffix}.",
+        text,
         length_keyboard(post_length, post_length_custom is not None),
     )
 
@@ -54,14 +59,18 @@ async def _refresh(callback, kind: str = "length") -> None:
     text, keyboard = await _menu(
         callback.from_user, callback.message.chat.id, kind
     )
-    await callback.message.edit_text(text, reply_markup=keyboard)
+    await callback.message.edit_text(
+        text,
+        reply_markup=keyboard,
+        parse_mode="HTML",
+    )
 
 
 @router.message(Command("length"))
 async def cmd_length(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     text, keyboard = await _menu(message.from_user, message.chat.id)
-    await message.answer(text, reply_markup=keyboard)
+    await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("length:set:"))

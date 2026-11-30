@@ -58,6 +58,16 @@ async def upsert_client(
     return client_id
 
 
+async def get_client_timezone(
+    session: AsyncSession,
+    client_id: int,
+) -> str:
+    timezone_name = await session.scalar(
+        select(m.Client.timezone).where(m.Client.id == client_id)
+    )
+    return timezone_name or "Europe/Moscow"
+
+
 async def mark_client_blocked(session: AsyncSession, tg_chat_id: int) -> None:
     await session.execute(
         update(m.Client)
@@ -2129,6 +2139,7 @@ __all__ = [
     "NewsItem",
     "NewsSource",
     "upsert_client",
+    "get_client_timezone",
     "mark_client_blocked",
     "get_channel_by_tg_id",
     "get_channel_by_id",
