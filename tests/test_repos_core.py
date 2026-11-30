@@ -129,6 +129,86 @@ async def test_show_source_links_setting_persists(session_factory, make_channel)
 
 
 @pytest.mark.asyncio
+async def test_detach_channel_soft_deletes_and_keeps_history(
+    session_factory,
+    make_channel,
+    make_draft,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810203,
+            tg_channel_id=-100810000203,
+        )
+        draft = await make_draft(
+            session,
+            channel.id,
+            status="approved",
+        )
+        publication_id = await repos.create_publication_sending(
+            session,
+            draft.id,
+            channel.id,
+        )
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        invite_token = await repos.create_invite(
+            session,
+            channel.id,
+            channel.client_id,
+        )
+        await repos.set_active_channel(
+            session,
+            channel.client_id,
+            channel.id,
+        )
+        await repos.save_settings(session, channel.id, sleep_enabled=1)
+        await session.commit()
+
+        await repos.detach_channel(session, channel.id)
+        await session.commit()
+
+        channel_row = await session.get(m.Channel, channel.id)
+        assert channel_row is not None
+        assert channel_row.status == "removed"
+
+        job = await session.scalar(
+            select(m.Job).where(m.Job.channel_id == channel.id)
+        )
+        assert job is not None
+        assert job.status == "paused"
+
+        await session.refresh(draft)
+        assert draft.status == "expired"
+
+        assert await repos.list_client_channels(
+            session,
+            channel.client_id,
+        ) == []
+
+        preference = await session.get(
+            m.ClientPreference,
+            channel.client_id,
+        )
+        assert preference is not None
+        assert preference.active_channel_id is None
+
+        invite = await session.scalar(
+            select(m.ChannelInvite).where(
+                m.ChannelInvite.token == invite_token
+            )
+        )
+        assert invite is not None
+        assert invite.revoked_at is not None
+
+        # History stays, so unlink does not hit publications.draft_id FK.
+        assert await session.get(m.Publication, publication_id) is not None
+        assert await session.get(m.Draft, draft.id) is not None
+        settings = await repos.get_channel_settings(session, channel.id)
+        assert settings is not None
+        assert settings.sleep_enabled == 0
+
+
+@pytest.mark.asyncio
 async def test_create_draft_limit(session_factory, make_channel, make_grouped_news):
     async with session_factory() as session:
         channel = await make_channel(

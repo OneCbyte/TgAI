@@ -21,6 +21,10 @@ from db.session import utcnow
 router = Router()
 
 
+def _source_links_label(show_source_links: int | bool | None) -> str:
+    return "✅ Показывать" if show_source_links else "❌ Не показывать"
+
+
 @router.callback_query(F.data.startswith("topic:"), SettingsStates.choosing_topics)
 async def toggle_topic(callback: types.CallbackQuery, state: FSMContext) -> None:
     topic_code = callback.data.split(":", 1)[1]
@@ -65,11 +69,12 @@ async def finish_topic_selection(
         return
 
     await state.set_state(SettingsStates.choosing_collect_interval)
+    collect_interval_sec = int(data.get("collect_interval_sec") or 60)
     await callback.message.edit_text(
         f"Текущий канал: «{channel_label}». Как часто СОБИРАТЬ новости?"
     )
     await callback.message.edit_reply_markup(
-        reply_markup=collect_interval_keyboard()
+        reply_markup=collect_interval_keyboard(collect_interval_sec)
     )
     await callback.answer()
 
@@ -82,16 +87,25 @@ async def choose_collect_interval(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    seconds = int(callback.data.split(":")[1])
+    action = callback.data.split(":", 1)[1]
     data = await state.get_data()
     channel_label = data.get("channel_label", "текущий канал")
+    if action == "done":
+        await state.set_state(SettingsStates.choosing_generate_interval)
+        generate_interval_sec = int(data.get("generate_interval_sec") or 900)
+        await callback.message.edit_text(
+            f"Текущий канал: «{channel_label}». Как часто ГЕНЕРИРОВАТЬ посты?"
+        )
+        await callback.message.edit_reply_markup(
+            reply_markup=generate_interval_keyboard(generate_interval_sec)
+        )
+        await callback.answer()
+        return
+
+    seconds = int(action)
     await state.update_data(collect_interval_sec=seconds)
-    await state.set_state(SettingsStates.choosing_generate_interval)
-    await callback.message.edit_text(
-        f"Текущий канал: «{channel_label}». Как часто ГЕНЕРИРОВАТЬ посты?"
-    )
     await callback.message.edit_reply_markup(
-        reply_markup=generate_interval_keyboard()
+        reply_markup=collect_interval_keyboard(seconds)
     )
     await callback.answer()
 
@@ -104,15 +118,23 @@ async def choose_generate_interval(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    seconds = int(callback.data.split(":")[1])
+    action = callback.data.split(":", 1)[1]
     data = await state.get_data()
     channel_label = data.get("channel_label", "текущий канал")
+    if action == "done":
+        await state.set_state(SettingsStates.choosing_mode)
+        await callback.message.edit_text(
+            f"Текущий канал: «{channel_label}». Режим публикации?"
+        )
+        await callback.message.edit_reply_markup(reply_markup=mode_keyboard())
+        await callback.answer()
+        return
+
+    seconds = int(action)
     await state.update_data(generate_interval_sec=seconds)
-    await state.set_state(SettingsStates.choosing_mode)
-    await callback.message.edit_text(
-        f"Текущий канал: «{channel_label}». Режим публикации?"
+    await callback.message.edit_reply_markup(
+        reply_markup=generate_interval_keyboard(seconds)
     )
-    await callback.message.edit_reply_markup(reply_markup=mode_keyboard())
     await callback.answer()
 
 
@@ -153,29 +175,51 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
         quiet_to=quiet_to.isoformat() if quiet_to else None,
     )
     await state.set_state(SettingsStates.choosing_source_links)
-    current = "✅ Галочка" if data.get("show_source_links") else "⬜ Пусто"
+    show_source_links = 1 if data.get("show_source_links") else 0
     await callback.message.edit_text(
         f"Текущий канал: «{channel_label}». "
         "Показывать внизу поста ссылку на источник?\n"
-        f"Сейчас: {current}"
+        f"Сейчас: {_source_links_label(show_source_links)}"
     )
     await callback.message.edit_reply_markup(
-        reply_markup=source_links_keyboard()
+        reply_markup=source_links_keyboard(show_source_links)
     )
     await callback.answer()
 
 
 @router.callback_query(
-    F.data.startswith("slinks:"),
+    F.data == "slinks:toggle",
     SettingsStates.choosing_source_links,
 )
-async def choose_source_links(
+async def toggle_source_links(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    option = callback.data.split(":")[1]
-    show_source_links = 1 if option == "1" else 0
     data = await state.get_data()
+    show_source_links = 0 if data.get("show_source_links") else 1
+    await state.update_data(show_source_links=show_source_links)
+    channel_label = data.get("channel_label", "текущий канал")
+    await callback.message.edit_text(
+        f"Текущий канал: «{channel_label}». "
+        "Показывать внизу поста ссылку на источник?\n"
+        f"Сейчас: {_source_links_label(show_source_links)}",
+        reply_markup=source_links_keyboard(show_source_links),
+    )
+    await callback.answer(
+        "Ссылки включены" if show_source_links else "Ссылки выключены"
+    )
+
+
+@router.callback_query(
+    F.data == "slinks:done",
+    SettingsStates.choosing_source_links,
+)
+async def finish_source_links(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    data = await state.get_data()
+    show_source_links = 1 if data.get("show_source_links") else 0
     channel_id = data["channel_id"]
     channel_label = data.get("channel_label", "текущий канал")
     topic_codes = data.get("topics", [])
@@ -235,7 +279,7 @@ async def choose_source_links(
         )
     else:
         quiet_label = "тихие часы выключены"
-    links_label = "✅ Галочка" if show_source_links else "⬜ Пусто"
+    links_label = _source_links_label(show_source_links)
 
     await state.clear()
     await callback.message.edit_text(

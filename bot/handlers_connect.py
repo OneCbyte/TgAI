@@ -79,12 +79,24 @@ async def _start_settings(
             resolved = repos.resolve_topic_code(code)
             if resolved in active_codes and resolved not in selected_codes:
                 selected_codes.append(resolved)
+        collect_interval_sec = (
+            (channel_settings.collect_interval_sec or 60)
+            if channel_settings is not None
+            else 60
+        )
+        generate_interval_sec = (
+            (channel_settings.generate_interval_sec or 900)
+            if channel_settings is not None
+            else 900
+        )
         await session.commit()
 
     await state.update_data(
         channel_id=channel_id,
         channel_label=channel_label,
         topics=selected_codes,
+        collect_interval_sec=collect_interval_sec,
+        generate_interval_sec=generate_interval_sec,
         show_source_links=(
             channel_settings.show_source_links
             if channel_settings is not None
@@ -689,7 +701,7 @@ async def confirm_channel_unlink(
             was_active = active_channel is not None and active_channel.id == channel.id
             removed_label = channel.title or channel.username or str(channel.id)
             if membership.role == "owner":
-                await session.delete(channel)
+                await repos.detach_channel(session, channel.id)
             else:
                 await repos.remove_member(session, channel.id, client_id)
             await session.flush()
@@ -913,7 +925,7 @@ async def cmd_status(message: types.Message) -> None:
                 f"{generate_interval_sec} сек\n"
                 f"Черновики: {pending}/{drafts_limit}\n"
                 f"Длина: {post_length}, стиль: {post_style}, тон: {post_emotion}\n"
-                f"Ссылки на источники: {'✅' if show_source_links else '⬜'}\n"
+                f"Ссылки на источники: {'✅' if show_source_links else '❌'}\n"
                 f"Режим сна: {'включён' if sleep_enabled else 'выключен'}\n"
                 f"Опубликовано постов: {channel.posts_count}\n"
                 f"Уведомления о согласованиях: {approvals_notifications}\n"

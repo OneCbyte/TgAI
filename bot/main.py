@@ -14,7 +14,7 @@ from bot import (
     handlers_new_post,
     handlers_settings,
 )
-from bot.deps import session_factory
+from bot.deps import engine, session_factory
 from bot.startup import notify_startup
 from config import settings
 
@@ -62,22 +62,28 @@ dp.include_router(handlers_chat_member.router)
 
 async def main() -> None:
     try:
-        await bot.set_my_description(description=BOT_DESCRIPTION)
-        await bot.set_my_short_description(
-            short_description=BOT_SHORT_DESCRIPTION
-        )
-        await bot.set_my_commands(BOT_COMMANDS)
-    except Exception:
-        logger.exception("Не удалось обновить описание или команды бота")
+        try:
+            await bot.set_my_description(description=BOT_DESCRIPTION)
+            await bot.set_my_short_description(
+                short_description=BOT_SHORT_DESCRIPTION
+            )
+            await bot.set_my_commands(BOT_COMMANDS)
+        except Exception:
+            logger.exception("Не удалось обновить описание или команды бота")
 
-    await bot.delete_webhook(drop_pending_updates=True)
+        await bot.delete_webhook(drop_pending_updates=True)
 
-    try:
-        await notify_startup(bot, session_factory)
-    except Exception:
-        logger.exception("Не удалось отправить сообщение о запуске")
+        try:
+            await notify_startup(bot, session_factory)
+        except Exception:
+            logger.exception("Не удалось отправить сообщение о запуске")
 
-    await dp.start_polling(bot)
+        await dp.start_polling(bot)
+    finally:
+        try:
+            await bot.session.close()
+        finally:
+            await engine.dispose()
 
 
 if __name__ == "__main__":

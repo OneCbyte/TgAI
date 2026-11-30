@@ -1,5 +1,7 @@
 import logging
 
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+
 from config import settings
 
 
@@ -10,6 +12,13 @@ async def notify_chat(bot, chat_id: int, text: str) -> bool:
     try:
         await bot.send_message(chat_id, text)
         return True
+    except (TelegramBadRequest, TelegramForbiddenError) as exc:
+        logger.warning(
+            "Не удалось отправить уведомление chat=%s: %s",
+            chat_id,
+            exc,
+        )
+        return False
     except Exception:
         logger.exception("Не удалось отправить уведомление chat=%s", chat_id)
         return False

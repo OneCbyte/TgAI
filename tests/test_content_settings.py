@@ -4,7 +4,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import handlers_content
-from bot.keyboards import emotion_keyboard, length_keyboard, style_keyboard
+from bot.keyboards import (
+    collect_interval_keyboard,
+    emotion_keyboard,
+    generate_interval_keyboard,
+    length_keyboard,
+    source_links_keyboard,
+    style_keyboard,
+)
 from db import repos
 from gen.generate import (
     generate_post,
@@ -44,6 +51,36 @@ def _callback(data: str, user_id: int):
         ),
         answer=AsyncMock(),
     )
+
+
+def test_interval_keyboards_mark_current_and_have_next():
+    collect = collect_interval_keyboard(300)
+    collect_texts = [row[0].text for row in collect.inline_keyboard]
+    assert collect_texts[2] == "✅ 5 мин"
+    assert sum(text.startswith("✅") for text in collect_texts) == 1
+    assert collect.inline_keyboard[2][0].callback_data == "cint:300"
+    assert collect.inline_keyboard[-1][0].text == "Далее ➡️"
+    assert collect.inline_keyboard[-1][0].callback_data == "cint:done"
+
+    generate = generate_interval_keyboard(1800)
+    generate_texts = [row[0].text for row in generate.inline_keyboard]
+    assert generate_texts[2] == "✅ 30 мин"
+    assert sum(text.startswith("✅") for text in generate_texts) == 1
+    assert generate.inline_keyboard[2][0].callback_data == "gint:1800"
+    assert generate.inline_keyboard[-1][0].text == "Далее ➡️"
+    assert generate.inline_keyboard[-1][0].callback_data == "gint:done"
+
+
+def test_source_links_keyboard_is_toggle_plus_done():
+    off = source_links_keyboard(0)
+    assert off.inline_keyboard[0][0].text == "✅ Показывать"
+    assert off.inline_keyboard[0][0].callback_data == "slinks:toggle"
+    assert off.inline_keyboard[1][0].text == "Готово ➡️"
+    assert off.inline_keyboard[1][0].callback_data == "slinks:done"
+
+    on = source_links_keyboard(1)
+    assert on.inline_keyboard[0][0].text == "❌ Не показывать"
+    assert on.inline_keyboard[0][0].callback_data == "slinks:toggle"
 
 
 def test_resolve_max_chars():

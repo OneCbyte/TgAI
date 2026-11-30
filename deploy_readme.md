@@ -1,5 +1,7 @@
 # Запуск TgAI локально (Windows / PowerShell)
 
+> **Текущее состояние:** ядро MVP работает: сбор Lenta → `grouped_news`/`grouped_news_sources` → генерация по всем источникам → превью/согласование → публикация. Реализованы ссылки на источники и режим сна `/sleep`. DeepSeek-клиент проверен живыми запросами, но по умолчанию локально включены заглушки (`USE_STUBS=1`). Не реализованы Telegram-пресет, интеграция источника `news_tbd` и circuit breaker.
+
 ## 1. Открыть проект и активировать окружение
 
 Все команды ниже выполняйте из корня проекта `E:\TgAI`:
@@ -43,11 +45,48 @@ PROXY_URL=
 MYSQL_DSN=mysql+aiomysql://tgai:tgai@localhost:3306/tgai
 REDIS_URL=redis://localhost:6379/0
 DEEPSEEK_API_KEY=
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-chat
 USE_STUBS=1
 OPERATOR_CHAT_ID=
 ```
 
 `BOT_TOKEN` обязателен при загрузке `config.settings`, в том числе при запуске Alembic и DB-скриптов. Не коммитьте `.env` и не вставляйте секреты в `config.py`. `OPERATOR_CHAT_ID` (необязательно) — chat_id оператора: бот шлёт туда сообщение о запуске, а воркер — инциденты генерации и зависших публикаций. `USE_STUBS=0` включает `DeepSeekClient` и `GroupingSplitter`; для этого нужен `DEEPSEEK_API_KEY`.
+
+### Переключение на DeepSeek
+
+Для локальной разработки удобно оставить `USE_STUBS=1`: сбор работает, но группировка идёт через `DevSplit` (одна новость = одна группа), а текст поста — детерминированная заглушка `MockLLMClient`.
+
+Для реальной группировки и генерации:
+
+```dotenv
+USE_STUBS=0
+DEEPSEEK_API_KEY=sk-...
+DEEPSEEK_MODEL=deepseek-chat
+```
+
+После изменения `.env` перезапустите воркер: `DeepSeekClient` и `GroupingSplitter` создаются в `on_startup`. Бот LLM напрямую не использует. Сбор остаётся общим: `GroupingSplitter` наследует `collect` у `DevSplit`, меняется только `cluster`.
+
+Проверка ключа и сети без запуска воркера:
+
+```powershell
+@'
+import asyncio
+from llm.deepseek import DeepSeekClient
+
+
+async def main():
+    reply = await DeepSeekClient().chat(
+        [{"role": "user", "content": "Reply with one word: ok"}]
+    )
+    print(reply)
+
+
+asyncio.run(main())
+'@ | python -
+```
+
+Если команда печатает ответ, ключ и сеть в порядке. Для проверки JSON mode передайте `json_mode=True` и попросите вернуть JSON. Ошибка `402` означает недостаточно средств и не ретраится; `429`/5xx клиент повторяет до трёх раз с backoff. `DEEPSEEK_BASE_URL` можно заменить на совместимый gateway, если прямой доступ к `api.deepseek.com` недоступен.
 
 ## 3. Запустить инфраструктуру
 
@@ -111,9 +150,16 @@ arq worker.main.WorkerSettings
 
 При `USE_STUBS=1` для сбора используется `DevSplit` с `LentaParser` (async, `type=1`, ретраи, пагинация) и fallback-схемой «одна новость — одна `grouped_news`». При создании группы источник копируется в `grouped_news_sources` (`title`, `body`, `url`).
 
-При `USE_STUBS=0` используется `GroupingSplitter`: группировка по заголовку и `snippet` через DeepSeek, полная и инкрементальная. Для существующих групп передаются заголовки за 24 часа; новые источники добавляются в `grouped_news_sources`.
+При `USE_STUBS=0` используется `GroupingSplitter`: группировка по заголовку и `snippet` через DeepSeek, полная и инкрементальная. Для существующих групп передаются заголовки за 24 часа; новые источники добавляются в `grouped_news_sources`. Сбор при этом не меняется: `GroupingSplitter` наследует `collect` у `DevSplit`, отличие только в `cluster`.
 
 Генерация использует настройки `/length`, `/style`, `/emotions` и одну `grouped_news` со всеми источниками: `topic`, `grouped_news.title`, `source_name`, `source_title`, полный `body` с лимитами 8 000/32 000 символов. При `USE_STUBS=1` работает `MockLLMClient`, при `USE_STUBS=0` — DeepSeek. Публикация — отдельная ARQ-задача с кэшем `image_cache` (URL → `tg_file_id`).
+
+### Режим сна и ссылки на источники
+
+- `/sleep` выставляет `channel_settings.sleep_enabled=1`: генератор больше не создаёт черновики для канала, но collector продолжает собирать новости.
+- Если у топика все active-каналы спят, группировка (`cluster`) пропускается; собранные новости остаются в `news_items` со `status='new'`.
+- При выключении сна `/sleep` сбрасывает `job.next_run_at`, поэтому канал попадёт в ближайший цикл генератора (до 30 секунд).
+- `show_source_links` включается в `/settings` кнопкой-переключателем `✅ Показывать` / `❌ Не показывать`; сохранение — кнопкой «Готово». Ссылки сохраняются в `drafts.source_links` на момент создания черновика; выключение настройки не удаляет ссылки из уже созданных черновиков. `/new_post` ссылок не получает.
 
 ### Команды и сценарии в Telegram
 
@@ -133,7 +179,9 @@ arq worker.main.WorkerSettings
 - `/sleep` — включить/выключить режим сна канала.
 - `/unlink` — выбрать канал: владелец отключает его, администратор выходит. Для публичного канала нужно подтвердить действие отправкой username (`@name`) или публичной ссылки `t.me`.
 
-В `/settings` после тихих часов есть переключатель `show_source_links` (`⬜ Пусто` / `✅ Галочка`). Если включён, внизу поста появляется ссылка на источник: один — кликабельный, несколько — первый источник + `и ещё N`. Настройка применяется к новым черновикам; `drafts.source_links` хранит снимок источников.
+В `/settings` после тихих часов есть кнопка-переключатель `show_source_links` (`✅ Показывать` / `❌ Не показывать`); сохранение — кнопкой «Готово». Если включён, внизу поста появляется ссылка на источник: один — кликабельный, несколько — первый источник + `и ещё N`. Настройка применяется к новым черновикам; `drafts.source_links` хранит снимок источников.
+
+`/unlink` владельца не удаляет историю: канал помечается `removed`, участники отключаются, незавершённые черновики становятся `expired`, режим сна сбрасывается. Повторное `/connect` реактивирует канал.
 
 Роль хранится отдельно для каждого членства (`channel_members.role`): `owner` управляет настройками и участниками, `admin` создаёт и согласует черновики. Владелец создаёт одноразовую ссылку командой `/invite`; приглашённый открывает её и нажимает `/start`, после чего получает роль `admin`. Команды управления каналом применяются к активному каналу пользователя.
 
@@ -159,6 +207,37 @@ SELECT status, COUNT(*) FROM news_items GROUP BY status;
 ```
 
 Все уже собранные новости имеют `status='grouped'`; повторный запуск не создаёт дублей и может вернуть `0/0`. Для проверки на чистой БД используйте отдельную тестовую базу или новый топик/источник.
+
+## Проверка после запуска
+
+1. `/start` → `/connect` → выбрать темы, интервалы, режим и тихие часы.
+2. `/settings` → дойти до переключателя ссылок → включить `✅ Показывать` и нажать «Готово». `/status` должен показать `Ссылки на источники: ✅` и `Режим сна: выключен`.
+3. `/sleep` → `/status` показывает сон; повторный `/sleep` выключает его и возвращает генерацию.
+4. Дождаться нового черновика в manual-режиме: внизу превью должна быть строка `Источник: ...` (в превью — текстом, с URL). В опубликованном посте один источник — кликабельная ссылка, несколько — первый источник + `и ещё N`.
+5. Нажать Approve и проверить публикацию: ссылка должна быть кликабельной, текст не должен превышать лимит 1024 символа для фото и 4096 для текста.
+6. Проверить БД:
+
+```sql
+SELECT channel_id, show_source_links, sleep_enabled
+FROM channel_settings;
+
+SELECT id, grouped_news_id, text, source_links
+FROM drafts
+ORDER BY id DESC
+LIMIT 5;
+```
+
+`drafts.source_links` — снимок на момент создания черновика. Если потом выключить `show_source_links`, ссылки в уже созданных черновиках останутся.
+
+Для чистого прогона сбора без ожидания cron используйте отдельную БД `tgai_demo`:
+
+```powershell
+docker exec tgai-mysql mysql -uroot -proot -e "CREATE DATABASE IF NOT EXISTS tgai_demo CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; GRANT ALL ON tgai_demo.* TO 'tgai'@'%'; FLUSH PRIVILEGES;"
+$env:MYSQL_DSN="mysql+aiomysql://tgai:tgai@localhost:3306/tgai_demo"
+alembic upgrade head
+python -m scripts.seed_data
+python -m scripts.collect_once russia
+```
 
 ## Остановка
 
@@ -196,7 +275,16 @@ python -m pytest tests -q
 python -m pip install pytest pytest-asyncio
 ```
 
-Тесты не ходят в реальный Telegram/Lenta: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **154 passed**.
+Тесты не ходят в реальный Telegram/Lenta/DeepSeek: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **157 passed**.
+
+Дополнительные проверки:
+
+```powershell
+conda run -n tgai ruff check bot db worker gen llm split tests scripts
+conda run -n tgai python -m compileall -q bot db worker gen llm split tests scripts
+```
+
+`ruff` не входит в `requirements.txt`; при необходимости установите его отдельно: `python -m pip install ruff`.
 
 ## Управление MySQL и проверка данных
 
@@ -296,7 +384,28 @@ exit
 docker exec tgai-mysql mysql -utgai -ptgai tgai -e "SELECT id, title, status, grouped_news_id FROM news_items ORDER BY id DESC LIMIT 10;"
 ```
 
+## Диагностика типовых ошибок
+
+- `TelegramConflictError: terminated by other getUpdates request` — запущено несколько экземпляров бота. Оставьте один процесс:
+
+```powershell
+Get-CimInstance Win32_Process |
+  Where-Object { $_.CommandLine -match 'bot.main' } |
+  Select-Object ProcessId, CommandLine
+```
+
+- `Bad Request: chat not found` — у клиента неверный `tg_chat_id`. `scripts.seed_test_channel` создаёт тестового клиента с `tg_chat_id=1`; превью и уведомления ему не отправить. Для живой проверки подключайте реальный канал через `/connect`, а не тестовый сид.
+- `cron:tick_collector max retries 1 exceeded` — ARQ нашёл прерванный запуск прошлого воркера. Обычно сообщение одноразовое и черновики не удаляет. Если повторяется, остановите воркер и удалите только `arq:in-progress:*` (не `arq:queue`), затем запустите снова.
+
 ## Что ещё не реализовано
 
-- Telegram-пресет и `news_tbd`.
+- Telegram-пресет и интеграция источника `news_tbd`.
 - Circuit breaker и расширенная обработка инцидентов DeepSeek.
+- Production-hardening: CI/CD, контейнеризация бота и воркера, метрики/трейсинг, нагрузочные тесты.
+
+## Ограничения текущего состояния
+
+- `USE_STUBS=1` по умолчанию: `DevSplit` (одна новость = одна `grouped_news`) и `MockLLMClient`; для реальной группировки и генерации нужны `USE_STUBS=0` и `DEEPSEEK_API_KEY`.
+- Источник новостей пока один — Lenta. Топик `forces` скрыт из picker'а: в Lenta `bloc` 1–9 нет подходящей рубрики.
+- В тестах внешние вызовы замоканы; живые проверки Telegram и DeepSeek выполняются вручную.
+- Бот и воркер запускаются локально; в Docker подняты только MySQL и Redis.

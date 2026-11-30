@@ -202,6 +202,54 @@ async def remove_member(
     )
 
 
+async def detach_channel(session: AsyncSession, channel_id: int) -> None:
+    """Soft-delete a channel and release it from all members.
+
+    The channel row is kept so publications/drafts history and settings survive;
+    reconnecting the same Telegram channel reactivates the row in bind_channel.
+    """
+    now = utcnow()
+    await session.execute(
+        update(m.Channel)
+        .where(m.Channel.id == channel_id)
+        .values(status="removed")
+    )
+    await session.execute(
+        update(m.Job)
+        .where(m.Job.channel_id == channel_id)
+        .values(status="paused")
+    )
+    await session.execute(
+        update(m.ChannelSetting)
+        .where(m.ChannelSetting.channel_id == channel_id)
+        .values(sleep_enabled=0)
+    )
+    await session.execute(
+        update(m.Draft)
+        .where(
+            m.Draft.channel_id == channel_id,
+            m.Draft.status.in_(("pending", "approved")),
+        )
+        .values(status="expired")
+    )
+    await session.execute(
+        update(m.ChannelInvite)
+        .where(
+            m.ChannelInvite.channel_id == channel_id,
+            m.ChannelInvite.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    await session.execute(
+        update(m.ClientPreference)
+        .where(m.ClientPreference.active_channel_id == channel_id)
+        .values(active_channel_id=None)
+    )
+    await session.execute(
+        delete(m.ChannelMember).where(m.ChannelMember.channel_id == channel_id)
+    )
+
+
 async def set_member_flags(
     session: AsyncSession,
     channel_id: int,
@@ -1786,6 +1834,7 @@ __all__ = [
     "list_client_channels",
     "add_member",
     "remove_member",
+    "detach_channel",
     "set_member_flags",
     "create_invite",
     "consume_invite",

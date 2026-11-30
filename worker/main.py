@@ -167,13 +167,23 @@ async def recover_stale_publications(ctx: dict) -> None:
 class WorkerSettings:
     functions = [publish_draft]
     cron_jobs = [
-        cron(tick_collector, second={0, 30}, run_at_startup=True),
-        cron(tick_generator, second={15, 45}),
-        cron(cleanup_ttl, minute={0}),
-        cron(recover_stale_publications, minute=set(range(0, 60, 5))),
+        cron(
+            tick_collector,
+            second={0, 30},
+            run_at_startup=True,
+            timeout=300,
+        ),
+        cron(tick_generator, second={15, 45}, timeout=600),
+        cron(cleanup_ttl, minute={0}, timeout=120),
+        cron(
+            recover_stale_publications,
+            minute=set(range(0, 60, 5)),
+            timeout=120,
+        ),
     ]
     on_startup = on_startup
     on_shutdown = on_shutdown
     redis_settings = _redis_settings()
-    job_timeout = 60
+    # Publish retries can sleep 30 + 120 + 600 seconds.
+    job_timeout = 900
     allow_abort_jobs = True

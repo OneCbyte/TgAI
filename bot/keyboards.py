@@ -20,46 +20,59 @@ def topics_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def collect_interval_keyboard() -> InlineKeyboardMarkup:
-    options = (
-        ("30 сек", 30),
-        ("1 мин", 60),
-        ("5 мин", 300),
-        ("15 мин", 900),
-        ("30 мин", 1800),
-        ("60 мин", 3600),
-    )
+def _interval_keyboard(
+    prefix: str,
+    current: int,
+    options: tuple[tuple[str, int], ...],
+) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text=label,
-                callback_data="cint:" + str(seconds),
+                text=("✅ " if seconds == current else " ") + label,
+                callback_data=f"{prefix}:{seconds}",
             )
         ]
         for label, seconds in options
     ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def generate_interval_keyboard() -> InlineKeyboardMarkup:
-    options = (
-        ("5 мин", 300),
-        ("15 мин", 900),
-        ("30 мин", 1800),
-        ("60 мин", 3600),
-        ("2 часа", 7200),
-        ("6 часов", 21600),
-    )
-    rows = [
+    rows.append(
         [
             InlineKeyboardButton(
-                text=label,
-                callback_data="gint:" + str(seconds),
+                text="Далее ➡️",
+                callback_data=f"{prefix}:done",
             )
         ]
-        for label, seconds in options
-    ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def collect_interval_keyboard(current: int) -> InlineKeyboardMarkup:
+    return _interval_keyboard(
+        "cint",
+        current,
+        (
+            ("30 сек", 30),
+            ("1 мин", 60),
+            ("5 мин", 300),
+            ("15 мин", 900),
+            ("30 мин", 1800),
+            ("60 мин", 3600),
+        ),
+    )
+
+
+def generate_interval_keyboard(current: int) -> InlineKeyboardMarkup:
+    return _interval_keyboard(
+        "gint",
+        current,
+        (
+            ("5 мин", 300),
+            ("15 мин", 900),
+            ("30 мин", 1800),
+            ("60 мин", 3600),
+            ("2 часа", 7200),
+            ("6 часов", 21600),
+        ),
+    )
 
 
 def mode_keyboard() -> InlineKeyboardMarkup:
@@ -106,19 +119,24 @@ def quiet_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def source_links_keyboard() -> InlineKeyboardMarkup:
+def source_links_keyboard(show_source_links: int) -> InlineKeyboardMarkup:
+    toggle_text = (
+        "❌ Не показывать"
+        if show_source_links
+        else "✅ Показывать"
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="⬜ Пусто",
-                    callback_data="slinks:0",
+                    text=toggle_text,
+                    callback_data="slinks:toggle",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="✅ Галочка",
-                    callback_data="slinks:1",
+                    text="Готово ➡️",
+                    callback_data="slinks:done",
                 )
             ],
         ]
