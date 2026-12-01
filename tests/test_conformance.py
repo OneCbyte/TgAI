@@ -11,6 +11,7 @@ from contracts.interfaces import LLMClient, NewsParser, Split
 from llm.mock import MockLLMClient
 from notifications import notify_chat, notify_operator
 from parsers.lenta import LentaParser
+from parsers.rbc import RbcParser
 from parsers.registry import PARSERS
 from split.dev import DevSplit
 
@@ -27,8 +28,16 @@ def test_lenta_parser_conforms_to_protocol():
     assert isinstance(LentaParser(), NewsParser)
 
 
+def test_rbc_parser_conforms_to_protocol():
+    assert isinstance(RbcParser(), NewsParser)
+
+
 def test_parser_registry_contains_lenta():
     assert PARSERS["lenta"] is LentaParser
+
+
+def test_parser_registry_contains_rbc():
+    assert PARSERS["rbc"] is RbcParser
 
 
 def test_redis_key_helpers():

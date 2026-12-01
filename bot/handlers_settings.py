@@ -727,26 +727,31 @@ async def finish_source_links(
                 show_alert=True,
             )
             return
-        await repos.save_settings(
-            session,
-            channel_id,
-            mode=mode,
-            collect_interval_sec=collect_interval_sec,
-            generate_interval_sec=generate_interval_sec,
-            generate_batch_size=generate_batch_size,
-            quiet_enabled=quiet_enabled,
-            quiet_from=quiet_from,
-            quiet_to=quiet_to,
-            show_source_links=show_source_links,
-        )
-        await repos.set_channel_topics(session, channel_id, topic_codes)
-        await repos.set_job_status(
-            session,
-            channel_id,
-            status="scheduled",
-            next_run_at=utcnow(),
-        )
-        await session.commit()
+        try:
+            await repos.save_settings(
+                session,
+                channel_id,
+                mode=mode,
+                collect_interval_sec=collect_interval_sec,
+                generate_interval_sec=generate_interval_sec,
+                generate_batch_size=generate_batch_size,
+                quiet_enabled=quiet_enabled,
+                quiet_from=quiet_from,
+                quiet_to=quiet_to,
+                show_source_links=show_source_links,
+            )
+            await repos.set_channel_topics(session, channel_id, topic_codes)
+            await repos.set_job_status(
+                session,
+                channel_id,
+                status="scheduled",
+                next_run_at=utcnow(),
+            )
+            await session.commit()
+        except repos.TopicSelectionError as exc:
+            await session.rollback()
+            await callback.answer(str(exc), show_alert=True)
+            return
 
     if quiet_enabled and quiet_from and quiet_to:
         quiet_label = (

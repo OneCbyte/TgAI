@@ -77,6 +77,91 @@ async def test_remove_source_topic(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_set_channel_topics_rejects_all_with_concrete_topic(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810201,
+            tg_channel_id=-100810000201,
+        )
+        channel_id = channel.id
+        with pytest.raises(repos.TopicSelectionError):
+            await repos.set_channel_topics(
+                session,
+                channel_id,
+                ["all", "russia"],
+            )
+        await session.rollback()
+        assert await repos.get_channel_topic_codes(session, channel_id) == []
+
+
+@pytest.mark.asyncio
+async def test_set_channel_topics_allows_all_alone(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810202,
+            tg_channel_id=-100810000202,
+        )
+        await repos.set_channel_topics(session, channel.id, ["all"])
+        await session.commit()
+        assert await repos.get_channel_topic_codes(session, channel.id) == ["all"]
+
+
+@pytest.mark.asyncio
+async def test_set_channel_topics_normalizes_aliases(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810203,
+            tg_channel_id=-100810200203,
+        )
+        await repos.set_channel_topics(session, channel.id, ["economy", "tech"])
+        await session.commit()
+        assert await repos.get_channel_topic_codes(session, channel.id) == [
+            "economics",
+            "science",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_rbc_seed_mappings_and_deactivation(session_factory):
+    async with session_factory() as session:
+        mappings = await repos.list_source_topics(session, "rbc")
+        assert {
+            (entry["topic_code"], entry["rubric_code"], entry["is_active"])
+            for entry in mappings
+        } == {
+            ("all", "all", 1),
+            ("economics", "economics", 1),
+            ("life", "society", 1),
+            ("science", "tech", 1),
+            ("sport", "sport", 1),
+        }
+
+        await repos.upsert_source_topic(session, "rbc", "world", "world")
+        await session.commit()
+        deactivated = await repos.deactivate_source_topics_except(
+            session,
+            "rbc",
+            {"all", "economics", "tech", "sport", "society"},
+        )
+        await session.commit()
+
+        assert deactivated == 1
+        assert await repos.get_topic_rubrics(session, "world", "rbc") == []
+
+
+@pytest.mark.asyncio
 async def test_list_topic_sources_and_source_topics(session_factory):
     async with session_factory() as session:
         mappings = await repos.list_topic_sources(session, "russia")

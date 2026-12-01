@@ -107,6 +107,8 @@ async def _start_settings(
             resolved = repos.resolve_topic_code(code)
             if resolved in active_codes and resolved not in selected_codes:
                 selected_codes.append(resolved)
+        if "all" in selected_codes:
+            selected_codes = ["all"]
         collect_interval_sec = (
             (channel_settings.collect_interval_sec or 120)
             if channel_settings is not None

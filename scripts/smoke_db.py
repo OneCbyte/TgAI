@@ -56,7 +56,19 @@ async def main() -> None:
             assert first_inserted is True and second_inserted is False, (
                 f"дедуп сломан: {first_inserted}, {second_inserted}"
             )
-            print("✓ дедуп news_items по UK(source_id, external_id) работает")
+
+            same_article_other_topic = item.model_copy(
+                update={"topic_code": "all"}
+            )
+            assert await repos.upsert_news_item(
+                session,
+                same_article_other_topic,
+            ) is True
+            await session.commit()
+            print(
+                "✓ дедуп news_items по UK(source_id, external_id, topic_id) "
+                "работает"
+            )
 
             # 3) счётчик по топикам
             counts = await repos.count_news_by_topic(session)

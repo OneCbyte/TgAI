@@ -1,5 +1,6 @@
 import asyncio
 
+from sqlalchemy import select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -13,6 +14,12 @@ SOURCES = [
     {
         "code": "lenta",
         "display_name": "Lenta.ru",
+        "kind": "web_api",
+        "is_enabled": 1,
+    },
+    {
+        "code": "rbc",
+        "display_name": "РБК",
         "kind": "web_api",
         "is_enabled": 1,
     },
@@ -138,15 +145,31 @@ LENTA_TOPIC_RUBRICS = {
     "life": "9",
 }
 
+RBC_TOPIC_RUBRICS = {
+    "all": "all",
+    "economics": "economics",
+    "science": "tech",
+    "sport": "sport",
+    "life": "society",
+}
+
 
 async def seed_sources(session: AsyncSession) -> int:
-    statement = mysql_insert(Source).values(SOURCES).prefix_with("IGNORE")
+    existing = set(await session.scalars(select(Source.code)))
+    rows = [source for source in SOURCES if source["code"] not in existing]
+    if not rows:
+        return 0
+    statement = mysql_insert(Source).values(rows).prefix_with("IGNORE")
     result = await session.execute(statement)
     return max(result.rowcount or 0, 0)
 
 
 async def seed_topics(session: AsyncSession) -> int:
-    statement = mysql_insert(Topic).values(TOPICS).prefix_with("IGNORE")
+    existing = set(await session.scalars(select(Topic.code)))
+    rows = [topic for topic in TOPICS if topic["code"] not in existing]
+    if not rows:
+        return 0
+    statement = mysql_insert(Topic).values(rows).prefix_with("IGNORE")
     result = await session.execute(statement)
     return max(result.rowcount or 0, 0)
 
@@ -159,7 +182,22 @@ async def seed_source_topic_rubrics(session: AsyncSession) -> int:
             topic_code=topic_code,
             rubric_code=rubric_code,
         )
-    return len(LENTA_TOPIC_RUBRICS)
+
+    if len(set(RBC_TOPIC_RUBRICS.values())) != len(RBC_TOPIC_RUBRICS):
+        raise ValueError("RBC_TOPIC_RUBRICS contains duplicate rubric codes")
+    for topic_code, rubric_code in RBC_TOPIC_RUBRICS.items():
+        await repos.upsert_source_topic(
+            session,
+            source_code="rbc",
+            topic_code=topic_code,
+            rubric_code=rubric_code,
+        )
+    await repos.deactivate_source_topics_except(
+        session,
+        "rbc",
+        set(RBC_TOPIC_RUBRICS.values()),
+    )
+    return len(LENTA_TOPIC_RUBRICS) + len(RBC_TOPIC_RUBRICS)
 
 
 async def seed_preset_stub(session: AsyncSession) -> int:

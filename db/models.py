@@ -566,7 +566,8 @@ class NewsItem(Base):
         UniqueConstraint(
             "source_id",
             "external_id",
-            name="uq_news_items_source_external_id",
+            "topic_id",
+            name="uq_news_items_source_external_topic",
         ),
         Index(
             "ix_news_items_topic_status_published_at",
@@ -623,7 +624,8 @@ class NewsSeen(Base):
         UniqueConstraint(
             "source_id",
             "external_id",
-            name="uq_news_seen_source_external_id",
+            "topic_id",
+            name="uq_news_seen_source_external_topic",
         ),
         Index("ix_news_seen_expires_at", "expires_at"),
     )
@@ -636,6 +638,11 @@ class NewsSeen(Base):
     source_id: Mapped[int] = mapped_column(
         SMALLINT_UNSIGNED_AS_TINYINT,
         ForeignKey("sources.id"),
+        nullable=False,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id", ondelete="CASCADE"),
         nullable=False,
     )
     external_id: Mapped[str] = mapped_column(String(191), nullable=False)

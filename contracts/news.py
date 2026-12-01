@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 class NewsSource(str, Enum):
     LENTA = "lenta"
+    RBC = "rbc"
     TG_PRESET = "tg_preset"
     NEWS_TBD = "news_tbd"
 
