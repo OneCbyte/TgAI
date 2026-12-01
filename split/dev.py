@@ -48,6 +48,7 @@ class DevSplit(Split):
             rows = await repos.get_new_items(session, canonical)
 
             count = 0
+            processed_item_ids: list[int] = []
             for row in rows:
                 fingerprint = group_fingerprint(canonical, [row.external_id])
                 grouped_news_id = await repos.insert_grouped_news(
@@ -57,17 +58,16 @@ class DevSplit(Split):
                     title=row.title,
                 )
                 if grouped_news_id is not None:
-                    await repos.attach_items_to_group(
-                        session, [row.id], grouped_news_id
-                    )
                     await repos.insert_grouped_news_source(
                         session,
                         grouped_news_id,
                         row,
                         position=0,
                     )
+                    processed_item_ids.append(row.id)
                     count += 1
 
+            await repos.delete_news_items(session, processed_item_ids)
             await repos.update_topic_last_grouped(session, canonical)
             await session.commit()
             return count

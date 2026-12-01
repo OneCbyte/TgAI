@@ -9,6 +9,7 @@ from db import repos
 
 
 MENU_MAIN = "menu:main"
+MENU_GENERATE_NOW = "menu:generate_now"
 MENU_CABINET = "menu:cabinet"
 MENU_SETTINGS = "menu:settings"
 MENU_CHANNEL = "menu:channel"
@@ -33,7 +34,7 @@ MENU_CHANNEL_SLEEP = "menu:channel:sleep"
 MENU_CHANNEL_UNLINK = "menu:channel:unlink"
 
 TAGLINE = (
-    "Главное меню TgAI — бота для авторов и редакций Telegram-каналов: "
+    "Главное меню NewsShifter — бота для авторов и редакций Telegram-каналов: "
     "собирает новости, готовит черновики и публикует посты под вашим "
     "контролем."
 )
@@ -206,6 +207,7 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
             "prompt_selection": None,
             "pending": 0,
             "drafts_limit": 0,
+            "waiting": 0,
             "next_run_at": None,
             "timezone": timezone_name,
         }
@@ -229,6 +231,7 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
         "drafts_limit": (
             settings.drafts_limit if settings is not None else 50
         ),
+        "waiting": diagnostics["waiting"],
         "next_run_at": job.next_run_at if job is not None else None,
         "timezone": timezone_name,
     }
@@ -238,7 +241,7 @@ def main_menu_text(ctx: dict, user) -> str:
     channel = ctx["channel"]
     if channel is None:
         return (
-            "🤖 <b>TgAI</b>\n"
+            "🤖 <b>NewsShifter</b>\n"
             f"{format_hint(TAGLINE)}\n\n"
             f"{format_bullet('Канал', 'нет подключённого канала')}\n\n"
             "<blockquote>🚀 Нажмите «Подключить канал» — настроим темы, "
@@ -249,12 +252,13 @@ def main_menu_text(ctx: dict, user) -> str:
     mode = settings.mode if settings is not None else "manual"
     drafts = f"{ctx['pending']} из {ctx['drafts_limit']}"
     return (
-        "🤖 <b>TgAI</b>\n"
+        "🤖 <b>NewsShifter</b>\n"
         f"{format_hint(TAGLINE)}\n\n"
         f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '»')}\n"
         f"{format_bullet('Роль', role_label(ctx['role']))}\n"
         f"{format_bullet('Режим', mode_label(mode))}\n"
-        f"{format_bullet('Черновики', drafts)}\n\n"
+        f"{format_bullet('Черновики', drafts)}\n"
+        f"{format_bullet('Очередь на генерацию', str(ctx['waiting']))}\n\n"
         f"{_next_run_block(ctx)}\n\n"
         f"{format_hint('Выберите раздел ниже ↓')}"
     )
@@ -331,7 +335,7 @@ def main_menu_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     if channel is None:
         rows.append([_button("➕ Подключить канал", MENU_CABINET_CONNECT)])
     if channel is not None:
-        rows.append([_button("🔄 Обновить", MENU_MAIN)])
+        rows.append([_button("⚡ Сгенерировать сейчас", MENU_GENERATE_NOW)])
     rows.append(_exit_row())
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

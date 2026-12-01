@@ -9,7 +9,7 @@ from db import models as m
 from db import repos
 from db.session import utcnow
 from gen.generate import generate_post_from_group, resolve_max_chars
-from notifications import notify_operator
+from notifications import notify_chat, notify_operator
 from redis_keys import channel_lock
 
 
@@ -96,7 +96,7 @@ async def _record_generation_failure(
         )
 
 
-async def generate_for_channel(ctx: dict, info: dict) -> None:
+async def generate_for_channel(ctx: dict, info: dict) -> int | None:
     channel_id = info["channel_id"]
     redis = ctx.get("redis")
     lock_key = channel_lock(channel_id)
@@ -107,16 +107,16 @@ async def generate_for_channel(ctx: dict, info: dict) -> None:
         )
     if not lock_acquired:
         logger.info("цикл генерации уже выполняется channel=%s", channel_id)
-        return
+        return None
 
     try:
-        await _generate_for_channel_locked(ctx, info)
+        return await _generate_for_channel_locked(ctx, info)
     finally:
         if redis is not None:
             await redis.delete(lock_key)
 
 
-async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
+async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
     channel_id = info["channel_id"]
     interval_sec = info["generate_interval_sec"]
     drafts_limit = info["drafts_limit"]
@@ -132,18 +132,19 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
     channel_label = str(channel_id)
     last_error: Exception | None = None
 
+    force = bool(info.get("force"))
     async with session_factory() as session:
-        if info.get("sleep_enabled"):
+        if not force and info.get("sleep_enabled"):
             logger.info("режим сна, генерация пропущена channel=%s", channel_id)
             await _reschedule(session, channel_id, interval_sec)
             await session.commit()
-            return
+            return 0
 
-        if is_quiet_now(info):
+        if not force and is_quiet_now(info):
             logger.info("тихие часы, генерация пропущена channel=%s", channel_id)
             await _reschedule(session, channel_id, interval_sec)
             await session.commit()
-            return
+            return 0
 
         if mode == "manual":
             pending = await repos.count_pending_drafts(session, channel_id)
@@ -151,7 +152,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                 logger.info("очередь черновиков полна channel=%s", channel_id)
                 await _reschedule(session, channel_id, interval_sec)
                 await session.commit()
-                return
+                return 0
             batch_size = min(batch_size, drafts_limit - pending)
 
         groups = await repos.pick_fresh_grouped_news_batch(
@@ -163,7 +164,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
             logger.info("нет свежих событий channel=%s", channel_id)
             await _reschedule(session, channel_id, interval_sec)
             await session.commit()
-            return
+            return 0
 
         selection = await repos.get_channel_prompt_selection(
             session,
@@ -282,7 +283,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
     if not created:
         if last_error is not None:
             raise last_error
-        return
+        return 0
 
     logger.info(
         "цикл генерации channel=%s создал драфтов: %s mode=%s",
@@ -318,6 +319,83 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                 draft_id,
                 sent_count,
             )
+
+    return len(created)
+
+
+async def generate_now(
+    ctx: dict,
+    channel_id: int,
+    chat_id: int | None = None,
+) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        info = await repos.get_channel_generation_info(session, channel_id)
+        waiting = await repos.count_fresh_grouped_news_for_channel(
+            session,
+            channel_id,
+        )
+        pending = await repos.count_pending_drafts(session, channel_id)
+
+    if info is None:
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Канал не найден или недоступен для генерации.",
+            )
+        return
+
+    if waiting <= 0:
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Нет свежих новостей для генерации.",
+            )
+        return
+
+    if pending >= info["drafts_limit"]:
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Очередь черновиков заполнена.",
+            )
+        return
+
+    info["force"] = True
+    try:
+        created = await generate_for_channel(ctx, info)
+    except Exception as exc:
+        logger.exception(
+            "priority generation failed channel=%s",
+            channel_id,
+        )
+        try:
+            await _record_generation_failure(ctx, channel_id, exc)
+        except Exception:
+            logger.exception(
+                "failed to record priority generation failure channel=%s",
+                channel_id,
+            )
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Не удалось выполнить генерацию. Попробуйте позже.",
+            )
+        return
+
+    if chat_id is None:
+        return
+    if created is None:
+        text = "Генерация уже выполняется."
+    elif created == 0:
+        text = "Генерация завершена: новых черновиков нет."
+    else:
+        text = f"Готово: создано черновиков — {created}."
+    await notify_chat(ctx["bot"], chat_id, text)
 
 
 async def tick_generator(ctx: dict) -> None:

@@ -1,5 +1,5 @@
 @startuml
-title TgAI v4.0 — инкрементальная группировка
+title NewsShifter v4.0 — инкрементальная группировка
 autonumber
 skinparam responseMessageBelowArrow true
 participant "Worker" as W

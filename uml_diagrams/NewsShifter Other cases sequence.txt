@@ -1,5 +1,5 @@
 @startuml
-title TgAI v4.0 — сервисные события: сон, группировка, ссылки, права
+title NewsShifter v4.0 — сервисные события: сон, группировка, ссылки, права
 autonumber
 skinparam responseMessageBelowArrow true
 skinparam maxMessageSize 230
@@ -14,8 +14,8 @@ participant "Grouping Splitter" as Grouping
 participant "DeepSeek API" as DS
 == Запуск бота ==
 Bot -> DB : SELECT DISTINCT owner chat_id
-Bot -> Operator : "✅ TgAI запущен"
-Bot -> User : "✅ TgAI запущен" (owner, один раз)
+Bot -> Operator : "✅ NewsShifter запущен"
+Bot -> User : "✅ NewsShifter запущен" (owner, один раз)
 == Режим сна ==
 User -> Bot : /sleep
 Bot -> DB : channel_settings.sleep_enabled = 1

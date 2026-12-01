@@ -463,40 +463,6 @@ async def test_publication_two_phase_posts_count(session_factory, make_channel, 
 
 
 @pytest.mark.asyncio
-async def test_expire_pending_keeps_rejected_and_published(
-    session_factory, make_channel, make_draft
-):
-    async with session_factory() as session:
-        channel = await make_channel(session, tg_user_id=810104, tg_channel_id=-100810000104)
-        pending = await make_draft(session, channel.id, status="pending")
-        rejected = await make_draft(session, channel.id, status="rejected")
-        published = await make_draft(session, channel.id, status="published")
-        await session.commit()
-
-        await session.execute(
-            update(m.Draft)
-            .where(m.Draft.id.in_([pending.id, rejected.id, published.id]))
-            .values(created_at=utcnow() - timedelta(hours=25))
-        )
-        await session.commit()
-
-        expired = await repos.expire_pending_drafts(session)
-        await session.commit()
-
-        rows = await session.execute(
-            select(m.Draft.id, m.Draft.status).where(
-                m.Draft.id.in_([pending.id, rejected.id, published.id])
-            )
-        )
-        statuses = dict(rows.all())
-
-        assert expired == 1
-        assert statuses[pending.id] == "expired"
-        assert statuses[rejected.id] == "rejected"
-        assert statuses[published.id] == "published"
-
-
-@pytest.mark.asyncio
 async def test_ttl_delete_news_and_grouped_news(session_factory, make_grouped_news):
     async with session_factory() as session:
         item = NewsItem(

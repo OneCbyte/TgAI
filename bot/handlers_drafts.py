@@ -1,9 +1,11 @@
 import logging
 
 from aiogram import Bot, F, Router, types
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 
 from bot.deps import get_arq, session_factory
+from bot.keyboards_draft import edit_draft_keyboard
 from bot.previews import (
     close_draft_previews,
     delete_draft_previews,
@@ -60,6 +62,26 @@ async def _load_accessible(
 def _channel_title(ctx: dict) -> str:
     channel = ctx["channel"]
     return channel.title or channel.username or str(channel.id)
+
+
+async def _update_edit_prompt(bot, data: dict, text: str) -> None:
+    chat_id = data.get("edit_prompt_chat_id")
+    message_id = data.get("edit_prompt_message_id")
+    if not chat_id or not message_id:
+        return
+    try:
+        await bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+        )
+    except TelegramAPIError:
+        logger.warning(
+            "Не удалось обновить сообщение редактирования chat=%s message=%s",
+            chat_id,
+            message_id,
+            exc_info=True,
+        )
 
 
 def _draft_title(text: str) -> str:
@@ -481,11 +503,50 @@ async def edit_draft(
 
     await state.set_state(EditDraft.waiting_content)
     await state.update_data(draft_id=draft_id, channel_title=channel_title)
-    await callback.message.answer(
+    prompt = await callback.message.answer(
         f"Канал «{channel_title}»: пришли новый текст поста "
-        "(можно фото с подписью — заменю картинку)."
+        "(можно фото с подписью — заменю картинку).",
+        reply_markup=edit_draft_keyboard(draft_id),
+    )
+    await state.update_data(
+        edit_prompt_chat_id=prompt.chat.id,
+        edit_prompt_message_id=prompt.message_id,
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("draft:edit_cancel:"))
+async def cancel_edit_draft(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    try:
+        draft_id = int(callback.data.split(":")[2])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+
+    data = await state.get_data()
+    active_draft_id = data.get("draft_id")
+    if active_draft_id is not None and active_draft_id != draft_id:
+        await callback.answer(
+            "Это редактирование уже неактивно",
+            show_alert=True,
+        )
+        return
+
+    channel_title = data.get("channel_title")
+    await state.clear()
+    await callback.answer("Редактирование отменено")
+    text = (
+        f"Канал «{channel_title}»: редактирование отменено."
+        if channel_title
+        else "Редактирование отменено."
+    )
+    try:
+        await callback.message.edit_text(text)
+    except TelegramAPIError:
+        await callback.message.answer(text)
 
 
 @router.message(EditDraft.waiting_content)
@@ -561,5 +622,12 @@ async def receive_draft_content(
             channel_title=channel_title,
         )
 
-    await message.answer(f"Канал «{channel_title}»: изменения сохранены, превью обновлено.")
+    await message.answer(
+        f"Канал «{channel_title}»: изменения сохранены, превью обновлено."
+    )
+    await _update_edit_prompt(
+        bot,
+        data,
+        f"Канал «{channel_title}»: изменения сохранены.",
+    )
     await state.clear()

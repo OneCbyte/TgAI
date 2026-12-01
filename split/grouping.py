@@ -168,6 +168,8 @@ class GroupingSplitter(DevSplit):
                 limit=self.max_items,
             )
             if not rows:
+                await repos.update_topic_last_grouped(session, canonical)
+                await session.commit()
                 return 0
             existing = await repos.get_recent_grouped_news(
                 session,
@@ -187,7 +189,9 @@ class GroupingSplitter(DevSplit):
                 "title": row.title,
                 "snippet": row.snippet
                 or (row.body[:300] if row.body else ""),
-                "body": row.body,
+                "body": row.body or row.snippet,
+                "image_urls": row.image_urls
+                or ([row.image_url] if row.image_url else None),
                 "url": row.url,
                 "published_at": row.published_at,
             }
@@ -217,6 +221,7 @@ class GroupingSplitter(DevSplit):
             group["grouped_news_id"]: group for group in existing_payload
         }
         processed = 0
+        processed_item_ids: list[int] = []
         async with self.session_factory() as session:
             for group in groups:
                 existing_id = group["existing_grouped_news_id"]
@@ -252,11 +257,6 @@ class GroupingSplitter(DevSplit):
                             )
                         grouped_news_id = existing_group.id
 
-                await repos.attach_items_to_group(
-                    session,
-                    group["news_item_ids"],
-                    grouped_news_id,
-                )
                 position = await repos.count_grouped_news_sources(
                     session,
                     grouped_news_id,
@@ -271,12 +271,15 @@ class GroupingSplitter(DevSplit):
                         source_name=item["source_name"],
                         title=item["title"],
                         body=item["body"],
+                        image_urls=item["image_urls"],
                         url=item["url"],
                         published_at=item["published_at"],
                         position=position + offset,
                     )
+                processed_item_ids.extend(group["news_item_ids"])
                 processed += 1
 
+            await repos.delete_news_items(session, processed_item_ids)
             await repos.update_topic_last_grouped(session, canonical)
             await session.commit()
 

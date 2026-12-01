@@ -30,8 +30,8 @@ async def main() -> None:
         if collected == 0:
             print(
                 "Новых новостей нет: справочники могут быть пусты, "
-                "или все найденные новости уже есть в БД "
-                "(news_items.status='grouped')."
+                "или все найденные новости уже обработаны "
+                "(news_seen, TTL 72 часа)."
             )
     finally:
         await engine.dispose()

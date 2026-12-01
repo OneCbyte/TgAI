@@ -1,5 +1,5 @@
 @startuml
-title TgAI — физическая ERD v4.0 (grouped_news, MySQL 8.0, InnoDB, utf8mb4, UTC)
+title NewsShifter — физическая ERD v4.0 (grouped_news, MySQL 8.0, InnoDB, utf8mb4, UTC)
 hide circle
 skinparam linetype ortho
 skinparam roundcorner 4
@@ -328,7 +328,7 @@ note bottom of news
 end note
 note bottom of grouped_news
   Одна строка = одна уникальная новость.
-  ����� � ������ отсутствуют — splitter только группирует.
+  ����� � ������ отсутствуют — splitter только группирует.
   TTL 48 ч.
 end note
 note bottom of grouped_sources

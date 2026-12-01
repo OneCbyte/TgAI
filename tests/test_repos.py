@@ -1,9 +1,8 @@
 from collections.abc import AsyncIterator
-from datetime import timedelta
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from contracts.news import NewsItem, NewsSource
@@ -14,13 +13,11 @@ from db.repos import (
     count_pending_drafts,
     create_draft,
     create_publication_sending,
-    expire_pending_drafts,
     insert_grouped_news,
     mark_publication_sent,
     pick_fresh_grouped_news,
     save_settings,
     set_channel_topics,
-    set_draft_status,
     upsert_client,
     upsert_news_item,
 )
@@ -221,43 +218,3 @@ async def test_publication_two_phase(session: AsyncSession) -> None:
     assert initial_status == "sending"
     assert final_status == "sent"
     assert final_posts_count == (initial_posts_count or 0) + 1
-
-
-@pytest.mark.asyncio
-async def test_expire_pending_drafts_keeps_rejected(session: AsyncSession) -> None:
-    channel_id = await _create_channel(session)
-    pending_grouped_news_id = await _create_grouped_news(session, "expire-pending-1")
-    rejected_grouped_news_id = await _create_grouped_news(session, "expire-rejected-1")
-
-    pending_draft_id = await create_draft(
-        session,
-        channel_id,
-        pending_grouped_news_id,
-        "Old pending draft",
-    )
-    rejected_draft_id = await create_draft(
-        session,
-        channel_id,
-        rejected_grouped_news_id,
-        "Old rejected draft",
-    )
-    await set_draft_status(session, rejected_draft_id, "rejected")
-
-    old_created_at = utcnow() - timedelta(hours=25)
-    await session.execute(
-        update(m.Draft)
-        .where(m.Draft.id.in_([pending_draft_id, rejected_draft_id]))
-        .values(created_at=old_created_at)
-    )
-
-    expired_count = await expire_pending_drafts(session)
-    status_result = await session.execute(
-        select(m.Draft.id, m.Draft.status).where(
-            m.Draft.id.in_([pending_draft_id, rejected_draft_id])
-        )
-    )
-    statuses = dict(status_result.all())
-
-    assert expired_count == 1
-    assert statuses[pending_draft_id] == "expired"
-    assert statuses[rejected_draft_id] == "rejected"

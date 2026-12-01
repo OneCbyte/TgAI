@@ -1,5 +1,5 @@
 @startuml
-title TgAI v4.0 — полная группировка новостей
+title NewsShifter v4.0 — полная группировка новостей
 autonumber
 skinparam responseMessageBelowArrow true
 participant "Worker" as W
@@ -19,5 +19,5 @@ loop каждая группа
   W -> DB : UPDATE news_items SET status='grouped',\ngrouped_news_id=?
 end
 W -> DB : UPDATE topics.last_grouped_at
-note right : Одна новость = одна группа.\n����� � ������ не создаются.
+note right : Одна новость = одна группа.\n����� � ������ не создаются.
 @enduml

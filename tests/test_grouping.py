@@ -290,7 +290,12 @@ def test_string_news_item_ids_are_rejected():
         )
 
 
-async def _add_item(session, external_id: str, title: str = "Same event") -> int:
+async def _add_item(
+    session,
+    external_id: str,
+    title: str = "Same event",
+    image_urls: list[str] | None = None,
+) -> int:
     item = NewsItem(
         source_code=NewsSource.LENTA,
         external_id=external_id,
@@ -298,6 +303,7 @@ async def _add_item(session, external_id: str, title: str = "Same event") -> int
         title=title,
         snippet="Short lead",
         body="Full body text",
+        image_urls=image_urls,
         fetched_at=utcnow(),
     )
     assert await repos.upsert_news_item(session, item) is True
@@ -309,7 +315,11 @@ async def _add_item(session, external_id: str, title: str = "Same event") -> int
 @pytest.mark.asyncio
 async def test_grouping_creates_group_and_copies_sources(session_factory):
     async with session_factory() as session:
-        first_id = await _add_item(session, "group-1")
+        first_id = await _add_item(
+            session,
+            "group-1",
+            image_urls=["https://example.test/group-1.jpg"],
+        )
         second_id = await _add_item(session, "group-2")
         await session.commit()
 
@@ -349,14 +359,20 @@ async def test_grouping_creates_group_and_copies_sources(session_factory):
                 )
             ).all()
         )
+        seen_count = await session.scalar(
+            select(m.NewsSeen.id).where(
+                m.NewsSeen.external_id.in_(["group-1", "group-2"])
+            ).limit(1)
+        )
 
     assert group is not None
     assert group.title == "Same event"
     assert len(sources) == 2
     assert [source.source_name for source in sources] == ["Lenta.ru", "Lenta.ru"]
     assert sources[0].body == "Full body text"
-    assert all(item.status == "grouped" for item in items)
-    assert all(item.grouped_news_id == group.id for item in items)
+    assert sources[0].image_urls == ["https://example.test/group-1.jpg"]
+    assert items == []
+    assert seen_count is not None
 
 
 @pytest.mark.asyncio

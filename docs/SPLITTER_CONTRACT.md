@@ -43,15 +43,18 @@ Lenta/parser
     -> news_items (status='new')
     -> GroupingSplitter.cluster(topic_code)
         -> SELECT новых news_items (до 60)
-        -> SELECT свежих grouped_news за 24 часа (до 20)
+        -> SELECT свежих grouped_news за 12 часов (до 20)
         -> LLM: system + JSON payload
         -> validate_group_response()
-        -> grouped_news + grouped_news_sources
-        -> news_items.status='grouped'
+        -> grouped_news + grouped_news_sources (body + image_urls)
+        -> DELETE исходных news_items
+        -> news_seen хранит дедупликацию 72 часа
 ```
 
 `collect(topic_code)` — отдельный шаг, который только наполняет `news_items`.
-Группировщик не вызывает парсеры в `cluster()`.
+Группировщик не вызывает парсеры в `cluster()`. После успешной группировки
+исходные `news_items` удаляются в той же транзакции; при ошибке транзакция
+откатывается, и новости остаются `status='new'`.
 
 ## 4. Публичный Python-интерфейс
 
@@ -82,6 +85,8 @@ created_or_updated = await splitter.cluster("russia")
 созданных строк в БД.
 
 `collect()` возвращает число новых `news_items`, добавленных в буфер.
+Повторно уже обработанная новость не вставляется: её `(source_id, external_id)`
+остаётся в `news_seen` до 72 часов.
 
 При `USE_STUBS=1` `GroupingSplitter` **не используется**: работает `DevSplit`
 по схеме «одна новость = одна группа», без LLM. Этот контракт относится к
@@ -141,7 +146,7 @@ await llm_client.chat(messages, json_mode=True, timeout=60)
 Для инкрементальной группировки передаются до **20** групп:
 
 - `grouped_news.status = 'fresh'`;
-- созданы за последние **24 часа**;
+- созданы за последние **12 часов**;
 - отсортированы по `created_at DESC`.
 
 В LLM уходят только:
@@ -366,12 +371,12 @@ JSON-контракт ответа от этого не меняется.
 
 1. Считается fingerprint:
    `sha256(topic_code + "|" + sorted(news_item_ids))`.
-2. Создаётся `grouped_news` со статусом `fresh`, TTL 48 часов.
+2. Создаётся `grouped_news` со статусом `fresh`, TTL 12 часов.
 3. Заголовок — `title` из ответа; если пустой — заголовок первой новости,
    обрезанный до 150 символов.
-4. Новости переводятся в `status='grouped'`, получают `grouped_news_id`.
-5. В `grouped_news_sources` копируются `source_id`, `source_name`,
-   `title`, `body`, `url`, `published_at`, `position`.
+4. В `grouped_news_sources` копируются `source_id`, `source_name`,
+   `title`, `body`, `url`, `image_urls`, `published_at`, `position`.
+5. Исходные `news_items` удаляются; `news_seen` хранит запись ещё 72 часа.
 
 ### Существующая группа
 
@@ -379,7 +384,7 @@ JSON-контракт ответа от этого не меняется.
 2. Заголовок существующей группы **не меняется**; `title` из ответа
    игнорируется.
 3. Новые источники добавляются в `grouped_news_sources` с позицией в конце.
-4. Новости получают `grouped_news_id` существующей группы.
+4. Исходные `news_items` удаляются; `news_seen` хранит запись ещё 72 часа.
 
 ### Итог
 
@@ -411,7 +416,7 @@ JSON-контракт ответа от этого не меняется.
 |---|---|
 | Новостей в одном запросе | до 60 |
 | Существующих групп | до 20 |
-| Окно существующих групп | 24 часа, `status='fresh'` |
+| Окно существующих групп | 12 часов, `status='fresh'` |
 | `snippet` | до 1000 символов в БД; fallback `body[:300]` |
 | `title` группы в БД | до 1024 символов |
 | `title` новой группы | до 150 символов; validator отклоняет длиннее |

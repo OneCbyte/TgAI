@@ -2,6 +2,8 @@ import pytest
 from unittest.mock import AsyncMock
 
 from db import repos
+from db.session import utcnow
+from worker.drafts_cleanup import cleanup_drafts
 from worker.main import cleanup_ttl, tick_collector
 
 
@@ -36,7 +38,7 @@ async def test_tick_collector_isolates_topic_failure(session_factory, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_tick_collector_skips_grouping_when_topic_sleeps(
+async def test_tick_collector_groups_during_sleep_when_due(
     session_factory, monkeypatch
 ):
     split = AsyncMock()
@@ -49,6 +51,39 @@ async def test_tick_collector_skips_grouping_when_topic_sleeps(
         repos,
         "has_active_topic_channels",
         AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(
+        repos,
+        "get_topic_last_grouped",
+        AsyncMock(return_value=None),
+    )
+
+    ctx = {"session_factory": session_factory, "split": split}
+    await tick_collector(ctx)
+
+    assert split.collect.await_count == 1
+    assert split.cluster.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_tick_collector_throttles_grouping_during_sleep(
+    session_factory, monkeypatch
+):
+    split = AsyncMock()
+    split.collect = AsyncMock(return_value=1)
+    split.cluster = AsyncMock(return_value=0)
+
+    monkeypatch.setattr(repos, "get_ripe_topics", AsyncMock(return_value=["russia"]))
+    monkeypatch.setattr(repos, "update_topic_last_collected", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        repos,
+        "has_active_topic_channels",
+        AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(
+        repos,
+        "get_topic_last_grouped",
+        AsyncMock(return_value=utcnow()),
     )
 
     ctx = {"session_factory": session_factory, "split": split}
@@ -97,3 +132,9 @@ async def test_tick_generator_isolates_channel_failure(session_factory, monkeypa
 async def test_cleanup_ttl_runs_on_empty_db(session_factory):
     ctx = {"session_factory": session_factory}
     await cleanup_ttl(ctx)  # must not raise on empty database
+
+
+@pytest.mark.asyncio
+async def test_cleanup_drafts_runs_on_empty_db(session_factory):
+    ctx = {"session_factory": session_factory, "bot": None}
+    await cleanup_drafts(ctx)  # must not raise on empty database

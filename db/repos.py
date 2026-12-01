@@ -12,6 +12,16 @@ from db import models as m
 from db.session import utcnow
 
 
+NEWS_TTL_HOURS = 72
+NEWS_SEEN_TTL_HOURS = 72
+GROUPED_NEWS_TTL_HOURS = 12
+GROUPED_NEWS_BUFFER_TTL_HOURS = 24
+DRAFT_TTL_HOURS = 6
+PUBLISHED_DRAFT_TTL_HOURS = 1
+DRAFTS_CLEANUP_BATCH = 500
+TTL_CLEANUP_BATCH = 200
+
+
 class AccessDenied(Exception):
     pass
 
@@ -1055,6 +1065,58 @@ async def get_topic_rubrics(
     return list(result.all())
 
 
+def _update_news_item_values(item: NewsItem) -> dict:
+    return {
+        "url": func.coalesce(item.url, m.NewsItem.url),
+        "body": func.coalesce(item.body, m.NewsItem.body),
+        "snippet": func.coalesce(item.snippet, m.NewsItem.snippet),
+        "image_url": func.coalesce(item.image_url, m.NewsItem.image_url),
+        "published_at": func.coalesce(
+            item.published_at,
+            m.NewsItem.published_at,
+        ),
+    }
+
+
+async def _touch_news_seen(
+    session: AsyncSession,
+    *,
+    source_id: int,
+    item: NewsItem,
+    fetched_at: datetime,
+) -> bool:
+    """Return True if this is the first sighting of the item."""
+
+    statement = (
+        mysql_insert(m.NewsSeen)
+        .values(
+            source_id=source_id,
+            external_id=item.external_id,
+            dedup_hash=item.dedup_hash(),
+            first_seen_at=fetched_at,
+            last_seen_at=fetched_at,
+            expires_at=fetched_at + timedelta(hours=NEWS_SEEN_TTL_HOURS),
+        )
+        .prefix_with("IGNORE")
+    )
+    result = await session.execute(statement)
+    if result.rowcount == 1:
+        return True
+
+    await session.execute(
+        update(m.NewsSeen)
+        .where(
+            m.NewsSeen.source_id == source_id,
+            m.NewsSeen.external_id == item.external_id,
+        )
+        .values(
+            last_seen_at=fetched_at,
+            expires_at=fetched_at + timedelta(hours=NEWS_SEEN_TTL_HOURS),
+        )
+    )
+    return False
+
+
 async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
     source_code = item.source_code.value
     source_id = await session.scalar(
@@ -1070,6 +1132,35 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         raise ValueError(f"Unknown topic code: {item.topic_code}")
 
     fetched_at = item.fetched_at or utcnow()
+    existing_id = await session.scalar(
+        select(m.NewsItem.id).where(
+            m.NewsItem.source_id == source_id,
+            m.NewsItem.external_id == item.external_id,
+        )
+    )
+    if existing_id is not None:
+        await session.execute(
+            update(m.NewsItem)
+            .where(m.NewsItem.id == existing_id)
+            .values(**_update_news_item_values(item))
+        )
+        await _touch_news_seen(
+            session,
+            source_id=source_id,
+            item=item,
+            fetched_at=fetched_at,
+        )
+        return False
+
+    first_sighting = await _touch_news_seen(
+        session,
+        source_id=source_id,
+        item=item,
+        fetched_at=fetched_at,
+    )
+    if not first_sighting:
+        return False
+
     statement = mysql_insert(m.NewsItem).values(
         source_id=source_id,
         topic_id=topic_id,
@@ -1084,34 +1175,24 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         tg_file_id=None,
         published_at=item.published_at,
         fetched_at=fetched_at,
-        expires_at=fetched_at + timedelta(hours=72),
+        expires_at=fetched_at + timedelta(hours=NEWS_TTL_HOURS),
         status="new",
         grouped_news_id=None,
     )
     result = await session.execute(statement.prefix_with("IGNORE"))
-    inserted = result.rowcount == 1
-    if not inserted:
-        await session.execute(
-            update(m.NewsItem)
-            .where(
-                m.NewsItem.source_id == source_id,
-                m.NewsItem.external_id == item.external_id,
-            )
-            .values(
-                url=func.coalesce(item.url, m.NewsItem.url),
-                body=func.coalesce(item.body, m.NewsItem.body),
-                snippet=func.coalesce(item.snippet, m.NewsItem.snippet),
-                image_url=func.coalesce(
-                    item.image_url,
-                    m.NewsItem.image_url,
-                ),
-                published_at=func.coalesce(
-                    item.published_at,
-                    m.NewsItem.published_at,
-                ),
-            )
+    if result.rowcount == 1:
+        return True
+
+    # A concurrent collector inserted the row between our SELECT and INSERT.
+    await session.execute(
+        update(m.NewsItem)
+        .where(
+            m.NewsItem.source_id == source_id,
+            m.NewsItem.external_id == item.external_id,
         )
-    return inserted
+        .values(**_update_news_item_values(item))
+    )
+    return False
 
 
 async def get_new_items(
@@ -1134,10 +1215,11 @@ async def get_new_items(
 async def get_recent_grouped_news(
     session: AsyncSession,
     topic_code: str,
-    hours: int = 24,
+    hours: int = GROUPED_NEWS_TTL_HOURS,
     limit: int = 20,
 ) -> list[m.GroupedNews]:
-    cutoff = utcnow() - timedelta(hours=hours)
+    now = utcnow()
+    cutoff = now - timedelta(hours=hours)
     result = await session.scalars(
         select(m.GroupedNews)
         .join(m.Topic, m.Topic.id == m.GroupedNews.topic_id)
@@ -1145,6 +1227,7 @@ async def get_recent_grouped_news(
             m.Topic.code == topic_code,
             m.GroupedNews.status == "fresh",
             m.GroupedNews.created_at >= cutoff,
+            m.GroupedNews.expires_at > now,
         )
         .order_by(m.GroupedNews.created_at.desc())
         .limit(limit)
@@ -1220,18 +1303,47 @@ async def get_grouped_news_image_urls(
     session: AsyncSession,
     grouped_news_id: int,
 ) -> list[str]:
-    rows = await session.scalars(
-        select(m.NewsItem)
-        .where(m.NewsItem.grouped_news_id == grouped_news_id)
-        .order_by(m.NewsItem.id)
+    sources = list(
+        (
+            await session.execute(
+                select(
+                    m.GroupedNewsSource.image_urls,
+                    m.GroupedNewsSource.news_item_id,
+                )
+                .where(m.GroupedNewsSource.grouped_news_id == grouped_news_id)
+                .order_by(
+                    m.GroupedNewsSource.position,
+                    m.GroupedNewsSource.id,
+                )
+            )
+        ).all()
     )
-    image_urls: list[str] = []
-    for row in rows:
-        candidates = row.image_urls or ([row.image_url] if row.image_url else [])
+    fallback_ids = [
+        news_item_id
+        for image_urls, news_item_id in sources
+        if not image_urls and news_item_id is not None
+    ]
+    fallback: dict[int, list[str]] = {}
+    if fallback_ids:
+        rows = await session.execute(
+            select(m.NewsItem.id, m.NewsItem.image_urls, m.NewsItem.image_url)
+            .where(m.NewsItem.id.in_(fallback_ids))
+        )
+        for item_id, image_urls, image_url in rows:
+            candidates = image_urls or ([image_url] if image_url else [])
+            fallback[item_id] = [
+                url for url in candidates if isinstance(url, str) and url
+            ]
+
+    result: list[str] = []
+    for image_urls, news_item_id in sources:
+        candidates = image_urls or fallback.get(news_item_id, [])
+        if isinstance(candidates, str):
+            candidates = [candidates]
         for image_url in candidates:
-            if isinstance(image_url, str) and image_url and image_url not in image_urls:
-                image_urls.append(image_url)
-    return image_urls
+            if isinstance(image_url, str) and image_url and image_url not in result:
+                result.append(image_url)
+    return result
 
 
 async def count_news_by_topic(session: AsyncSession) -> dict[str, int]:
@@ -1263,7 +1375,7 @@ async def insert_grouped_news(
         title=title,
         status="fresh",
         created_at=created_at,
-        expires_at=created_at + timedelta(hours=48),
+        expires_at=created_at + timedelta(hours=GROUPED_NEWS_TTL_HOURS),
     )
     result = await session.execute(statement.prefix_with("IGNORE"))
     if result.rowcount != 1:
@@ -1300,6 +1412,7 @@ async def insert_grouped_news_source_data(
     url: str | None,
     published_at,
     position: int,
+    image_urls: list[str] | None = None,
 ) -> None:
     statement = mysql_insert(m.GroupedNewsSource).values(
         grouped_news_id=grouped_news_id,
@@ -1308,6 +1421,7 @@ async def insert_grouped_news_source_data(
         source_name=source_name,
         title=title,
         body=body,
+        image_urls=image_urls,
         url=url,
         published_at=published_at,
         position=position,
@@ -1338,10 +1452,11 @@ async def insert_grouped_news_source(
         source_id=item.source_id,
         source_name=source_name or str(item.source_id),
         title=item.title,
-        body=item.body,
+        body=item.body or item.snippet,
         url=item.url,
         published_at=item.published_at,
         position=position,
+        image_urls=item.image_urls or ([item.image_url] if item.image_url else None),
     )
 
 
@@ -1371,6 +1486,7 @@ async def upsert_manual_grouped_news_source(
                 source_name="Ручной черновик",
                 title=title,
                 body=body,
+                image_urls=None,
                 url=None,
                 published_at=None,
                 position=0,
@@ -1431,6 +1547,15 @@ async def update_topic_last_grouped(
     )
 
 
+async def get_topic_last_grouped(
+    session: AsyncSession,
+    topic_code: str,
+) -> datetime | None:
+    return await session.scalar(
+        select(m.Topic.last_grouped_at).where(m.Topic.code == topic_code)
+    )
+
+
 async def has_active_topic_channels(
     session: AsyncSession,
     topic_code: str,
@@ -1464,6 +1589,212 @@ async def delete_expired_grouped_news(session: AsyncSession) -> int:
     return result.rowcount or 0
 
 
+async def delete_news_items(
+    session: AsyncSession,
+    item_ids: list[int],
+) -> int:
+    if not item_ids:
+        return 0
+    result = await session.execute(
+        delete(m.NewsItem).where(m.NewsItem.id.in_(item_ids))
+    )
+    return result.rowcount or 0
+
+
+async def delete_news_items_for_groups(
+    session: AsyncSession,
+    group_ids: list[int],
+) -> int:
+    if not group_ids:
+        return 0
+    result = await session.execute(
+        delete(m.NewsItem).where(m.NewsItem.grouped_news_id.in_(group_ids))
+    )
+    return result.rowcount or 0
+
+
+async def delete_expired_news_seen(session: AsyncSession) -> int:
+    result = await session.execute(
+        delete(m.NewsSeen).where(m.NewsSeen.expires_at < utcnow())
+    )
+    return result.rowcount or 0
+
+
+async def delete_expired_grouped_news_buffer(session: AsyncSession) -> int:
+    result = await session.execute(
+        delete(m.GroupedNewsBuffer).where(
+            m.GroupedNewsBuffer.expires_at < utcnow()
+        )
+    )
+    return result.rowcount or 0
+
+
+async def get_expired_grouped_news(
+    session: AsyncSession,
+    limit: int = TTL_CLEANUP_BATCH,
+) -> list[m.GroupedNews]:
+    if limit <= 0:
+        return []
+    now = utcnow()
+    result = await session.scalars(
+        select(m.GroupedNews)
+        .where(m.GroupedNews.expires_at < now)
+        .order_by(m.GroupedNews.expires_at.asc(), m.GroupedNews.id.asc())
+        .limit(limit)
+    )
+    return list(result.all())
+
+
+async def get_grouped_news_sources_bulk(
+    session: AsyncSession,
+    group_ids: list[int],
+) -> list[m.GroupedNewsSource]:
+    if not group_ids:
+        return []
+    result = await session.scalars(
+        select(m.GroupedNewsSource)
+        .where(m.GroupedNewsSource.grouped_news_id.in_(group_ids))
+        .order_by(
+            m.GroupedNewsSource.grouped_news_id.asc(),
+            m.GroupedNewsSource.position.asc(),
+            m.GroupedNewsSource.id.asc(),
+        )
+    )
+    return list(result.all())
+
+
+async def get_news_item_fallbacks(
+    session: AsyncSession,
+    item_ids: list[int],
+) -> dict[int, dict]:
+    if not item_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            m.NewsItem.id,
+            m.NewsItem.body,
+            m.NewsItem.snippet,
+            m.NewsItem.image_urls,
+            m.NewsItem.image_url,
+        ).where(m.NewsItem.id.in_(item_ids))
+    )
+    return {
+        item_id: {
+            "body": body,
+            "snippet": snippet,
+            "image_urls": image_urls,
+            "image_url": image_url,
+        }
+        for item_id, body, snippet, image_urls, image_url in rows
+    }
+
+
+async def get_group_consumption_channel_ids(
+    session: AsyncSession,
+    group_ids: list[int],
+) -> dict[int, set[int]]:
+    if not group_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            m.GroupedNewsConsumption.grouped_news_id,
+            m.GroupedNewsConsumption.channel_id,
+        ).where(m.GroupedNewsConsumption.grouped_news_id.in_(group_ids))
+    )
+    result: dict[int, set[int]] = {}
+    for grouped_news_id, channel_id in rows:
+        result.setdefault(grouped_news_id, set()).add(channel_id)
+    return result
+
+
+async def get_group_draft_channel_ids(
+    session: AsyncSession,
+    group_ids: list[int],
+) -> dict[int, set[int]]:
+    if not group_ids:
+        return {}
+    rows = await session.execute(
+        select(m.Draft.grouped_news_id, m.Draft.channel_id).where(
+            m.Draft.grouped_news_id.in_(group_ids)
+        )
+    )
+    result: dict[int, set[int]] = {}
+    for grouped_news_id, channel_id in rows:
+        if grouped_news_id is None:
+            continue
+        result.setdefault(grouped_news_id, set()).add(channel_id)
+    return result
+
+
+async def get_active_topic_channels(
+    session: AsyncSession,
+    topic_ids: list[int],
+) -> dict[int, list[dict]]:
+    if not topic_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            m.ChannelTopic.topic_id,
+            m.Channel.id,
+            m.ChannelSetting.sleep_enabled,
+            m.ChannelSetting.quiet_enabled,
+            m.ChannelSetting.quiet_from,
+            m.ChannelSetting.quiet_to,
+            m.Client.timezone,
+        )
+        .join(m.Channel, m.Channel.id == m.ChannelTopic.channel_id)
+        .outerjoin(
+            m.ChannelSetting,
+            m.ChannelSetting.channel_id == m.Channel.id,
+        )
+        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .where(
+            m.ChannelTopic.topic_id.in_(topic_ids),
+            m.Channel.status == "active",
+        )
+    )
+    result: dict[int, list[dict]] = {}
+    for row in rows:
+        result.setdefault(row.topic_id, []).append(
+            {
+                "channel_id": row.id,
+                "sleep_enabled": int(row.sleep_enabled or 0),
+                "quiet_enabled": int(row.quiet_enabled or 0),
+                "quiet_from": row.quiet_from,
+                "quiet_to": row.quiet_to,
+                "timezone": row.timezone,
+            }
+        )
+    return result
+
+
+async def insert_grouped_news_buffer(
+    session: AsyncSession,
+    rows: list[dict],
+) -> int:
+    if not rows:
+        return 0
+    statement = (
+        mysql_insert(m.GroupedNewsBuffer)
+        .values(rows)
+        .prefix_with("IGNORE")
+    )
+    result = await session.execute(statement)
+    return result.rowcount or 0
+
+
+async def delete_grouped_news_by_ids(
+    session: AsyncSession,
+    group_ids: list[int],
+) -> int:
+    if not group_ids:
+        return 0
+    result = await session.execute(
+        delete(m.GroupedNews).where(m.GroupedNews.id.in_(group_ids))
+    )
+    return result.rowcount or 0
+
+
 def _fresh_grouped_news_for_channel(channel_id: int):
     existing_draft = (
         select(m.Draft.id)
@@ -1473,13 +1804,23 @@ def _fresh_grouped_news_for_channel(channel_id: int):
         )
         .exists()
     )
+    already_consumed = (
+        select(m.GroupedNewsConsumption.id)
+        .where(
+            m.GroupedNewsConsumption.channel_id == channel_id,
+            m.GroupedNewsConsumption.grouped_news_id == m.GroupedNews.id,
+        )
+        .exists()
+    )
     return (
         select(m.GroupedNews)
         .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.GroupedNews.topic_id)
         .where(
             m.ChannelTopic.channel_id == channel_id,
             m.GroupedNews.status == "fresh",
+            m.GroupedNews.expires_at > utcnow(),
             ~existing_draft,
+            ~already_consumed,
         )
     )
 
@@ -1555,6 +1896,28 @@ async def count_pending_drafts(session: AsyncSession, channel_id: int) -> int:
     return count or 0
 
 
+async def mark_group_consumed(
+    session: AsyncSession,
+    channel_id: int,
+    grouped_news_id: int,
+    draft_id: int | None,
+    *,
+    kind: str = "draft",
+) -> None:
+    statement = (
+        mysql_insert(m.GroupedNewsConsumption)
+        .values(
+            channel_id=channel_id,
+            grouped_news_id=grouped_news_id,
+            draft_id=draft_id,
+            kind=kind,
+            consumed_at=utcnow(),
+        )
+        .prefix_with("IGNORE")
+    )
+    await session.execute(statement)
+
+
 async def create_draft(
     session: AsyncSession,
     channel_id: int,
@@ -1618,6 +1981,13 @@ async def create_draft(
     )
     session.add(draft)
     await session.flush()
+    if grouped_news_id is not None:
+        await mark_group_consumed(
+            session,
+            channel_id=channel_id,
+            grouped_news_id=grouped_news_id,
+            draft_id=draft.id,
+        )
     return draft.id
 
 
@@ -1886,7 +2256,20 @@ async def link_draft_to_grouped_news(
             updated_at=utcnow(),
         )
     )
-    return result.rowcount == 1
+    if result.rowcount != 1:
+        return False
+
+    channel_id = await session.scalar(
+        select(m.Draft.channel_id).where(m.Draft.id == draft_id)
+    )
+    if channel_id is not None:
+        await mark_group_consumed(
+            session,
+            channel_id=channel_id,
+            grouped_news_id=grouped_news_id,
+            draft_id=draft_id,
+        )
+    return True
 
 
 async def set_draft_status(
@@ -1904,16 +2287,6 @@ async def set_draft_status(
     await session.execute(
         update(m.Draft).where(m.Draft.id == draft_id).values(**values)
     )
-
-
-async def expire_pending_drafts(session: AsyncSession) -> int:
-    cutoff = utcnow() - timedelta(hours=24)
-    result = await session.execute(
-        update(m.Draft)
-        .where(m.Draft.status == "pending", m.Draft.created_at < cutoff)
-        .values(status="expired", updated_at=utcnow())
-    )
-    return result.rowcount or 0
 
 
 async def get_publication_by_draft(
@@ -2093,6 +2466,38 @@ async def upsert_job(
     return job_id
 
 
+async def get_channel_generation_info(
+    session: AsyncSession,
+    channel_id: int,
+) -> dict | None:
+    result = await session.execute(
+        select(
+            m.Channel.id.label("channel_id"),
+            m.ChannelSetting.generate_interval_sec,
+            m.ChannelSetting.generate_batch_size,
+            m.ChannelSetting.drafts_limit,
+            m.ChannelSetting.mode,
+            m.ChannelSetting.quiet_enabled,
+            m.ChannelSetting.quiet_from,
+            m.ChannelSetting.quiet_to,
+            m.ChannelSetting.show_source_links,
+            m.ChannelSetting.sleep_enabled,
+            m.ChannelSetting.post_length,
+            m.ChannelSetting.post_length_custom,
+            m.Client.timezone.label("timezone"),
+        )
+        .select_from(m.Channel)
+        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
+        .where(
+            m.Channel.id == channel_id,
+            m.Channel.status == "active",
+        )
+    )
+    row = result.first()
+    return dict(row._mapping) if row is not None else None
+
+
 async def get_channels_due_for_generation(
     session: AsyncSession,
 ) -> list[dict]:
@@ -2242,6 +2647,8 @@ __all__ = [
     "count_grouped_news_sources",
     "list_source_names",
     "get_grouped_news_image_urls",
+    "get_grouped_news_sources_bulk",
+    "get_news_item_fallbacks",
     "count_news_by_topic",
     "insert_grouped_news",
     "insert_grouped_news_source",
@@ -2252,13 +2659,25 @@ __all__ = [
     "update_topic_last_collected",
     "update_topic_last_grouped",
     "has_active_topic_channels",
+    "get_topic_last_grouped",
     "delete_expired_news",
     "delete_expired_grouped_news",
+    "delete_news_items",
+    "delete_news_items_for_groups",
+    "delete_expired_news_seen",
+    "delete_expired_grouped_news_buffer",
+    "get_expired_grouped_news",
+    "get_group_consumption_channel_ids",
+    "get_group_draft_channel_ids",
+    "get_active_topic_channels",
+    "insert_grouped_news_buffer",
+    "delete_grouped_news_by_ids",
     "pick_fresh_grouped_news",
     "pick_fresh_grouped_news_batch",
     "count_fresh_grouped_news_for_channel",
     "get_channel_generation_diagnostics",
     "count_pending_drafts",
+    "mark_group_consumed",
     "create_draft",
     "get_draft",
     "get_draft_context",
@@ -2273,7 +2692,6 @@ __all__ = [
     "update_draft_cas",
     "link_draft_to_grouped_news",
     "set_draft_status",
-    "expire_pending_drafts",
     "get_publication_by_draft",
     "mark_publication_failed",
     "create_publication_sending",
@@ -2282,6 +2700,7 @@ __all__ = [
     "get_cached_file_ids",
     "store_image_file_id",
     "upsert_job",
+    "get_channel_generation_info",
     "get_channels_due_for_generation",
     "set_job_status",
     "backfill_jobs",

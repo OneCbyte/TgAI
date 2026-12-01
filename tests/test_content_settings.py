@@ -708,7 +708,7 @@ def test_prompt_preview_fits_telegram_limit():
 
 
 @pytest.mark.asyncio
-async def test_show_system_prompt_includes_base_and_blocks():
+async def test_show_system_prompt_renders_separate_blocks():
     message = SimpleNamespace(answer=AsyncMock())
     channel = SimpleNamespace(id=1, title="Test channel", username="test")
     blocks = {
@@ -731,11 +731,14 @@ async def test_show_system_prompt_includes_base_and_blocks():
 
     text = message.answer.await_args.args[0]
     assert "Ты — редактор" not in text
-    assert "STYLE BODY" in text
-    assert "PERSONA BODY" in text
-    assert "EMOTION BODY" in text
-    assert "Уложись в 800 символов" in text
-    assert "<blockquote>" in text
+    assert "<b>Стиль и структура:</b>" in text
+    assert "<b>Образ автора:</b>" in text
+    assert "<b>Эмоциональный тон:</b>" in text
+    assert "<blockquote>STYLE BODY</blockquote>" in text
+    assert "<blockquote>PERSONA BODY</blockquote>" in text
+    assert "<blockquote>EMOTION BODY</blockquote>" in text
+    assert text.count("<blockquote>") == 3
+    assert "Лимит: 800 символов." in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
     assert "menu:settings" in _callbacks(
         message.answer.await_args.kwargs["reply_markup"]

@@ -14,6 +14,7 @@ from bot.menu import (
     MENU_CHANNEL_SLEEP,
     MENU_CHANNEL_STATUS,
     MENU_CHANNEL_UNLINK,
+    MENU_GENERATE_NOW,
     MENU_MAIN,
     MENU_SETTINGS,
     MENU_SETTINGS_PROMPT,
@@ -66,6 +67,7 @@ def _context(role: str, has_channel: bool = True) -> dict:
         ),
         "pending": 2,
         "drafts_limit": 50,
+        "waiting": 3,
         "next_run_at": None,
         "timezone": "Europe/Moscow",
     }
@@ -166,13 +168,18 @@ def test_main_menu_next_generation_is_shown_locally():
     text = main_menu_text(context, user)
 
     assert "01.12 в 01:40 (МСК)" in text
+    assert "Очередь на генерацию" in text
+    assert "3" in text
     assert "UTC" not in text
 
 
-def test_refresh_buttons_rerender_current_screen():
+def test_main_menu_has_priority_generation_button():
     context = _context("owner")
 
-    assert MENU_MAIN in _callbacks(main_menu_keyboard(context))
+    main = _callbacks(main_menu_keyboard(context))
+    assert MENU_GENERATE_NOW in main
+    assert MENU_MAIN not in main
+
     assert MENU_CHANNEL in _callbacks(channel_keyboard(context))
     status = _callbacks(status_keyboard())
     assert MENU_CHANNEL_STATUS in status
@@ -228,8 +235,8 @@ async def test_start_shows_main_menu(
     message.answer.assert_awaited_once()
     text = message.answer.await_args.args[0]
     keyboard = message.answer.await_args.kwargs["reply_markup"]
-    assert "TgAI" in text
-    assert "Главное меню TgAI" in text
+    assert "NewsShifter" in text
+    assert "Главное меню NewsShifter" in text
     assert "<blockquote>" in text
     assert MENU_CABINET in _callbacks(keyboard)
 
@@ -263,6 +270,54 @@ async def test_cabinet_navigation_edits_same_message(
     callback.message.edit_text.assert_awaited_once()
     callback.message.answer.assert_not_awaited()
     assert "Личный кабинет" in callback.message.edit_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_generate_now_enqueues_priority_job(monkeypatch):
+    context = _context("owner")
+    monkeypatch.setattr(
+        handlers_main_menu.menu_ui,
+        "load_menu_context",
+        AsyncMock(return_value=context),
+    )
+    arq = SimpleNamespace(enqueue_job=AsyncMock(return_value=None))
+    async def fake_get_arq():
+        return arq
+
+    monkeypatch.setattr(handlers_main_menu, "get_arq", fake_get_arq)
+    callback = _callback(MENU_GENERATE_NOW, 1)
+    state = AsyncMock()
+
+    await handlers_main_menu.generate_now(callback, state)
+
+    arq.enqueue_job.assert_awaited_once_with("generate_now", 1, 1)
+    callback.answer.assert_any_await("⚡ Генерация запущена")
+
+
+@pytest.mark.asyncio
+async def test_generate_now_rejects_empty_queue(monkeypatch):
+    context = _context("owner")
+    context["waiting"] = 0
+    monkeypatch.setattr(
+        handlers_main_menu.menu_ui,
+        "load_menu_context",
+        AsyncMock(return_value=context),
+    )
+    arq = SimpleNamespace(enqueue_job=AsyncMock(return_value=None))
+    async def fake_get_arq():
+        return arq
+
+    monkeypatch.setattr(handlers_main_menu, "get_arq", fake_get_arq)
+    callback = _callback(MENU_GENERATE_NOW, 1)
+    state = AsyncMock()
+
+    await handlers_main_menu.generate_now(callback, state)
+
+    arq.enqueue_job.assert_not_awaited()
+    callback.answer.assert_awaited_once_with(
+        "Нет свежих новостей для генерации",
+        show_alert=True,
+    )
 
 
 @pytest.mark.asyncio

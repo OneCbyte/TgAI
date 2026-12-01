@@ -1,6 +1,6 @@
 @startuml
 !include <C4/C4_Container.puml>
-title TgAI — C4 L2: Containers (MVP v4.0)
+title NewsShifter — C4 L2: Containers (MVP v4.0)
 Person(owner, "Владелец канала", "Настройка, инвайты, ссылки на источники, согласование")
 Person(admin, "Администратор канала", "Создание черновиков и согласование")
 Person(operator, "Оператор (разработчик)", "Запуск, инциденты: 402 DeepSeek, сбои, stale")
@@ -9,7 +9,7 @@ System_Ext(lenta, "Lenta.ru", "search/v2/process, рубрики")
 System_Ext(tgs, "t.me/s — публичные TG-каналы", "HTML-превью, пресет по темам")
 System_Ext(ds, "DeepSeek API", "Группировка заголовков (JSON) + генерация (plain text)")
 System_Ext(tbd, "Источник TBD", "Запланирован; заглушка")
-Container_Boundary(tgai, "TgAI — AI-ассистент TG-каналов") {
+Container_Boundary(tgai, "NewsShifter — AI-ассистент TG-каналов") {
   Container(bot, "TG Бот", "Python 3.11, aiogram 3", "Updates: /start, /connect, /list, /settings,\n/length, /style, /emotions, /status, /new_post,\n/notifications, /invite, /members, /kick, /unlink, /sleep;\nApprove/Reject/Edit, my_chat_member, [Перепроверить],\nуведомление о запуске; ссылки на источники в /settings")
   Container(worker, "Worker", "Python, ARQ", "Сбор 30 с; группировка по GROUPING_INTERVAL_SEC;\nгенератор по generate_interval_sec канала; TTL раз в час;\nstale-sending раз в 5 мин. Redis-lock на топик/канал,\nтихие часы, ретраи, кэш image_cache.\nМодули: parsers, grouping, generator, publisher")
   ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "21 таблица: clients, channels, channel_members,\nchannel_invites, settings, client_preferences, topics,\nchannel_topics, sources, source_topic_rubrics, presets,\njobs, news_items (TTL 72ч), image_cache,\ngrouped_news (48ч), grouped_news_sources,\ndrafts, draft_previews, publications, notification_log")
@@ -32,7 +32,7 @@ Rel(bot, operator, "Инциденты", "Telegram")
 note right of worker
   Grouping, Generator и Publisher — модули Worker.
   Splitter только группирует по title/snippet,
-  без ����� � ������. Генератор получает одну
+  без ����� � ������. Генератор получает одну
   grouped_news и все её источники.
   Публикация: Worker вызывает Bot API напрямую
   тем же токеном.

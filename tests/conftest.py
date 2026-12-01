@@ -60,6 +60,7 @@ async def reset_test_database(session_factory):
             m.SourceTopicRubric,
             m.ImageCache,
             m.NotificationLog,
+            m.GroupedNewsConsumption,
             m.DraftPreview,
             m.Publication,
             m.Draft,
@@ -72,9 +73,11 @@ async def reset_test_database(session_factory):
             m.Job,
             m.Channel,
             m.Client,
+            m.NewsSeen,
             m.NewsItem,
             m.GroupedNewsSource,
             m.GroupedNews,
+            m.GroupedNewsBuffer,
         ):
             await session.execute(delete(table))
         await seed_sources(session)

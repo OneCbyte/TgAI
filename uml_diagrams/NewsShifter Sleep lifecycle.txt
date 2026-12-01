@@ -1,5 +1,5 @@
 @startuml
-title TgAI v4.0 — режим сна
+title NewsShifter v4.0 — режим сна
 autonumber
 skinparam responseMessageBelowArrow true
 actor "Владелец" as U

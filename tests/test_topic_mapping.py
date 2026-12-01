@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from bot import handlers_connect
 from contracts.news import NewsItem, NewsSource
@@ -182,6 +182,7 @@ async def test_dev_split_creates_grouped_news_and_source(session_factory):
     async with session_factory() as session:
         group = await session.scalar(select(m.GroupedNews))
         source = await session.scalar(select(m.GroupedNewsSource))
+        news_count = await session.scalar(select(func.count(m.NewsItem.id)))
 
     assert group is not None
     assert group.title == "Title ext-3"
@@ -189,3 +190,4 @@ async def test_dev_split_creates_grouped_news_and_source(session_factory):
     assert source.grouped_news_id == group.id
     assert source.title == "Title ext-3"
     assert source.source_name == "Lenta.ru"
+    assert news_count == 0

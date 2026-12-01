@@ -1,5 +1,5 @@
 @startuml
-title TgAI v4.0 — ссылки на источники
+title NewsShifter v4.0 — ссылки на источники
 autonumber
 skinparam responseMessageBelowArrow true
 actor "Владелец" as U

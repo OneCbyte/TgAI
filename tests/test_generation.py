@@ -1,4 +1,5 @@
 import re
+from types import SimpleNamespace
 
 import pytest
 from unittest.mock import ANY, AsyncMock
@@ -11,7 +12,7 @@ from bot.render import (
     utf16_len,
 )
 from db import repos
-from worker.generation import generate_for_channel
+from worker.generation import generate_for_channel, generate_now
 
 
 def test_to_plain_strips_markdown_and_headers():
@@ -337,3 +338,39 @@ async def test_generate_for_channel_manual_batch_creates_five_drafts(
     assert pending == 5
     assert mock_bot.send_message.await_count == 5
     redis.enqueue_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_now_notifies_when_queue_is_empty(
+    session_factory,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        repos,
+        "get_channel_generation_info",
+        AsyncMock(return_value={"drafts_limit": 50}),
+    )
+    monkeypatch.setattr(
+        repos,
+        "count_fresh_grouped_news_for_channel",
+        AsyncMock(return_value=0),
+    )
+    monkeypatch.setattr(
+        repos,
+        "count_pending_drafts",
+        AsyncMock(return_value=0),
+    )
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr("worker.generation.notify_chat", notify)
+
+    await generate_now(
+        {
+            "session_factory": session_factory,
+            "bot": SimpleNamespace(),
+        },
+        1,
+        2,
+    )
+
+    notify.assert_awaited_once()
+    assert "Нет свежих новостей" in notify.await_args.args[2]

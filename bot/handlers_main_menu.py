@@ -1,3 +1,5 @@
+import logging
+
 from aiogram import Bot, F, Router, types
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
@@ -10,11 +12,12 @@ from bot import (
     handlers_prompts,
 )
 from bot import menu as menu_ui
-from bot.deps import session_factory
+from bot.deps import get_arq, session_factory
 from db import repos
 from db.session import utcnow
 
 
+logger = logging.getLogger(__name__)
 router = Router()
 
 
@@ -152,6 +155,54 @@ async def open_main(
         )
     await _render_main(callback, state)
     await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_GENERATE_NOW)
+async def generate_now(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    channel = context["channel"]
+    if channel is None:
+        await callback.answer(
+            "Сначала подключите канал",
+            show_alert=True,
+        )
+        return
+    if context["waiting"] <= 0:
+        await callback.answer(
+            "Нет свежих новостей для генерации",
+            show_alert=True,
+        )
+        return
+    if context["pending"] >= context["drafts_limit"]:
+        await callback.answer(
+            "Очередь черновиков заполнена",
+            show_alert=True,
+        )
+        return
+
+    try:
+        arq = await get_arq()
+        await arq.enqueue_job(
+            "generate_now",
+            channel.id,
+            callback.message.chat.id,
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось поставить приоритетную генерацию channel=%s",
+            channel.id,
+        )
+        await callback.answer(
+            "Не удалось запустить генерацию",
+            show_alert=True,
+        )
+        return
+
+    await callback.answer("⚡ Генерация запущена")
+    await _render_main(callback, state)
 
 
 @router.callback_query(F.data == menu_ui.MENU_CABINET)

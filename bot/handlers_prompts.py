@@ -7,14 +7,10 @@ from aiogram.fsm.context import FSMContext
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
 from bot.keyboards import menu_back_keyboard, prompt_blocks_keyboard
-from bot.render import trim_plain, utf16_len
+from bot.render import utf16_len
 from bot.states import ContentStates
 from db import repos
-from gen.generate import (
-    PromptBuildError,
-    build_system_prompt,
-    resolve_max_chars,
-)
+from gen.generate import resolve_max_chars
 
 
 router = Router()
@@ -416,6 +412,50 @@ def _format_preview(
     return "\n\n".join(parts)
 
 
+def _format_system_prompt_preview(
+    channel_title: str,
+    sections: list[tuple[str, str]],
+    max_chars: int,
+) -> str:
+    header = (
+        "🧩 <b>Системный промпт</b>\n"
+        f"<i>«{html.escape(channel_title)}»</i>"
+    )
+    footer = f"<i>Лимит: {max_chars} символов.</i>"
+    if not sections:
+        return f"{header}\n\n{footer}"
+
+    section_headers = [
+        f"<b>{label}:</b>"
+        for label, _ in sections
+    ]
+    fixed_length = (
+        utf16_len(header)
+        + sum(utf16_len(item) for item in section_headers)
+        + utf16_len("<blockquote></blockquote>") * len(sections)
+        + utf16_len("\n") * len(sections)
+        + utf16_len("\n\n") * len(sections)
+        + utf16_len("\n\n")
+        + utf16_len(footer)
+    )
+    remaining = max(0, PREVIEW_LIMIT - fixed_length)
+    parts = [header]
+
+    for index, (_, body) in enumerate(sections):
+        remaining_sections = len(sections) - index
+        share = remaining // remaining_sections
+        trimmed = _trim_escaped(body, share)
+        escaped_body = html.escape(trimmed)
+        parts.append(
+            f"{section_headers[index]}\n"
+            f"<blockquote>{escaped_body}</blockquote>"
+        )
+        remaining -= utf16_len(escaped_body)
+
+    parts.append(footer)
+    return "\n\n".join(parts)
+
+
 async def _send_preview(
     callback: types.CallbackQuery,
     channel_id: int,
@@ -454,32 +494,18 @@ async def show_system_prompt(
         settings_row.post_length if settings_row else "medium",
         settings_row.post_length_custom if settings_row else None,
     )
-    try:
-        system_prompt = build_system_prompt(
-            "",
-            style_prompt=(
-                style_block.body if style_block is not None else None
-            ),
-            persona_prompt=(
-                persona_block.body if persona_block is not None else None
-            ),
-            emotion_prompt=(
-                emotion_block.body if emotion_block is not None else None
-            ),
-            max_chars=max_chars,
-        )
-    except PromptBuildError as exc:
-        await message.answer(
-            f"Не удалось собрать системный промпт: {exc}",
-            reply_markup=menu_back_keyboard("menu:settings"),
-        )
-        return
+    sections: list[tuple[str, str]] = []
+    if style_block is not None:
+        sections.append(("Стиль и структура", style_block.body))
+    if persona_block is not None:
+        sections.append(("Образ автора", persona_block.body))
+    if emotion_block is not None:
+        sections.append(("Эмоциональный тон", emotion_block.body))
 
-    text = (
-        "🧩 <b>Системный промпт</b>\n"
-        f"<i>«{html.escape(channel_label(channel))}»</i>\n\n"
-        f"<blockquote>{html.escape(trim_plain(system_prompt, 3900))}"
-        "</blockquote>"
+    text = _format_system_prompt_preview(
+        channel_label(channel),
+        sections,
+        max_chars,
     )
     await message.answer(
         text,

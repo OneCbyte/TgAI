@@ -9,7 +9,7 @@ from notifications import notify_chat, notify_operator
 
 
 logger = logging.getLogger(__name__)
-STARTUP_TEXT = "✅ TgAI запущен и готов к работе."
+STARTUP_TEXT = "✅ NewsShifter запущен и готов к работе."
 
 
 async def notify_startup(

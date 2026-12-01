@@ -36,6 +36,19 @@ def draft_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def edit_draft_keyboard(draft_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✖️ Отмена",
+                    callback_data=f"draft:edit_cancel:{draft_id}",
+                )
+            ]
+        ]
+    )
+
+
 def closed_keyboard(label: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[

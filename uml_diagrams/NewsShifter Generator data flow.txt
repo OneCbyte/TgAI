@@ -1,5 +1,5 @@
 @startuml
-title TgAI v4.0 — данные для генератора
+title NewsShifter v4.0 — данные для генератора
 autonumber
 skinparam responseMessageBelowArrow true
 participant "Worker" as W

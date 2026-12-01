@@ -17,9 +17,12 @@ EXPECTED_TABLES = {
     "preset_channel_topics",
     "jobs",
     "news_items",
+    "news_seen",
     "image_cache",
     "grouped_news",
     "grouped_news_sources",
+    "grouped_news_buffer",
+    "grouped_news_consumption",
     "drafts",
     "draft_previews",
     "publications",
@@ -48,7 +51,9 @@ async def test_key_unique_constraints(engine):
                     "drafts",
                     "publications",
                     "news_items",
+                    "news_seen",
                     "grouped_news_sources",
+                    "grouped_news_consumption",
                     "source_topic_rubrics",
                     "image_cache",
                 )
@@ -61,7 +66,12 @@ async def test_key_unique_constraints(engine):
     assert ("channel_id", "grouped_news_id") in uniques["drafts"]
     assert any(cols == ("draft_id",) for cols in uniques["publications"])
     assert ("source_id", "external_id") in uniques["news_items"]
+    assert ("source_id", "external_id") in uniques["news_seen"]
     assert ("grouped_news_id", "news_item_id") in uniques["grouped_news_sources"]
+    assert (
+        "channel_id",
+        "grouped_news_id",
+    ) in uniques["grouped_news_consumption"]
     assert ("source_id", "rubric_code") in uniques["source_topic_rubrics"]
     assert ("url_hash",) in uniques["image_cache"]
 
