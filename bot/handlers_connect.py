@@ -133,18 +133,24 @@ async def _refresh_channel_identity(channel, chat) -> None:
     username_value = getattr(chat, "username", None)
     if not title and not username_value:
         return
-    async with session_factory() as session:
-        await repos.update_channel_identity(
-            session,
+    try:
+        async with session_factory() as session:
+            await repos.update_channel_identity(
+                session,
+                channel.id,
+                title=title or channel.title,
+                username=(
+                    f"@{username_value}"
+                    if username_value
+                    else channel.username
+                ),
+            )
+            await session.commit()
+    except Exception:
+        logger.exception(
+            "Не удалось обновить данные канала %s",
             channel.id,
-            title=title or channel.title,
-            username=(
-                f"@{username_value}"
-                if username_value
-                else channel.username
-            ),
         )
-        await session.commit()
 
 
 async def _start_settings(
