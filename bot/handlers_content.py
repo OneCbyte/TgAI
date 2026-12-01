@@ -33,7 +33,8 @@ async def _menu(user, chat_id, kind: str = "length"):
     text = (
         "📏 <b>Длина поста</b>\n"
         f"{menu_ui.format_hint('«' + label + '»')}\n\n"
-        f"{menu_ui.format_bullet('Сейчас', menu_ui.post_length_label(settings))}"
+        f"{menu_ui.format_bullet('Сейчас', menu_ui.post_length_label(settings))}\n\n"
+        f"{menu_ui.format_hint('До 1024 символов с картинкой — подпись к фото. Больше — текст отдельным сообщением, затем фото. Без картинки — до 4000.')}"
     )
     return (
         text,

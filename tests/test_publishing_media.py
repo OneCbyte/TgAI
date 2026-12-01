@@ -38,6 +38,34 @@ def test_draft_images_supports_lists_and_legacy_fields() -> None:
     ]
 
 
+def test_send_post_splits_long_caption_from_photo() -> None:
+    bot = FakeBot()
+    long_text = "Ж" * 1500
+    draft = SimpleNamespace(
+        id=1,
+        text=long_text,
+        image_file_ids=["file-1"],
+        image_file_id="file-1",
+        image_urls=None,
+        image_url=None,
+    )
+    channel = SimpleNamespace(tg_channel_id=-100123)
+
+    result = asyncio.run(
+        _send_post(
+            {"bot": bot},
+            draft,
+            channel,
+            long_text,
+            "text",
+        )
+    )
+
+    assert bot.messages == [(-100123, long_text, "HTML")]
+    assert bot.photos[0][2] is None
+    assert result.message_id == 1
+
+
 def test_send_post_sends_all_images_as_an_album() -> None:
     bot = FakeBot()
     draft = SimpleNamespace(

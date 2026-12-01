@@ -1008,6 +1008,7 @@ class NotificationLog(Base):
             "reactivated",
             "published",
             "publish_stale",
+            "system_notice",
             name="notification_kind",
         ),
         nullable=False,

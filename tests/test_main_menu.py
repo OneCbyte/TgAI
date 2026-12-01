@@ -18,13 +18,20 @@ from bot.menu import (
     MENU_GENERATE_NOW,
     MENU_MAIN,
     MENU_SETTINGS,
+    MENU_SETTINGS_LINKS,
+    MENU_SETTINGS_PAGE_1,
+    MENU_SETTINGS_PAGE_2,
     MENU_SETTINGS_PROMPT,
+    MENU_SETTINGS_PUBLICATION,
+    MENU_SETTINGS_SCHEDULE,
+    MENU_SETTINGS_TOPICS,
     cabinet_keyboard,
     channel_keyboard,
     format_local_dt,
     main_menu_keyboard,
     main_menu_text,
     settings_keyboard,
+    settings_text,
     status_keyboard,
 )
 from db import repos
@@ -65,7 +72,24 @@ def _context(role: str, has_channel: bool = True) -> dict:
             mode="manual",
             sleep_enabled=0,
             drafts_limit=50,
+            collect_interval_sec=300,
+            generate_interval_sec=900,
+            generate_batch_size=3,
+            quiet_enabled=1,
+            quiet_from=datetime(2026, 12, 1, 23, 0).time(),
+            quiet_to=datetime(2026, 12, 1, 8, 0).time(),
+            show_source_links=0,
+            post_length="medium",
         ),
+        "prompt_selection": {
+            "style": SimpleNamespace(title="Новостной"),
+            "persona": SimpleNamespace(title="Корреспондент"),
+            "emotion": SimpleNamespace(title="Нейтральный"),
+        },
+        "topics": [
+            SimpleNamespace(code="russia", name_ru="Россия"),
+            SimpleNamespace(code="world", name_ru="Мир"),
+        ],
         "pending": 2,
         "drafts_limit": 50,
         "waiting": 3,
@@ -118,23 +142,75 @@ def test_channel_sleep_is_available_for_owner_and_admin():
         assert MENU_CHANNEL_SLEEP in _callbacks(channel_keyboard(context))
 
 
-def test_settings_keyboard_uses_two_columns():
+def test_settings_page_1_uses_two_columns():
     keyboard = settings_keyboard(_context("owner"))
 
     assert [button.text for button in keyboard.inline_keyboard[0]] == [
+        "📚 Рубрики",
+        "🕒 Расписание",
+    ]
+    assert [button.text for button in keyboard.inline_keyboard[1]] == [
+        "🔗 Ссылки",
+        "😴 Сон: выкл",
+    ]
+    assert keyboard.inline_keyboard[2][0].text == "📣 Режим публикации"
+    assert keyboard.inline_keyboard[2][0].callback_data == (
+        MENU_SETTINGS_PUBLICATION
+    )
+    callbacks = _callbacks(keyboard)
+    assert {
+        MENU_SETTINGS_TOPICS,
+        MENU_SETTINGS_SCHEDULE,
+        MENU_SETTINGS_LINKS,
+        MENU_SETTINGS_PUBLICATION,
+        MENU_SETTINGS_PAGE_2,
+    } <= callbacks
+    nav = keyboard.inline_keyboard[-1]
+    assert [button.callback_data for button in nav] == [
+        "menu:cabinet",
+        MENU_SETTINGS_PAGE_2,
+    ]
+    assert all(len(row) <= 2 for row in keyboard.inline_keyboard)
+
+
+def test_settings_page_2_uses_two_columns():
+    keyboard = settings_keyboard(_context("owner"), page=2)
+
+    assert [button.text for button in keyboard.inline_keyboard[0]] == [
         "📏 Длина",
-        "🎨 Стиль",
+        "🎨 Структура",
     ]
     assert [button.text for button in keyboard.inline_keyboard[1]] == [
         "🗣 Персона",
         "🎭 Эмоции",
     ]
-    assert keyboard.inline_keyboard[2][0].text == "📚 Расписание"
-    assert keyboard.inline_keyboard[2][1].text == "😴 Сон: выкл"
-    assert keyboard.inline_keyboard[3][0].text == "🧩 Системный промпт"
-    assert keyboard.inline_keyboard[3][0].callback_data == MENU_SETTINGS_PROMPT
-    assert keyboard.inline_keyboard[-1][0].text == "← Назад"
-    assert len(keyboard.inline_keyboard[-1]) == 1
+    assert keyboard.inline_keyboard[2][0].text == "🧩 Системный промпт"
+    assert keyboard.inline_keyboard[2][0].callback_data == MENU_SETTINGS_PROMPT
+    assert [button.callback_data for button in keyboard.inline_keyboard[-1]] == [
+        MENU_SETTINGS_PAGE_1,
+        "menu:cabinet",
+    ]
+    assert all(len(row) <= 2 for row in keyboard.inline_keyboard)
+
+
+def test_settings_text_has_two_pages():
+    context = _context("owner")
+
+    page_1 = settings_text(context, 1)
+    assert "Страница 1 из 2" in page_1
+    assert "Рубрики" in page_1
+    assert "Россия, Мир" in page_1
+    assert "Сбор новостей" in page_1
+    assert "Режим публикации" not in page_1
+    assert "Структура" not in page_1
+
+    page_2 = settings_text(context, 2)
+    assert "Страница 2 из 2" in page_2
+    assert "Длина" in page_2
+    assert "Структура" in page_2
+    assert "Персона" in page_2
+    assert "Эмоции" in page_2
+    assert "Рубрики" not in page_2
 
 
 def test_exit_only_in_main_menu():
@@ -143,6 +219,7 @@ def test_exit_only_in_main_menu():
     for keyboard in (
         cabinet_keyboard(context),
         settings_keyboard(context),
+        settings_keyboard(context, page=2),
         channel_keyboard(context),
         status_keyboard(),
     ):
@@ -422,6 +499,39 @@ async def test_open_settings_renders_hub(
 
 
 @pytest.mark.asyncio
+async def test_settings_page_2_navigation_edits_message(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 995013
+    async with session_factory() as session:
+        await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100995000013,
+        )
+        await session.commit()
+
+    monkeypatch.setattr(
+        handlers_main_menu,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback(MENU_SETTINGS_PAGE_2, tg_user_id)
+    state = AsyncMock()
+
+    await handlers_main_menu.open_settings_page_2(callback, state)
+
+    callback.message.edit_text.assert_awaited_once()
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Страница 2 из 2" in text
+    keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
+    assert MENU_SETTINGS_PAGE_1 in _callbacks(keyboard)
+    callback.message.answer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_settings_length_edits_menu_in_place(
     session_factory,
     make_channel,
@@ -456,11 +566,13 @@ async def test_settings_length_edits_menu_in_place(
     callback.message.edit_text.assert_awaited_once()
     text = callback.message.edit_text.await_args.args[0]
     assert "длина поста" in text.lower()
+    assert "1024" in text
+    assert "4000" in text
     callback.message.answer.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_settings_style_edits_menu_in_place(
+async def test_settings_structure_edits_menu_in_place(
     session_factory,
     make_channel,
     monkeypatch,
@@ -489,12 +601,12 @@ async def test_settings_style_edits_menu_in_place(
     callback = _callback("menu:settings:style", tg_user_id)
     state = AsyncMock()
 
-    await handlers_main_menu.settings_style(callback, state)
+    await handlers_main_menu.settings_structure(callback, state)
 
     callback.message.edit_text.assert_awaited_once()
     kwargs = callback.message.edit_text.await_args.kwargs
     assert kwargs["parse_mode"] == "HTML"
-    assert "оформление" in callback.message.edit_text.await_args.args[0].lower()
+    assert "структура" in callback.message.edit_text.await_args.args[0].lower()
     callback.message.answer.assert_not_awaited()
 
 
@@ -530,7 +642,7 @@ async def test_settings_sleep_toggles_and_edits_hub(
         settings = await repos.get_channel_settings(session, channel_id)
     assert settings.sleep_enabled == 1
     callback.message.edit_text.assert_awaited_once()
-    assert "режим сна" in callback.message.edit_text.await_args.args[0].lower()
+    assert "сон" in callback.message.edit_text.await_args.args[0].lower()
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert any(
         button.text == "😴 Сон: вкл"
@@ -625,11 +737,13 @@ async def test_settings_prompt_opens_full_prompt(
 
 
 @pytest.mark.asyncio
-async def test_settings_wizard_starts_in_same_message(
+async def test_settings_topics_starts_in_same_message(
     session_factory,
     make_channel,
     monkeypatch,
 ):
+    from bot import handlers_settings
+
     tg_user_id = 995006
     async with session_factory() as session:
         await make_channel(
@@ -645,20 +759,116 @@ async def test_settings_wizard_starts_in_same_message(
         session_factory,
     )
     monkeypatch.setattr(
-        handlers_connect,
+        handlers_settings,
         "session_factory",
         session_factory,
     )
-    callback = _callback("menu:settings:wizard", tg_user_id)
+    callback = _callback(MENU_SETTINGS_TOPICS, tg_user_id)
     state = AsyncMock()
 
-    await handlers_main_menu.settings_wizard(callback, state)
+    await handlers_main_menu.settings_topics(callback, state)
 
     callback.message.edit_text.assert_awaited_once()
     text = callback.message.edit_text.await_args.args[0]
     assert "Выбери темы" in text
     state.set_state.assert_awaited()
     callback.message.answer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_topics_done_saves_only_topics_and_opens_page_1(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    from bot import handlers_settings
+
+    tg_user_id = 995014
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100995000014,
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            generate_batch_size=4,
+            mode="auto",
+            show_source_links=1,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
+    state = AsyncMock()
+    state.get_data = AsyncMock(
+        return_value={
+            "channel_id": channel_id,
+            "channel_label": "Test channel",
+            "topics": ["russia", "world"],
+        }
+    )
+    callback = _callback("topics:done", tg_user_id)
+
+    await handlers_settings.finish_topic_selection(callback, state)
+
+    async with session_factory() as session:
+        codes = await repos.get_channel_topic_codes(session, channel_id)
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert codes == ["russia", "world"]
+    assert settings.generate_batch_size == 4
+    assert settings.mode == "auto"
+    assert settings.show_source_links == 1
+    state.clear.assert_awaited()
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Страница 1 из 2" in text
+    assert "Россия, Мир" in text
+    callback.answer.assert_awaited_once_with("Рубрики сохранены")
+
+
+@pytest.mark.asyncio
+async def test_all_topic_cannot_be_combined_with_concrete_topics(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    from bot import handlers_settings
+
+    tg_user_id = 995015
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100995000015,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
+    state = AsyncMock()
+    state.get_data = AsyncMock(
+        return_value={
+            "channel_id": channel_id,
+            "channel_label": "Test channel",
+            "topics": ["all", "russia"],
+        }
+    )
+    callback = _callback("topics:done", tg_user_id)
+
+    await handlers_settings.finish_topic_selection(callback, state)
+
+    callback.answer.assert_awaited_once()
+    assert "нельзя сочетать" in callback.answer.await_args.args[0]
+    callback.message.edit_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio

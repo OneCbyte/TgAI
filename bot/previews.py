@@ -25,12 +25,19 @@ def _draft_images(draft) -> list[str]:
     return list(dict.fromkeys([*file_ids, *image_urls]))
 
 
+LONG_CAPTION_NOTE = (
+    "⚠️ Длинный текст: при публикации уйдёт отдельным сообщением, "
+    "фото — следом."
+)
+
+
 def _preview_caption(
     text: str,
     version: int,
     source_links: list[dict] | None,
     channel_title: str,
     extra_count: int,
+    notice: str = "",
 ) -> str:
     prefix = f"Канал: {html.escape(channel_title)}"
     note = (
@@ -38,6 +45,8 @@ def _preview_caption(
         if extra_count > 0
         else ""
     )
+    if notice:
+        note += f"\n\n{notice}"
     limit = 1024 - utf16_len(prefix) - utf16_len(note) - 2
     body = preview_text(
         text,
@@ -46,6 +55,15 @@ def _preview_caption(
         limit=max(0, limit),
         include_actions=False,
     )
+    if "…" in body and not notice:
+        return _preview_caption(
+            text,
+            version,
+            source_links,
+            channel_title,
+            extra_count,
+            notice=LONG_CAPTION_NOTE,
+        )
     return f"{prefix}\n\n{body}{note}"
 
 

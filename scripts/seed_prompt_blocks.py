@@ -39,6 +39,13 @@ PROMPT_BLOCK_DEFINITIONS = [
         "sort_order": 30,
     },
     {
+        "kind": "style",
+        "code": "ruslish",
+        "title": "Ruslish",
+        "file": "Style/ruslish_style.txt",
+        "sort_order": 40,
+    },
+    {
         "kind": "persona",
         "code": "correspondent",
         "title": "Корреспондент",

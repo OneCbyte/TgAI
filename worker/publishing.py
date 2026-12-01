@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 MAX_SEND_RETRIES = 3
 RETRY_BACKOFF_SEC = (30, 120, 600)
+MAX_CAPTION_CHARS = 1024
+MAX_TEXT_CHARS = 4096
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 
@@ -100,7 +102,11 @@ async def _send_post(
         )
         images = [cached.get(url, url) for url in images]
 
-    caption = html_text if utf16_len(html_text) <= 1024 else None
+    caption = (
+        html_text
+        if utf16_len(html_text) <= MAX_CAPTION_CHARS
+        else None
+    )
     first_message = None
     try:
         if caption is None and html_text:
@@ -237,14 +243,18 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
         if has_image:
             html_text = render_post_html(
                 draft.text,
-                limit=1024,
+                limit=MAX_TEXT_CHARS,
                 source_links=draft.source_links,
             )
-            mode = "photo" if utf16_len(html_text) <= 1024 else "text"
+            mode = (
+                "photo"
+                if utf16_len(html_text) <= MAX_CAPTION_CHARS
+                else "text"
+            )
         else:
             html_text = render_post_html(
                 draft.text,
-                limit=4096,
+                limit=MAX_TEXT_CHARS,
                 source_links=draft.source_links,
             )
             mode = "text"

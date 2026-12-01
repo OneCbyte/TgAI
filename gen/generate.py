@@ -6,7 +6,7 @@ import yaml
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
-LENGTH_CAPS = {"short": 400, "medium": 800, "long": 1600}
+LENGTH_CAPS = {"short": 400, "medium": 800, "long": 1000}
 DEFAULT_MAX_CHARS = 800
 MAX_SOURCE_CHARS = 8000
 MAX_TOTAL_SOURCE_CHARS = 32000

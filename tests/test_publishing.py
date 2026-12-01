@@ -159,6 +159,47 @@ async def test_publish_uses_photo_for_short_image_draft(
     await publish_draft(_ctx(session_factory, mock_bot), draft_id)
 
     mock_bot.send_photo.assert_awaited()
+    assert mock_bot.send_photo.await_args.kwargs["caption"] == "short"
+
+
+@pytest.mark.asyncio
+async def test_publish_long_image_draft_sends_text_then_photo(
+    session_factory,
+    make_channel,
+    mock_bot,
+):
+    long_text = "Ж" * 1500
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=830007,
+            tg_channel_id=-100830000007,
+        )
+        draft_id = await repos.create_draft(
+            session,
+            channel.id,
+            None,
+            long_text,
+            source="manual",
+            image_file_ids=["file-1"],
+        )
+        await repos.set_draft_status(session, draft_id, "approved")
+        await session.commit()
+        channel_tg_id = channel.tg_channel_id
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    channel_messages = [
+        call
+        for call in mock_bot.send_message.await_args_list
+        if call.args and call.args[0] == channel_tg_id
+    ]
+    assert channel_messages
+    assert max(
+        len(call.args[1]) for call in channel_messages
+    ) > 1024
+    mock_bot.send_photo.assert_awaited()
+    assert mock_bot.send_photo.await_args.kwargs["caption"] is None
 
 
 @pytest.mark.asyncio
