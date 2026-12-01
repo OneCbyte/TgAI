@@ -70,9 +70,6 @@ async def _menu(user, chat_id, kind: str):
     )
     if selected is not None and not selected.is_system:
         text += f"\n\n<blockquote>{_escape(selected.body)}</blockquote>"
-    text += (
-        "\n\n<i>Выберите блок ниже или создайте свой.</i>"
-    )
     return text, prompt_blocks_keyboard(kind, blocks, selected)
 
 

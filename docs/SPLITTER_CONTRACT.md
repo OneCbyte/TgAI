@@ -43,7 +43,7 @@ Lenta/parser
     -> news_items (status='new')
     -> GroupingSplitter.cluster(topic_code)
         -> SELECT новых news_items (до 60)
-        -> SELECT свежих grouped_news за 12 часов (до 20)
+        -> SELECT свежих grouped_news за 2 часа (до 20)
         -> LLM: system + JSON payload
         -> validate_group_response()
         -> grouped_news + grouped_news_sources (body + image_urls)
@@ -146,7 +146,7 @@ await llm_client.chat(messages, json_mode=True, timeout=60)
 Для инкрементальной группировки передаются до **20** групп:
 
 - `grouped_news.status = 'fresh'`;
-- созданы за последние **12 часов**;
+- созданы за последние **2 часа**;
 - отсортированы по `created_at DESC`.
 
 В LLM уходят только:
@@ -371,7 +371,7 @@ JSON-контракт ответа от этого не меняется.
 
 1. Считается fingerprint:
    `sha256(topic_code + "|" + sorted(news_item_ids))`.
-2. Создаётся `grouped_news` со статусом `fresh`, TTL 12 часов.
+2. Создаётся `grouped_news` со статусом `fresh`, TTL 2 часа.
 3. Заголовок — `title` из ответа; если пустой — заголовок первой новости,
    обрезанный до 150 символов.
 4. В `grouped_news_sources` копируются `source_id`, `source_name`,
@@ -416,7 +416,7 @@ JSON-контракт ответа от этого не меняется.
 |---|---|
 | Новостей в одном запросе | до 60 |
 | Существующих групп | до 20 |
-| Окно существующих групп | 12 часов, `status='fresh'` |
+| Окно существующих групп | 2 часа, `status='fresh'` |
 | `snippet` | до 1000 символов в БД; fallback `body[:300]` |
 | `title` группы в БД | до 1024 символов |
 | `title` новой группы | до 150 символов; validator отклоняет длиннее |

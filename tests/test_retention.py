@@ -8,6 +8,7 @@ from db import models as m
 from db import repos
 from db.session import utcnow
 from worker.cleanup import archive_expired_grouped_news
+from worker.main import cleanup_ttl
 
 
 def _news_item(external_id: str = "retention-1") -> NewsItem:
@@ -193,3 +194,62 @@ async def test_expired_group_is_not_buffered_when_channel_already_consumed(
     assert stats["buffered_groups"] == 0
     assert buffer_count == 0
     assert stored_group is None
+
+
+@pytest.mark.asyncio
+async def test_cleanup_removes_old_notifications_and_image_cache(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=930004,
+            tg_channel_id=-100930000004,
+        )
+        old_notification = m.NotificationLog(
+            client_id=channel.client_id,
+            channel_id=channel.id,
+            kind="published",
+            created_at=utcnow() - timedelta(days=6),
+        )
+        fresh_notification = m.NotificationLog(
+            client_id=channel.client_id,
+            channel_id=channel.id,
+            kind="published",
+            created_at=utcnow(),
+        )
+        old_image = m.ImageCache(
+            url_hash="a" * 64,
+            url="https://example.test/old.jpg",
+            tg_file_id="old",
+            created_at=utcnow() - timedelta(days=8),
+            updated_at=utcnow() - timedelta(days=8),
+        )
+        fresh_image = m.ImageCache(
+            url_hash="b" * 64,
+            url="https://example.test/new.jpg",
+            tg_file_id="new",
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add_all(
+            [old_notification, fresh_notification, old_image, fresh_image]
+        )
+        await session.commit()
+        old_notification_id = old_notification.id
+        fresh_notification_id = fresh_notification.id
+        old_image_id = old_image.id
+        fresh_image_id = fresh_image.id
+
+    await cleanup_ttl({"session_factory": session_factory})
+
+    async with session_factory() as session:
+        assert await session.get(
+            m.NotificationLog, old_notification_id
+        ) is None
+        assert await session.get(
+            m.NotificationLog, fresh_notification_id
+        ) is not None
+        assert await session.get(m.ImageCache, old_image_id) is None
+        assert await session.get(m.ImageCache, fresh_image_id) is not None

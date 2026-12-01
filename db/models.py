@@ -893,7 +893,12 @@ class GroupedNewsConsumption(Base):
         nullable=True,
     )
     kind: Mapped[str] = mapped_column(
-        Enum("draft", "digest", name="grouped_news_consumption_kind"),
+        Enum(
+            "draft",
+            "digest",
+            "skipped",
+            name="grouped_news_consumption_kind",
+        ),
         default="draft",
         nullable=False,
     )

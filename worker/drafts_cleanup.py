@@ -154,6 +154,12 @@ async def cleanup_drafts(ctx: dict) -> None:
     deleted_previews = await _delete_previews(bot, previews)
 
     async with session_factory() as session:
+        publications = await session.execute(
+            delete(m.Publication).where(
+                m.Publication.draft_id.in_(draft_ids),
+                m.Publication.status != "sending",
+            )
+        )
         result = await session.execute(
             delete(m.Draft).where(m.Draft.id.in_(draft_ids))
         )
@@ -161,8 +167,9 @@ async def cleanup_drafts(ctx: dict) -> None:
         await session.commit()
 
     logger.info(
-        "Drafts cleanup: drafts=%s previews=%s messages=%s",
+        "Drafts cleanup: drafts=%s previews=%s messages=%s publications=%s",
         deleted_drafts,
         len(previews),
         deleted_previews,
+        publications.rowcount or 0,
     )

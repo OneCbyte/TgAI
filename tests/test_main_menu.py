@@ -14,6 +14,7 @@ from bot.menu import (
     MENU_CHANNEL_SLEEP,
     MENU_CHANNEL_STATUS,
     MENU_CHANNEL_UNLINK,
+    MENU_CLEAR_QUEUE,
     MENU_GENERATE_NOW,
     MENU_MAIN,
     MENU_SETTINGS,
@@ -178,9 +179,26 @@ def test_main_menu_has_priority_generation_button():
 
     main = _callbacks(main_menu_keyboard(context))
     assert MENU_GENERATE_NOW in main
+    assert MENU_CLEAR_QUEUE in main
     assert MENU_MAIN not in main
 
     assert MENU_CHANNEL in _callbacks(channel_keyboard(context))
+
+
+def test_main_menu_buttons_use_two_columns():
+    for role in ("owner", "admin"):
+        keyboard = main_menu_keyboard(_context(role))
+        assert all(
+            len(row) <= 2
+            for row in keyboard.inline_keyboard
+        )
+
+    keyboard = main_menu_keyboard(_context("owner", has_channel=False))
+    assert all(
+        len(row) <= 2
+        for row in keyboard.inline_keyboard
+    )
+    assert MENU_CLEAR_QUEUE not in _callbacks(keyboard)
     status = _callbacks(status_keyboard())
     assert MENU_CHANNEL_STATUS in status
     assert MENU_CHANNEL in status
@@ -318,6 +336,36 @@ async def test_generate_now_rejects_empty_queue(monkeypatch):
         "Нет свежих новостей для генерации",
         show_alert=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_clear_queue_button_clears_channel_queue(monkeypatch):
+    context = _context("owner")
+    monkeypatch.setattr(
+        handlers_main_menu.menu_ui,
+        "load_menu_context",
+        AsyncMock(return_value=context),
+    )
+    clear = AsyncMock(
+        return_value=(True, 3, "🧹 Очередь очищена: 3 группы.")
+    )
+    monkeypatch.setattr(
+        handlers_main_menu.handlers_queue,
+        "clear_queue_for_channel",
+        clear,
+    )
+    callback = _callback(MENU_CLEAR_QUEUE, 1)
+    state = AsyncMock()
+
+    await handlers_main_menu.clear_queue(callback, state)
+
+    clear.assert_awaited_once_with(1, "Test channel")
+    callback.answer.assert_awaited_once_with(
+        "🧹 Очередь очищена: 3 группы.",
+        show_alert=False,
+    )
+    state.clear.assert_awaited_once()
+    callback.message.edit_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio
