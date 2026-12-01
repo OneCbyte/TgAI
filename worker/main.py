@@ -58,13 +58,16 @@ async def on_startup(ctx: dict) -> None:
         ctx["llm"] = MockLLMClient()
         ctx["split"] = DevSplit(ctx["session_factory"])
     else:
-        from llm.deepseek import DeepSeekClient
+        from llm.deepseek import (
+            build_generator_client,
+            build_grouper_client,
+        )
         from split.grouping import GroupingSplitter
 
-        ctx["llm"] = DeepSeekClient()
+        ctx["llm"] = build_generator_client()
         ctx["split"] = GroupingSplitter(
             ctx["session_factory"],
-            ctx["llm"],
+            build_grouper_client(),
         )
 
 

@@ -3,7 +3,7 @@ import sys
 
 from config import settings
 from db.session import make_engine, make_session_factory
-from llm.deepseek import DeepSeekClient
+from llm.deepseek import build_grouper_client
 from split.dev import DevSplit
 from split.grouping import GroupingSplitter
 
@@ -19,7 +19,7 @@ async def main() -> None:
         else:
             split = GroupingSplitter(
                 session_factory,
-                DeepSeekClient(),
+                build_grouper_client(),
             )
 
         collected = await split.collect(topic_code)

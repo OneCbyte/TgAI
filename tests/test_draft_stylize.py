@@ -24,30 +24,35 @@ class FakeStylizeLLM:
 
 def test_manual_stylize_client_never_falls_back_to_mock(monkeypatch):
     monkeypatch.setattr(
-        handlers_drafts,
-        "settings",
-        SimpleNamespace(
-            deepseek_api_key="test-key",
-            use_stubs=True,
-        ),
+        handlers_drafts.settings,
+        "deepseek_generator_api_key",
+        "test-key",
+    )
+    monkeypatch.setattr(
+        handlers_drafts.settings,
+        "deepseek_api_key",
+        "",
     )
 
     client = handlers_drafts._make_llm_client()
 
     assert client.__class__.__name__ == "DeepSeekClient"
+    assert client.api_key == "test-key"
 
 
 def test_manual_stylize_client_requires_api_key(monkeypatch):
     monkeypatch.setattr(
-        handlers_drafts,
-        "settings",
-        SimpleNamespace(
-            deepseek_api_key="",
-            use_stubs=True,
-        ),
+        handlers_drafts.settings,
+        "deepseek_generator_api_key",
+        "",
+    )
+    monkeypatch.setattr(
+        handlers_drafts.settings,
+        "deepseek_api_key",
+        "",
     )
 
-    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+    with pytest.raises(RuntimeError, match="DEEPSEEK_GENERATOR_API_KEY"):
         handlers_drafts._make_llm_client()
 
 

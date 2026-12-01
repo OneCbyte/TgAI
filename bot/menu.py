@@ -44,7 +44,7 @@ MENU_CHANNEL_UNLINK = "menu:channel:unlink"
 POST_LENGTH_LABELS = {
     "short": "короткий — до 400 символов",
     "medium": "средний — до 800 символов",
-    "long": "длинный — до 1600 символов",
+    "long": "длинный — до 1000 символов",
 }
 DEFAULT_TIMEZONE = "Europe/Moscow"
 

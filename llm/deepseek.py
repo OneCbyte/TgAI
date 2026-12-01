@@ -26,12 +26,27 @@ class DeepSeekClient:
         base_url: str | None = None,
         model: str | None = None,
         timeout: float = 60,
+        key_name: str = "DEEPSEEK_GENERATOR_API_KEY",
     ) -> None:
         self.api_key = (
-            settings.deepseek_api_key if api_key is None else api_key
+            (
+                settings.deepseek_generator_api_key
+                or settings.deepseek_api_key
+            )
+            if api_key is None
+            else api_key
         )
-        self.base_url = (base_url or settings.deepseek_base_url).rstrip("/")
-        self.model = model or settings.deepseek_model
+        self.base_url = (
+            base_url
+            or settings.deepseek_generator_base_url
+            or settings.deepseek_base_url
+        ).rstrip("/")
+        self.model = (
+            model
+            or settings.deepseek_generator_model
+            or settings.deepseek_model
+        )
+        self.key_name = key_name
         self.timeout = timeout
 
     async def chat(
@@ -42,7 +57,7 @@ class DeepSeekClient:
         timeout: float = 30,
     ) -> str:
         if not self.api_key:
-            raise DeepSeekError("DEEPSEEK_API_KEY не задан")
+            raise DeepSeekError(f"{self.key_name} не задан")
 
         payload = {
             "model": self.model,
@@ -119,4 +134,46 @@ class DeepSeekClient:
                 return await response.json()
 
 
-__all__ = ["DeepSeekClient", "DeepSeekError", "DeepSeekBalanceError"]
+def build_grouper_client() -> DeepSeekClient:
+    return DeepSeekClient(
+        api_key=(
+            settings.deepseek_grouper_api_key
+            or settings.deepseek_api_key
+        ),
+        base_url=(
+            settings.deepseek_grouper_base_url
+            or settings.deepseek_base_url
+        ),
+        model=(
+            settings.deepseek_grouper_model
+            or settings.deepseek_model
+        ),
+        key_name="DEEPSEEK_GROUPER_API_KEY",
+    )
+
+
+def build_generator_client() -> DeepSeekClient:
+    return DeepSeekClient(
+        api_key=(
+            settings.deepseek_generator_api_key
+            or settings.deepseek_api_key
+        ),
+        base_url=(
+            settings.deepseek_generator_base_url
+            or settings.deepseek_base_url
+        ),
+        model=(
+            settings.deepseek_generator_model
+            or settings.deepseek_model
+        ),
+        key_name="DEEPSEEK_GENERATOR_API_KEY",
+    )
+
+
+__all__ = [
+    "DeepSeekClient",
+    "DeepSeekError",
+    "DeepSeekBalanceError",
+    "build_grouper_client",
+    "build_generator_client",
+]

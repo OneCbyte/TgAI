@@ -106,11 +106,15 @@ def _block_meta(block) -> dict | None:
 def _make_llm_client():
     # Manual styling is an explicit AI action: never silently fall back to
     # MockLLMClient, because it would replace the draft with a stub text.
-    if not settings.deepseek_api_key:
-        raise RuntimeError("DEEPSEEK_API_KEY не задан")
-    from llm.deepseek import DeepSeekClient
+    from llm.deepseek import build_generator_client
 
-    return DeepSeekClient()
+    client = build_generator_client()
+    if not client.api_key:
+        raise RuntimeError(
+            "DEEPSEEK_GENERATOR_API_KEY не задан "
+            "(legacy DEEPSEEK_API_KEY тоже пуст)"
+        )
+    return client
 
 
 def _generation_params(selection: dict) -> tuple[dict, int]:
@@ -406,8 +410,11 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
             channel.id,
         )
         detail = (
-            "не задан DEEPSEEK_API_KEY"
-            if not settings.deepseek_api_key
+            "не задан DEEPSEEK_GENERATOR_API_KEY"
+            if not (
+                settings.deepseek_generator_api_key
+                or settings.deepseek_api_key
+            )
             else "попробуй ещё раз"
         )
         await callback.message.answer(

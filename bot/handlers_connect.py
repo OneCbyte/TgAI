@@ -12,6 +12,7 @@ from bot import menu as menu_ui
 from bot.deps import session_factory
 from bot.keyboards import (
     active_channel_keyboard,
+    channel_card_keyboard,
     menu_back_keyboard,
     notification_settings_keyboard,
     topics_keyboard,
@@ -64,29 +65,86 @@ def _normalize_channel_username(value: str | None) -> str | None:
     return username
 
 
-def _unlink_keyboard(channels: list) -> types.InlineKeyboardMarkup:
-    rows = []
-    for channel in channels:
-        title = channel.title or channel.username or f"Канал {channel.id}"
-        username = f" ({channel.username})" if channel.username else ""
-        label = f"{title}{username}"[:64]
-        rows.append(
-            [
-                types.InlineKeyboardButton(
-                    text=label,
-                    callback_data=f"unlink:select:{channel.id}",
-                )
-            ]
-        )
-    rows.append(
-        [
-            types.InlineKeyboardButton(
-                text="← Назад",
-                callback_data="menu:channel",
-            )
-        ]
+def _channel_title(channel, chat=None) -> str:
+    return (
+        getattr(chat, "title", None)
+        or channel.title
+        or channel.username
+        or str(channel.id)
     )
-    return types.InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _channel_username(channel, chat=None) -> str:
+    username = getattr(chat, "username", None)
+    if username:
+        return f"@{username}"
+    stored = (channel.username or "").strip()
+    if not stored:
+        return "—"
+    return stored if stored.startswith("@") else f"@{stored}"
+
+
+def _channel_card_text(
+    channel,
+    role: str | None,
+    chat=None,
+    *,
+    is_active: bool,
+) -> str:
+    title = _channel_title(channel, chat)
+    username = _channel_username(channel, chat)
+    description = (getattr(chat, "description", None) or "").strip()
+    if description:
+        description_block = f"<blockquote>{html.escape(description)}</blockquote>"
+    else:
+        description_block = (
+            "<blockquote>Описание не задано или недоступно.</blockquote>"
+        )
+    return (
+        "📋 <b>Канал</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(title) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Username', html.escape(username))}\n"
+        f"{menu_ui.format_bullet('Статус', menu_ui.status_label(channel.status))}\n"
+        f"{menu_ui.format_bullet('Роль', menu_ui.role_label(role))}\n"
+        f"{menu_ui.format_bullet('Публикаций', str(channel.posts_count))}\n"
+        f"{menu_ui.format_bullet('Текущий', 'да' if is_active else 'нет')}\n\n"
+        f"{description_block}"
+    )
+
+
+async def _fetch_channel_chat(bot: Bot | None, channel):
+    if bot is None:
+        return None
+    try:
+        return await bot.get_chat(channel.tg_channel_id)
+    except Exception:
+        logger.info(
+            "Не удалось получить описание канала %s",
+            channel.id,
+            exc_info=True,
+        )
+        return None
+
+
+async def _refresh_channel_identity(channel, chat) -> None:
+    if chat is None:
+        return
+    title = getattr(chat, "title", None)
+    username_value = getattr(chat, "username", None)
+    if not title and not username_value:
+        return
+    async with session_factory() as session:
+        await repos.update_channel_identity(
+            session,
+            channel.id,
+            title=title or channel.title,
+            username=(
+                f"@{username_value}"
+                if username_value
+                else channel.username
+            ),
+        )
+        await session.commit()
 
 
 async def _start_settings(
@@ -595,7 +653,11 @@ async def cmd_kick(message: types.Message) -> None:
 
 
 @router.message(Command("unlink"))
-async def cmd_unlink(message: types.Message, state: FSMContext) -> None:
+async def cmd_unlink(
+    message: types.Message,
+    state: FSMContext,
+    bot: Bot | None = None,
+) -> None:
     await state.clear()
     async with session_factory() as session:
         client_id = await repos.upsert_client(
@@ -605,37 +667,52 @@ async def cmd_unlink(message: types.Message, state: FSMContext) -> None:
             username=message.from_user.username,
             first_name=message.from_user.first_name,
         )
-        memberships = await repos.list_client_channels(session, client_id)
-        channels = [item["channel"] for item in memberships]
+        channel = await repos.resolve_active_channel(session, client_id)
+        if channel is None:
+            await session.commit()
+            await message.answer(
+                "🚪 <b>Отключение канала</b>\n\n"
+                "У вас нет доступных каналов.",
+                parse_mode="HTML",
+            )
+            return
+        try:
+            membership = await repos.require_role(
+                session,
+                client_id,
+                channel.id,
+                roles=("owner", "admin"),
+            )
+        except repos.AccessDenied:
+            await session.commit()
+            await message.answer(
+                "Нет доступа к текущему каналу.",
+            )
+            return
         await session.commit()
 
-    if not channels:
-        await message.answer(
-            "🚪 <b>Отключение канала</b>\n\n"
-            "У вас нет доступных каналов.",
-            parse_mode="HTML",
-        )
-        return
-
+    chat = await _fetch_channel_chat(bot, channel)
+    await _refresh_channel_identity(channel, chat)
     await message.answer(
-        "🚪 <b>Отключение канала</b>\n\n"
-        "Выберите канал, который хотите отключить или покинуть:",
-        reply_markup=_unlink_keyboard(channels),
+        _channel_card_text(
+            channel,
+            membership.role,
+            chat,
+            is_active=True,
+        ),
+        reply_markup=channel_card_keyboard(
+            channel.id,
+            membership.role,
+        ),
         parse_mode="HTML",
     )
 
 
-@router.callback_query(F.data.startswith("unlink:select:"))
-async def select_channel_to_unlink(
+async def _start_unlink_confirmation(
     callback: types.CallbackQuery,
     state: FSMContext,
+    channel_id: int,
 ) -> None:
-    try:
-        channel_id = int(callback.data.split(":")[2])
-    except (ValueError, IndexError):
-        await callback.answer("Некорректный выбор", show_alert=True)
-        return
-
     async with session_factory() as session:
         client_id = await repos.upsert_client(
             session,
@@ -662,11 +739,15 @@ async def select_channel_to_unlink(
         await session.commit()
 
     if channel is None or membership is None:
-        await callback.answer("Канал не найден или нет доступа", show_alert=True)
+        await callback.answer(
+            "Канал не найден или нет доступа",
+            show_alert=True,
+        )
         return
     if not channel.username:
         await callback.answer(
-            "У канала нет публичного username, подтвердить отключение этим способом нельзя.",
+            "У канала нет публичного username, подтвердить отключение "
+            "этим способом нельзя.",
             show_alert=True,
         )
         return
@@ -674,7 +755,9 @@ async def select_channel_to_unlink(
     await state.clear()
     await state.update_data(
         unlink_channel_id=channel.id,
-        unlink_channel_title=channel.title or channel.username or str(channel.id),
+        unlink_channel_title=(
+            channel.title or channel.username or str(channel.id)
+        ),
     )
     await state.set_state(UnlinkStates.waiting_confirmation)
     channel_title = channel.title or channel.username or str(channel.id)
@@ -685,10 +768,36 @@ async def select_channel_to_unlink(
         f"(<code>{html.escape(channel.username)}</code>) или публичную "
         "ссылку <code>t.me/...</code>.\n\n"
         f"{menu_ui.format_hint('Если username не совпадёт, сценарий завершится — запустите /unlink заново.')}",
-        reply_markup=menu_back_keyboard("menu:channel"),
+        reply_markup=menu_back_keyboard(f"channel:view:{channel.id}"),
         parse_mode="HTML",
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("channel:unlink:"))
+async def channel_unlink(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    try:
+        channel_id = int(callback.data.split(":")[2])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный выбор", show_alert=True)
+        return
+    await _start_unlink_confirmation(callback, state, channel_id)
+
+
+@router.callback_query(F.data.startswith("unlink:select:"))
+async def select_channel_to_unlink(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    try:
+        channel_id = int(callback.data.split(":")[2])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный выбор", show_alert=True)
+        return
+    await _start_unlink_confirmation(callback, state, channel_id)
 
 
 @router.message(UnlinkStates.waiting_confirmation)
@@ -808,7 +917,7 @@ def _channel_list_text(
             menu_ui.format_bullet("Всего подключено", str(len(channels))),
             "",
             menu_ui.format_hint(
-                "Нажмите на канал ниже, чтобы сделать его текущим."
+                "Нажмите на канал, чтобы открыть карточку и сделать его текущим."
             ),
         ]
     )
@@ -846,14 +955,20 @@ async def cmd_list(message: types.Message) -> None:
     )
 
 
+@router.callback_query(F.data.startswith("channel:view:"))
 @router.callback_query(F.data.startswith("channel:activate:"))
-async def activate_channel(callback: types.CallbackQuery) -> None:
+async def open_channel_card(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+) -> None:
     try:
         channel_id = int(callback.data.split(":")[2])
     except (ValueError, IndexError):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
 
+    await state.clear()
     async with session_factory() as session:
         client_id = await repos.upsert_client(
             session,
@@ -863,42 +978,62 @@ async def activate_channel(callback: types.CallbackQuery) -> None:
             first_name=callback.from_user.first_name,
         )
         memberships = await repos.list_client_channels(session, client_id)
-        channels = [item["channel"] for item in memberships]
-        current_channel = await repos.resolve_active_channel(session, client_id)
-        if current_channel is not None and current_channel.id == channel_id:
+        entry = next(
+            (
+                item
+                for item in memberships
+                if item["channel"].id == channel_id
+            ),
+            None,
+        )
+        if entry is None:
             await session.commit()
-            title = (
-                current_channel.title
-                or current_channel.username
-                or str(current_channel.id)
-            )
             await callback.answer(
-                f"Канал «{title}» уже добавлен и выбран",
+                "Канал не найден или нет доступа",
                 show_alert=True,
             )
             return
 
-        try:
-            await repos.set_active_channel(session, client_id, channel_id)
-        except repos.AccessDenied:
-            pass
-        active_channel = next(
-            (item for item in channels if item.id == channel_id),
-            None,
+        channel = entry["channel"]
+        role = entry["role"]
+        current_channel = await repos.resolve_active_channel(session, client_id)
+        was_active = (
+            current_channel is not None
+            and current_channel.id == channel.id
         )
+        if not was_active:
+            try:
+                await repos.set_active_channel(
+                    session,
+                    client_id,
+                    channel.id,
+                )
+            except repos.AccessDenied:
+                await session.rollback()
+                await callback.answer(
+                    "Нет доступа к каналу",
+                    show_alert=True,
+                )
+                return
         await session.commit()
 
-    if active_channel is None:
-        await callback.answer("Канал не найден или нет доступа", show_alert=True)
-        return
-
+    chat = await _fetch_channel_chat(bot, channel)
+    await _refresh_channel_identity(channel, chat)
     await callback.message.edit_text(
-        _channel_list_text(channels, active_channel.id),
-        reply_markup=active_channel_keyboard(channels, active_channel.id),
+        _channel_card_text(
+            channel,
+            role,
+            chat,
+            is_active=True,
+        ),
+        reply_markup=channel_card_keyboard(channel.id, role),
         parse_mode="HTML",
     )
-    title = active_channel.title or active_channel.username or str(active_channel.id)
-    await callback.answer(f"Текущий канал: {title}")
+    await callback.answer(
+        "Карточка канала"
+        if was_active
+        else f"Текущий канал: {_channel_title(channel, chat)}"
+    )
 
 
 @router.message(Command("settings"))

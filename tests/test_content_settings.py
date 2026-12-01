@@ -722,7 +722,7 @@ def test_publication_keyboards_mark_current_values():
     keyboard = publication_keyboard("manual")
     buttons = _buttons(keyboard)
     texts = [button.text for button in buttons]
-    assert "✅ 🟢 Ручной" in texts
+    assert "✅ 📝 Ручной" in texts
     assert "⚡ Авто" in texts
     assert "pub:mode:auto" in _callbacks(keyboard)
     assert "pub:batch" in _callbacks(keyboard)
@@ -1060,7 +1060,7 @@ async def test_menu_exit_closes_and_clears_state():
 def test_resolve_max_chars():
     assert resolve_max_chars("short", None) == 400
     assert resolve_max_chars("medium", None) == 800
-    assert resolve_max_chars("long", None) == 1600
+    assert resolve_max_chars("long", None) == 1000
     assert resolve_max_chars("custom", 1234) == 1234
     assert resolve_max_chars("custom", None) == 800
 
@@ -1204,6 +1204,8 @@ def test_length_keyboard_delete_only_for_custom():
     assert "length:delete_custom" not in _callbacks(
         length_keyboard("medium", False)
     )
+    texts = [button.text for button in _buttons(length_keyboard("long", False))]
+    assert "✅ Длинный (до 1000)" in texts
 
 
 @pytest.mark.asyncio

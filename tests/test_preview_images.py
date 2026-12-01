@@ -214,3 +214,4 @@ async def test_preview_long_caption_trimmed_to_1024(
     from bot.render import utf16_len
 
     assert utf16_len(kwargs["caption"]) <= 1024
+    assert "при публикации уйдёт отдельным сообщением" in kwargs["caption"]

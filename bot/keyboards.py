@@ -300,7 +300,7 @@ def publication_keyboard(
     rows = [
         [
             InlineKeyboardButton(
-                text=label("🟢 Ручной", "manual"),
+                text=label("📝 Ручной", "manual"),
                 callback_data=f"{PUBLICATION_MODE_PREFIX}manual",
             ),
             InlineKeyboardButton(
@@ -347,10 +347,31 @@ def active_channel_keyboard(
             [
                 InlineKeyboardButton(
                     text=f"{marker}{title}{username}"[:64],
-                    callback_data=f"channel:activate:{channel.id}",
+                    callback_data=f"channel:view:{channel.id}",
                 )
             ]
         )
+    return _with_back(rows, back_callback=back_callback)
+
+
+def channel_card_keyboard(
+    channel_id: int,
+    role: str,
+    back_callback: str | None = "menu:cabinet:list",
+) -> InlineKeyboardMarkup:
+    unlink_text = (
+        "🚪 Покинуть канал"
+        if role == "admin"
+        else "🚪 Отключить канал"
+    )
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=unlink_text,
+                callback_data=f"channel:unlink:{channel_id}",
+            )
+        ]
+    ]
     return _with_back(rows, back_callback=back_callback)
 
 
@@ -433,7 +454,7 @@ def length_keyboard(
         [
             ("Короткий (<400)", "short"),
             ("Средний (<800)", "medium"),
-            ("Длинный (<1600)", "long"),
+            ("Длинный (до 1000)", "long"),
             ("Свой размер…", "custom"),
         ],
     )

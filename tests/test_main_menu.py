@@ -566,6 +566,8 @@ async def test_settings_length_edits_menu_in_place(
     callback.message.edit_text.assert_awaited_once()
     text = callback.message.edit_text.await_args.args[0]
     assert "длина поста" in text.lower()
+    assert "1024" in text
+    assert "4000" in text
     callback.message.answer.assert_not_awaited()
 
 

@@ -355,8 +355,13 @@ async def cabinet_invite(
 async def channel_unlink(
     callback: types.CallbackQuery,
     state: FSMContext,
+    bot: Bot,
 ) -> None:
-    await handlers_connect.cmd_unlink(_MenuMessage(callback), state)
+    await handlers_connect.cmd_unlink(
+        _MenuMessage(callback),
+        state,
+        bot=bot,
+    )
     await callback.answer()
 
 
