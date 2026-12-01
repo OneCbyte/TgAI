@@ -163,3 +163,18 @@ for i, news in enumerate(news_list, 1):
         print(f"   Текст:\n{news.get('text')}")
     print("-" * 50)
 
+
+
+
+#Инструкия
+
+#project - проекты РБК. Возможные значения: ["rbcnews", "rbctv", "rbcstyle", "sport", "realty", "crypto", "autonews", "quote", "bc3", "trends"]
+#category - рубрики: ["TopRbcRu_economics", "TopRbcRu_auto", "TopRbcRu_business", "TopRbcRu_money", "TopRbcRu_realty", "TopRbcRu_society", "TopRbcRu_politics", "TopRbcRu_own_business", "TopRbcRu_specials", "TopRbcRu_technology_and_media", "TopRbcRu_finances"]
+#material - материалы: ["video", "quiz", "interview", "research", "card", "opinion", "multimedia", "short_news", "olympics_online", "online", "investigation", "rating", "article_specproject", "article", "story"]
+#dateFrom - с даты
+#dateTo - по дату
+#page - смещение запроса (с шагом 20)
+
+#Deprecated:
+#offset - смещение поисковой выдачи
+#limit - лимит запроса, максимум 20
