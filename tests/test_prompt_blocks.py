@@ -11,6 +11,19 @@ from scripts.seed_prompt_blocks import (
 )
 
 
+def test_ruslish_style_is_loaded_and_allows_other_anglicisms():
+    ruslish = next(
+        block
+        for block in SYSTEM_PROMPT_BLOCKS
+        if block["kind"] == "style" and block["code"] == "ruslish"
+    )
+    assert ruslish["title"] == "Ruslish"
+    assert "fabric details" in ruslish["body"]
+    assert "и другие подходящие слова" in ruslish["body"]
+    assert "латиницей" in ruslish["body"]
+    assert "а не ограничение" in ruslish["body"]
+
+
 def test_system_prompt_blocks_are_loaded_from_prompt_files():
     assert len(SYSTEM_PROMPT_BLOCKS) == len(PROMPT_BLOCK_DEFINITIONS)
 

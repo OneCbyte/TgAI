@@ -21,13 +21,20 @@ MENU_CABINET_MEMBERS = "menu:cabinet:members"
 MENU_CABINET_NOTIFICATIONS = "menu:cabinet:notifications"
 MENU_CABINET_INVITE = "menu:cabinet:invite"
 
-MENU_SETTINGS_WIZARD = "menu:settings:wizard"
+MENU_SETTINGS_PAGE_1 = "menu:settings:page1"
+MENU_SETTINGS_PAGE_2 = "menu:settings:page2"
+MENU_SETTINGS_TOPICS = "menu:settings:topics"
+MENU_SETTINGS_SCHEDULE = "menu:settings:schedule"
+MENU_SETTINGS_PUBLICATION = "menu:settings:publication"
+MENU_SETTINGS_LINKS = "menu:settings:links"
 MENU_SETTINGS_LENGTH = "menu:settings:length"
 MENU_SETTINGS_STYLE = "menu:settings:style"
 MENU_SETTINGS_PERSONA = "menu:settings:persona"
 MENU_SETTINGS_EMOTIONS = "menu:settings:emotions"
 MENU_SETTINGS_SLEEP = "menu:settings:sleep"
 MENU_SETTINGS_PROMPT = "menu:settings:prompt"
+# Kept for callback buttons in messages sent before the two-page settings.
+MENU_SETTINGS_WIZARD = "menu:settings:wizard"
 
 MENU_CHANNEL_NEW_POST = "menu:channel:new_post"
 MENU_CHANNEL_STATUS = "menu:channel:status"
@@ -73,7 +80,7 @@ def format_hint(text: str) -> str:
 
 def wizard_text(channel_name: str, step: str) -> str:
     return (
-        "⚙️ <b>Темы и расписание</b>\n"
+        "⚙️ <b>Настройки канала</b>\n"
         f"{format_hint('«' + html.escape(channel_name) + '»')}\n\n"
         f"{step}"
     )
@@ -116,6 +123,42 @@ def post_length_label(settings) -> str:
             return f"свой — {custom} символов"
         return "свой"
     return POST_LENGTH_LABELS.get(post_length, post_length)
+
+
+def format_interval(seconds: int | None) -> str:
+    seconds = int(seconds or 0)
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600} ч"
+    if seconds < 3600:
+        if seconds % 60 == 0:
+            return f"{seconds // 60} мин"
+        return f"{seconds} сек"
+    hours, remainder = divmod(seconds, 3600)
+    minutes = remainder // 60
+    return f"{hours} ч {minutes} мин"
+
+
+def quiet_label(settings) -> str:
+    enabled = bool(getattr(settings, "quiet_enabled", 0))
+    quiet_from = getattr(settings, "quiet_from", None)
+    quiet_to = getattr(settings, "quiet_to", None)
+    if not enabled or quiet_from is None or quiet_to is None:
+        return "выключены"
+    return (
+        f"{quiet_from.strftime('%H:%M')}–"
+        f"{quiet_to.strftime('%H:%M')}"
+    )
+
+
+def links_label(settings) -> str:
+    return "показывать" if getattr(settings, "show_source_links", 0) else "не показывать"
+
+
+def topics_label(ctx: dict) -> str:
+    topics = ctx.get("topics") or []
+    if not topics:
+        return "не выбраны"
+    return ", ".join(html.escape(topic.name_ru) for topic in topics)
 
 
 def _timezone_label(local: datetime, timezone_name: str) -> str:
@@ -206,6 +249,7 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
             "role": None,
             "settings": None,
             "prompt_selection": None,
+            "topics": [],
             "pending": 0,
             "drafts_limit": 0,
             "waiting": 0,
@@ -216,6 +260,7 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
     membership = await repos.get_membership(session, client_id, channel.id)
     settings = await repos.get_channel_settings(session, channel.id)
     selection = await repos.get_channel_prompt_selection(session, channel.id)
+    topics = await repos.get_channel_topics(session, channel.id)
     pending = await repos.count_pending_drafts(session, channel.id)
     diagnostics = await repos.get_channel_generation_diagnostics(
         session,
@@ -228,6 +273,7 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
         "role": membership.role if membership is not None else None,
         "settings": settings,
         "prompt_selection": selection,
+        "topics": topics,
         "pending": pending,
         "drafts_limit": (
             settings.drafts_limit if settings is not None else 50
@@ -244,8 +290,8 @@ def main_menu_text(ctx: dict, user) -> str:
         return (
             "🤖 <b>Главное меню NewsShifter</b>\n\n"
             f"{format_bullet('Канал', 'нет подключённого канала')}\n\n"
-            "<blockquote>🚀 Нажмите «Подключить канал» — настроим темы, "
-            "расписание и оформление.</blockquote>"
+            "<blockquote>🚀 Нажмите «Подключить канал» — настроим рубрики, "
+            "расписание и структуру.</blockquote>"
         )
 
     settings = ctx["settings"]
@@ -289,17 +335,36 @@ def cabinet_text(ctx: dict, user) -> str:
     )
 
 
-def settings_text(ctx: dict) -> str:
+def settings_text(ctx: dict, page: int = 1) -> str:
     channel = ctx["channel"]
-    style, persona, emotion = _prompt_titles(ctx)
-    return (
+    settings = ctx["settings"]
+    header = (
         "⚙️ <b>Настройки канала</b>\n"
-        f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
-        f"{format_bullet('Длина', post_length_label(ctx['settings']))}\n"
-        f"{format_bullet('Стиль', style)}\n"
-        f"{format_bullet('Персона', persona)}\n"
-        f"{format_bullet('Эмоции', emotion)}\n"
-        f"{format_bullet('Режим сна', sleep_label(ctx['settings']))}"
+        f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n"
+        f"{format_hint(f'Страница {page} из 2')}\n\n"
+    )
+    if page == 2:
+        style, persona, emotion = _prompt_titles(ctx)
+        return (
+            header
+            + f"{format_bullet('Длина', post_length_label(settings))}\n"
+            f"{format_bullet('Структура', style)}\n"
+            f"{format_bullet('Персона', persona)}\n"
+            f"{format_bullet('Эмоции', emotion)}"
+        )
+
+    mode = getattr(settings, "mode", None) or "manual"
+    batch_size = getattr(settings, "generate_batch_size", None) or 1
+    return (
+        header
+        + f"{format_bullet('Рубрики', topics_label(ctx))}\n"
+        f"{format_bullet('Сбор новостей', format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
+        f"{format_bullet('Генерация постов', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
+        f"{format_bullet('Тихие часы', quiet_label(settings))}\n"
+        f"{format_bullet('Ссылки', links_label(settings))}\n"
+        f"{format_bullet('Режим', mode_label(mode))}\n"
+        f"{format_bullet('Черновиков за цикл', str(batch_size))}\n"
+        f"{format_bullet('Сон', sleep_label(settings))}"
     )
 
 
@@ -355,28 +420,45 @@ def cabinet_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def settings_keyboard(ctx: dict) -> InlineKeyboardMarkup:
+def settings_keyboard(ctx: dict, page: int = 1) -> InlineKeyboardMarkup:
     settings = ctx["settings"]
     sleep_text = (
         "😴 Сон: вкл"
         if settings is not None and settings.sleep_enabled
         else "😴 Сон: выкл"
     )
+    if page == 2:
+        rows = [
+            [
+                _button("📏 Длина", MENU_SETTINGS_LENGTH),
+                _button("🎨 Структура", MENU_SETTINGS_STYLE),
+            ],
+            [
+                _button("🗣 Персона", MENU_SETTINGS_PERSONA),
+                _button("🎭 Эмоции", MENU_SETTINGS_EMOTIONS),
+            ],
+            [_button("🧩 Системный промпт", MENU_SETTINGS_PROMPT)],
+            [
+                _button("← Назад", MENU_SETTINGS_PAGE_1),
+                _button("← В кабинет", MENU_CABINET),
+            ],
+        ]
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
     rows = [
         [
-            _button("📏 Длина", MENU_SETTINGS_LENGTH),
-            _button("🎨 Стиль", MENU_SETTINGS_STYLE),
+            _button("📚 Рубрики", MENU_SETTINGS_TOPICS),
+            _button("🕒 Расписание", MENU_SETTINGS_SCHEDULE),
         ],
         [
-            _button("🗣 Персона", MENU_SETTINGS_PERSONA),
-            _button("🎭 Эмоции", MENU_SETTINGS_EMOTIONS),
-        ],
-        [
-            _button("📚 Расписание", MENU_SETTINGS_WIZARD),
+            _button("🔗 Ссылки", MENU_SETTINGS_LINKS),
             _button(sleep_text, MENU_SETTINGS_SLEEP),
         ],
-        [_button("🧩 Системный промпт", MENU_SETTINGS_PROMPT)],
-        _back_row(MENU_CABINET),
+        [_button("📣 Режим публикации", MENU_SETTINGS_PUBLICATION)],
+        [
+            _button("← Назад", MENU_CABINET),
+            _button("➡️ Ещё", MENU_SETTINGS_PAGE_2),
+        ],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -424,6 +506,12 @@ __all__ = [
     "MENU_CABINET_NOTIFICATIONS",
     "MENU_CABINET_INVITE",
     "MENU_SETTINGS_WIZARD",
+    "MENU_SETTINGS_PAGE_1",
+    "MENU_SETTINGS_PAGE_2",
+    "MENU_SETTINGS_TOPICS",
+    "MENU_SETTINGS_SCHEDULE",
+    "MENU_SETTINGS_PUBLICATION",
+    "MENU_SETTINGS_LINKS",
     "MENU_SETTINGS_LENGTH",
     "MENU_SETTINGS_STYLE",
     "MENU_SETTINGS_PERSONA",
@@ -447,6 +535,10 @@ __all__ = [
     "settings_text",
     "channel_text",
     "post_length_label",
+    "format_interval",
+    "quiet_label",
+    "links_label",
+    "topics_label",
     "role_label",
     "mode_label",
     "status_label",

@@ -101,7 +101,6 @@ async def _start_settings(
         topics = await repos.get_active_topics(session)
         active_codes = {topic.code for topic in topics}
         raw_codes = await repos.get_channel_topic_codes(session, channel_id)
-        channel_settings = await repos.get_channel_settings(session, channel_id)
         selected_codes = []
         for code in raw_codes:
             resolved = repos.resolve_topic_code(code)
@@ -109,61 +108,18 @@ async def _start_settings(
                 selected_codes.append(resolved)
         if "all" in selected_codes:
             selected_codes = ["all"]
-        collect_interval_sec = (
-            (channel_settings.collect_interval_sec or 120)
-            if channel_settings is not None
-            else 120
-        )
-        generate_interval_sec = (
-            (channel_settings.generate_interval_sec or 900)
-            if channel_settings is not None
-            else 900
-        )
-        generate_batch_size = (
-            (channel_settings.generate_batch_size or 5)
-            if channel_settings is not None
-            else 5
-        )
-        quiet_enabled = (
-            channel_settings.quiet_enabled
-            if channel_settings is not None
-            else 0
-        )
-        quiet_from = (
-            channel_settings.quiet_from.isoformat()
-            if channel_settings is not None
-            and channel_settings.quiet_from is not None
-            else None
-        )
-        quiet_to = (
-            channel_settings.quiet_to.isoformat()
-            if channel_settings is not None
-            and channel_settings.quiet_to is not None
-            else None
-        )
         await session.commit()
 
     await state.update_data(
         channel_id=channel_id,
         channel_label=channel_label,
         topics=selected_codes,
-        collect_interval_sec=collect_interval_sec,
-        generate_interval_sec=generate_interval_sec,
-        generate_batch_size=generate_batch_size,
-        quiet_enabled=quiet_enabled,
-        quiet_from=quiet_from,
-        quiet_to=quiet_to,
-        show_source_links=(
-            channel_settings.show_source_links
-            if channel_settings is not None
-            else 0
-        ),
     )
 
     await message.answer(
         menu_ui.wizard_text(
             channel_label,
-            "<b>Шаг 1.</b> Выбери темы (можно несколько):",
+            "<b>Рубрики.</b> Выбери темы (можно несколько):",
         ),
         reply_markup=topics_keyboard(
             selected_codes=set(selected_codes),
@@ -404,7 +360,7 @@ async def process_channel_username(
     await message.answer(
         "✅ <b>Канал подключён</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
-        "Канал выбран текущим. Теперь настроим темы и расписание.",
+        "Канал выбран текущим. Теперь настроим рубрики.",
         parse_mode="HTML",
     )
     await _start_settings(message, state, channel_id, channel_label)
@@ -1123,7 +1079,7 @@ async def cmd_status(message: types.Message) -> None:
                 f"{menu_ui.format_bullet('Группировка', last_grouped)}\n\n"
                 "<b>Контент</b>\n"
                 f"{menu_ui.format_bullet('Длина', menu_ui.post_length_label(channel_settings))}\n"
-                f"{menu_ui.format_bullet('Стиль', style_label)}\n"
+                f"{menu_ui.format_bullet('Структура', style_label)}\n"
                 f"{menu_ui.format_bullet('Персона', persona_label)}\n"
                 f"{menu_ui.format_bullet('Эмоции', emotion_label)}\n"
                 f"{menu_ui.format_bullet('Ссылки на источники', links_label)}\n\n"

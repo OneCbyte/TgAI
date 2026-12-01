@@ -18,6 +18,18 @@ WIZARD_BACK_BATCH = "wizard:back:batch"
 WIZARD_BACK_MODE = "wizard:back:mode"
 WIZARD_BACK_QUIET = "wizard:back:quiet"
 
+SCHEDULE_QUIET = "schedule:quiet"
+SCHEDULE_COLLECT = "schedule:collect"
+SCHEDULE_GENERATE = "schedule:generate"
+SCHEDULE_BACK = "schedule:back"
+
+PUBLICATION_MODE_PREFIX = "pub:mode:"
+PUBLICATION_BATCH = "pub:batch"
+PUBLICATION_BATCH_PREFIX = "pub:batch:"
+PUBLICATION_BACK = "pub:back"
+
+SOURCE_LINKS_SET_PREFIX = "slinks:set:"
+
 
 def menu_exit_button() -> InlineKeyboardButton:
     return InlineKeyboardButton(text="✖️ Выход", callback_data=EXIT_CALLBACK)
@@ -190,6 +202,30 @@ def mode_keyboard(back_callback: str | None = None) -> InlineKeyboardMarkup:
     return _with_back(rows, back_callback=back_callback)
 
 
+def schedule_keyboard(
+    back_callback: str | None = "menu:settings",
+) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text="☀️ Тихие часы",
+                callback_data=SCHEDULE_QUIET,
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🕒 Сбор новостей",
+                callback_data=SCHEDULE_COLLECT,
+            ),
+            InlineKeyboardButton(
+                text="✍️ Генерация постов",
+                callback_data=SCHEDULE_GENERATE,
+            ),
+        ],
+    ]
+    return _with_back(rows, back_callback=back_callback)
+
+
 def quiet_keyboard(
     current: str | None = None,
     back_callback: str | None = None,
@@ -224,7 +260,7 @@ def quiet_keyboard(
         ],
         [
             InlineKeyboardButton(
-                text="Далее ➡️",
+                text="Готово ➡️",
                 callback_data="quiet:done",
             )
         ],
@@ -236,23 +272,64 @@ def source_links_keyboard(
     show_source_links: int,
     back_callback: str | None = None,
 ) -> InlineKeyboardMarkup:
-    toggle_text = (
-        "❌ Не показывать"
-        if show_source_links
-        else "✅ Показывать"
-    )
+    def label(text: str, value: int) -> str:
+        return ("✅ " if bool(show_source_links) == bool(value) else "") + text
+
     rows = [
         [
             InlineKeyboardButton(
-                text=toggle_text,
-                callback_data="slinks:toggle",
+                text=label("Показывать", 1),
+                callback_data=f"{SOURCE_LINKS_SET_PREFIX}1",
             ),
             InlineKeyboardButton(
-                text="Готово ➡️",
-                callback_data="slinks:done",
+                text=label("Не показывать", 0),
+                callback_data=f"{SOURCE_LINKS_SET_PREFIX}0",
             ),
         ]
     ]
+    return _with_back(rows, back_callback=back_callback)
+
+
+def publication_keyboard(
+    current_mode: str,
+    back_callback: str | None = "menu:settings",
+) -> InlineKeyboardMarkup:
+    def label(text: str, value: str) -> str:
+        return ("✅ " if current_mode == value else "") + text
+
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=label("🟢 Ручной", "manual"),
+                callback_data=f"{PUBLICATION_MODE_PREFIX}manual",
+            ),
+            InlineKeyboardButton(
+                text=label("⚡ Авто", "auto"),
+                callback_data=f"{PUBLICATION_MODE_PREFIX}auto",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text="📦 Сколько черновиков за цикл",
+                callback_data=PUBLICATION_BATCH,
+            )
+        ],
+    ]
+    return _with_back(rows, back_callback=back_callback)
+
+
+def publication_batch_keyboard(
+    current: int,
+    back_callback: str | None = PUBLICATION_BACK,
+) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(
+            text=("✅ " if value == current else " ") + str(value),
+            callback_data=f"{PUBLICATION_BATCH_PREFIX}{value}",
+        )
+        for value in range(1, 6)
+    ]
+    rows = _grid(buttons, 3)
     return _with_back(rows, back_callback=back_callback)
 
 
@@ -348,7 +425,7 @@ def _choice_rows(prefix: str, current: str, options: list[tuple[str, str]]):
 def length_keyboard(
     current: str,
     has_custom: bool,
-    back_callback: str | None = "menu:settings",
+    back_callback: str | None = "menu:settings:page2",
 ) -> InlineKeyboardMarkup:
     rows = _choice_rows(
         "length",
@@ -376,7 +453,7 @@ def prompt_blocks_keyboard(
     kind: str,
     blocks: list,
     selected_block,
-    back_callback: str | None = "menu:settings",
+    back_callback: str | None = "menu:settings:page2",
 ) -> InlineKeyboardMarkup:
     selected_id = selected_block.id if selected_block is not None else None
     rows = [

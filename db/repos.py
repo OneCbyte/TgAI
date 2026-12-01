@@ -460,6 +460,33 @@ async def list_owner_chat_ids(session: AsyncSession) -> list[int]:
     return list(result.all())
 
 
+async def list_notification_recipients(
+    session: AsyncSession,
+) -> tuple[list[m.Client], int]:
+    """Return every reachable client once, with the duplicate count.
+
+    System notifications go to all users, regardless of channel roles.
+    """
+    result = await session.scalars(
+        select(m.Client)
+        .where(
+            m.Client.tg_chat_id.is_not(None),
+            m.Client.is_bot_blocked == 0,
+        )
+        .order_by(m.Client.id)
+    )
+    recipients: list[m.Client] = []
+    seen_chat_ids: set[int] = set()
+    skipped = 0
+    for client in result.all():
+        if client.tg_chat_id in seen_chat_ids:
+            skipped += 1
+            continue
+        seen_chat_ids.add(client.tg_chat_id)
+        recipients.append(client)
+    return recipients, skipped
+
+
 async def count_pending_invite_uses(
     session: AsyncSession,
     channel_id: int,
@@ -879,6 +906,19 @@ async def get_channel_topic_codes(
 ) -> list[str]:
     result = await session.scalars(
         select(m.Topic.code)
+        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.Topic.id)
+        .where(m.ChannelTopic.channel_id == channel_id)
+        .order_by(m.Topic.sort_order, m.Topic.code)
+    )
+    return list(result.all())
+
+
+async def get_channel_topics(
+    session: AsyncSession,
+    channel_id: int,
+) -> list[m.Topic]:
+    result = await session.scalars(
+        select(m.Topic)
         .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.Topic.id)
         .where(m.ChannelTopic.channel_id == channel_id)
         .order_by(m.Topic.sort_order, m.Topic.code)
@@ -1685,6 +1725,26 @@ async def delete_expired_notification_log(session: AsyncSession) -> int:
         delete(m.NotificationLog).where(m.NotificationLog.created_at < cutoff)
     )
     return result.rowcount or 0
+
+
+def add_notification_log(
+    session: AsyncSession,
+    *,
+    client_id: int,
+    kind: str,
+    payload: dict | list | None = None,
+    channel_id: int | None = None,
+    created_at: datetime | None = None,
+) -> None:
+    session.add(
+        m.NotificationLog(
+            client_id=client_id,
+            channel_id=channel_id,
+            kind=kind,
+            payload=payload,
+            created_at=created_at or utcnow(),
+        )
+    )
 
 
 async def delete_expired_image_cache(session: AsyncSession) -> int:
@@ -2706,6 +2766,7 @@ __all__ = [
     "create_invite",
     "consume_invite",
     "list_members",
+    "list_notification_recipients",
     "list_owner_chat_ids",
     "list_publication_notification_chats",
     "count_pending_invite_uses",
@@ -2725,6 +2786,7 @@ __all__ = [
     "set_channel_topics",
     "TopicSelectionError",
     "get_channel_topic_codes",
+    "get_channel_topics",
     "get_channel_primary_topic",
     "get_topic_by_code",
     "get_active_topics",
@@ -2765,6 +2827,7 @@ __all__ = [
     "delete_expired_news_seen",
     "delete_expired_grouped_news_buffer",
     "delete_expired_notification_log",
+    "add_notification_log",
     "delete_expired_image_cache",
     "get_expired_grouped_news",
     "get_group_consumption_channel_ids",
