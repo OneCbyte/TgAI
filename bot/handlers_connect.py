@@ -12,9 +12,7 @@ from bot import menu as menu_ui
 from bot.deps import session_factory
 from bot.keyboards import (
     active_channel_keyboard,
-    back_exit_keyboard,
     menu_back_keyboard,
-    menu_exit_button,
     notification_settings_keyboard,
     topics_keyboard,
 )
@@ -84,11 +82,10 @@ def _unlink_keyboard(channels: list) -> types.InlineKeyboardMarkup:
         [
             types.InlineKeyboardButton(
                 text="← Назад",
-                callback_data="menu:cabinet",
+                callback_data="menu:channel",
             )
         ]
     )
-    rows.append([menu_exit_button()])
     return types.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -295,7 +292,7 @@ async def cmd_connect(
         f"Добавь {bot_label} администратором канала с правом публикации "
         "сообщений.\n\n"
         f"{menu_ui.format_hint('Затем пришли @username ПУБЛИЧНОГО канала.')}",
-        reply_markup=back_exit_keyboard("menu:cabinet"),
+        reply_markup=menu_back_keyboard("menu:cabinet"),
         parse_mode="HTML",
     )
 
@@ -730,7 +727,7 @@ async def select_channel_to_unlink(
         f"(<code>{html.escape(channel.username)}</code>) или публичную "
         "ссылку <code>t.me/...</code>.\n\n"
         f"{menu_ui.format_hint('Если username не совпадёт, сценарий завершится — запустите /unlink заново.')}",
-        reply_markup=back_exit_keyboard("menu:cabinet"),
+        reply_markup=menu_back_keyboard("menu:channel"),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -1033,7 +1030,6 @@ async def cmd_status(message: types.Message) -> None:
                 else 5
             )
             drafts_limit = channel_settings.drafts_limit if channel_settings else 50
-            post_style = channel_settings.post_style if channel_settings else "news"
             prompt_selection = await repos.get_channel_prompt_selection(
                 session,
                 channel.id,
@@ -1042,7 +1038,7 @@ async def cmd_status(message: types.Message) -> None:
             style_label = (
                 html.escape(style_block.title)
                 if style_block is not None
-                else menu_ui.STYLE_LABELS.get(post_style, post_style)
+                else "не выбран"
             )
             persona_block = prompt_selection["persona"]
             persona_label = (

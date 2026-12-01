@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config import settings
 from db import repos
 from db.models import Source, Topic
-from scripts.seed_prompt_blocks import seed_and_backfill
+from scripts.seed_prompt_blocks import seed_prompt_blocks
 
 
 SOURCES = [
@@ -181,7 +181,7 @@ async def main() -> None:
                 topics_created = await seed_topics(session)
                 mappings_created = await seed_source_topic_rubrics(session)
                 preset_channels_created = await seed_preset_stub(session)
-                prompt_blocks_changed = await seed_and_backfill(session)
+                prompt_blocks_changed = await seed_prompt_blocks(session)
 
         total_created = (
             sources_created

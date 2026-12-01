@@ -108,9 +108,26 @@ alembic upgrade head
 python -m scripts.seed_data
 ```
 
-Текущая голова миграций: `c3e5f7a9b1d2`.
+Текущая голова миграций: `f5b8c2d3a4e6`.
 
-`seed_data` идемпотентен: создаёт 3 источника, 13 тем (9 рубрик Lenta + «Все рубрики» + алиасы `security`/`economy`/`tech`), 10 маппингов `source_topic_rubrics` (Lenta `bloc` 0–9) и системные блоки `prompt_blocks` для стиля, персоны и эмоций. Старые кастомные `post_style_prompt`/`post_emotion_prompt` бэкфилятся в кастомные блоки. Новые топики и источники подключаются функциями `db.repos.create_topic` и `upsert_source_topic`.
+`seed_data` идемпотентен: создаёт 3 источника, 13 тем (9 рубрик Lenta + «Все рубрики» + алиасы `security`/`economy`/`tech`), 10 маппингов `source_topic_rubrics` (Lenta `bloc` 0–9) и системные блоки `prompt_blocks` для стиля, персоны и эмоций. Новые топики и источники подключаются функциями `db.repos.create_topic` и `upsert_source_topic`.
+
+При обновлении существующей БД до `f5b8c2d3a4e6` сначала перенесите legacy-настройки в блоки, остановив бота и воркер:
+
+```powershell
+python -m scripts.migrate_legacy_prompts --dry-run
+python -m scripts.migrate_legacy_prompts
+alembic upgrade head
+```
+
+После миграции колонок `post_style`, `post_style_prompt`, `post_emotion`,
+`post_emotion_prompt` больше нет.
+
+Для старых новостей с пустым `body`:
+
+```powershell
+python -m scripts.backfill_news_bodies --limit 200
+```
 
 Для проверки сбора воркером создайте тестового клиента, канал и подписки:
 
@@ -148,11 +165,11 @@ arq worker.main.WorkerSettings
 
 Воркер запускает сбор при старте и далее каждые 30 секунд; генератор каналов проверяется в секунды 15 и 45; TTL-очистка выполняется раз в час; восстановление зависших публикаций (`sending` старше 15 минут) — каждые 5 минут. На канал действует Redis-lock, чтобы цикл генерации не выполнялся параллельно. Тихие часы учитываются в генерации по часовому поясу владельца (`clients.timezone`). В manual-режиме за цикл создаётся до `generate_batch_size` черновиков (по умолчанию 5), в auto — всегда один; порядок выбора групп — FIFO. Минимальный интервал сбора и генерации — 120 секунд, максимальный — 86400 секунд (24 часа); у обоих есть пресеты 2/5/15/30 минут и свой вариант.
 
-При `USE_STUBS=1` для сбора используется `DevSplit` с `LentaParser` (async, `type=1`, ретраи, пагинация) и fallback-схемой «одна новость — одна `grouped_news`». При создании группы источник копируется в `grouped_news_sources` (`title`, `body`, `url`).
+При `USE_STUBS=1` для сбора используется `DevSplit` с `LentaParser` (async, `type=1`, ретраи, пагинация) и fallback-схемой «одна новость — одна `grouped_news`». Если поисковый API не отдал полный текст, парсер дозагружает страницу статьи и извлекает абзацы `topic-body__content-text`. При создании группы источник копируется в `grouped_news_sources` (`title`, `body`, `url`).
 
 При `USE_STUBS=0` используется `GroupingSplitter`: группировка по заголовку и `snippet` через DeepSeek, полная и инкрементальная. Для существующих групп передаются заголовки за 24 часа; новые источники добавляются в `grouped_news_sources`. Сбор при этом не меняется: `GroupingSplitter` наследует `collect` у `DevSplit`, отличие только в `cluster`.
 
-Генерация использует настройки `/length`, `/style`, `/persona`, `/emotions` и `grouped_news` со всеми источниками: `topic`, `grouped_news.title`, `source_name`, `source_title`, полный `body` с лимитами 8 000/32 000 символов. System prompt собирается из `prompts/base_prompt.txt` и блоков `prompt_blocks` (стиль + персона + эмоции + лимит длины); тексты блоков загружаются seed-скриптом из `prompts/Style|Persona|Emotion`. `drafts.generation_meta` хранит коды/версии блоков, модель и `max_chars`. В manual-режиме за цикл обрабатывается до `generate_batch_size` групп (по умолчанию 5), в auto — одна; группы выбираются FIFO. При `USE_STUBS=1` работает `MockLLMClient`, при `USE_STUBS=0` — DeepSeek. Публикация — отдельная ARQ-задача с кэшем `image_cache` (URL → `tg_file_id`).
+Генерация использует настройки `/length`, `/style`, `/persona`, `/emotions` и `grouped_news` со всеми источниками: `topic`, `grouped_news.title`, `source_title`, полный `body` с лимитами 8 000/32 000 символов. Имя издания и URL в промпт не передаются: ссылку добавляет публикация через `show_source_links`. System prompt собирается из `prompts/base_prompt.txt` и блоков `prompt_blocks` (стиль + персона + эмоции + лимит длины); тексты блоков загружаются seed-скриптом из `prompts/Style|Persona|Emotion`. `drafts.generation_meta` хранит коды/версии блоков, модель и `max_chars`, без legacy-полей. В manual-режиме за цикл обрабатывается до `generate_batch_size` групп (по умолчанию 5), в auto — одна; группы выбираются FIFO. При `USE_STUBS=1` работает `MockLLMClient`, при `USE_STUBS=0` — DeepSeek. Публикация — отдельная ARQ-задача с кэшем `image_cache` (URL → `tg_file_id`).
 
 ### Пользовательские сценарии
 
@@ -228,7 +245,7 @@ python -m pytest tests -q
 python -m pip install pytest pytest-asyncio
 ```
 
-Тесты не ходят в реальный Telegram/Lenta/DeepSeek: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **256 passed**.
+Тесты не ходят в реальный Telegram/Lenta/DeepSeek: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **261 passed**.
 
 Дополнительные проверки:
 

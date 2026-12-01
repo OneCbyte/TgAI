@@ -7,7 +7,6 @@ from scripts.seed_prompt_blocks import (
     PROMPT_BLOCK_DEFINITIONS,
     SYSTEM_PROMPT_BLOCKS,
     _load_prompt_file,
-    seed_and_backfill,
     seed_prompt_blocks,
 )
 
@@ -178,12 +177,6 @@ async def test_seed_removes_legacy_kids_tv_blocks(
         )
         session.add_all([legacy_style, legacy_persona])
         await session.flush()
-        await repos.save_settings(
-            session,
-            channel.id,
-            post_style="news",
-        )
-
         settings = await session.get(m.ChannelSetting, channel.id)
         settings.style_block_id = legacy_style.id
         settings.persona_block_id = legacy_persona.id
@@ -241,40 +234,6 @@ async def test_prompt_block_delete_falls_back_to_system(
         )
     assert selection["style"] is not None
     assert selection["style"].code == "news"
-
-
-@pytest.mark.asyncio
-async def test_seed_backfills_legacy_custom_prompts(
-    session_factory,
-    make_channel,
-):
-    async with session_factory() as session:
-        channel = await make_channel(
-            session,
-            tg_user_id=980003,
-            tg_channel_id=-100980000003,
-        )
-        await repos.save_settings(
-            session,
-            channel.id,
-            post_style="custom",
-            post_style_prompt="LEGACY STYLE",
-            post_emotion="custom",
-            post_emotion_prompt="LEGACY TONE",
-        )
-        await session.commit()
-
-        await seed_and_backfill(session)
-        await session.commit()
-
-        selection = await repos.get_channel_prompt_selection(
-            session,
-            channel.id,
-        )
-    assert selection["style"] is not None
-    assert selection["style"].body == "LEGACY STYLE"
-    assert selection["emotion"] is not None
-    assert selection["emotion"].body == "LEGACY TONE"
 
 
 @pytest.mark.asyncio

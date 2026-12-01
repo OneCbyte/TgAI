@@ -33,7 +33,7 @@ def _grid(
     ]
 
 
-def _with_exit(
+def _with_back(
     rows,
     *,
     back_callback: str | None = None,
@@ -47,7 +47,6 @@ def _with_exit(
                 )
             ]
         )
-    rows.append([menu_exit_button()])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -60,10 +59,6 @@ def menu_back_keyboard(
             [InlineKeyboardButton(text=label, callback_data=callback_data)]
         ]
     )
-
-
-def exit_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[menu_exit_button()]])
 
 
 def topics_keyboard(
@@ -93,7 +88,7 @@ def topics_keyboard(
     rows.append(
         [InlineKeyboardButton(text="Готово ➡️", callback_data="topics:done")]
     )
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def _interval_keyboard(
@@ -134,7 +129,7 @@ def _interval_keyboard(
             )
         ]
     )
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def collect_interval_keyboard(
@@ -174,7 +169,7 @@ def generate_batch_keyboard(
     rows.append(
         [InlineKeyboardButton(text="Далее ➡️", callback_data="gbatch:done")]
     )
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def mode_keyboard(back_callback: str | None = None) -> InlineKeyboardMarkup:
@@ -192,7 +187,7 @@ def mode_keyboard(back_callback: str | None = None) -> InlineKeyboardMarkup:
             )
         ],
     ]
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def quiet_keyboard(
@@ -234,7 +229,7 @@ def quiet_keyboard(
             )
         ],
     ]
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def source_links_keyboard(
@@ -258,11 +253,7 @@ def source_links_keyboard(
             ),
         ]
     ]
-    return _with_exit(rows, back_callback=back_callback)
-
-
-def back_exit_keyboard(back_callback: str) -> InlineKeyboardMarkup:
-    return _with_exit([], back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def active_channel_keyboard(
@@ -283,7 +274,7 @@ def active_channel_keyboard(
                 )
             ]
         )
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def notification_settings_keyboard(
@@ -308,7 +299,7 @@ def notification_settings_keyboard(
             )
         ],
     ]
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def new_post_composition_keyboard() -> InlineKeyboardMarkup:
@@ -378,7 +369,7 @@ def length_keyboard(
                 )
             ]
         )
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)
 
 
 def prompt_blocks_keyboard(
@@ -422,4 +413,4 @@ def prompt_blocks_keyboard(
             )
         ]
     )
-    return _with_exit(rows, back_callback=back_callback)
+    return _with_back(rows, back_callback=back_callback)

@@ -6,10 +6,15 @@ from aiogram.fsm.context import FSMContext
 
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
-from bot.keyboards import back_exit_keyboard, prompt_blocks_keyboard
-from bot.render import utf16_len
+from bot.keyboards import menu_back_keyboard, prompt_blocks_keyboard
+from bot.render import trim_plain, utf16_len
 from bot.states import ContentStates
 from db import repos
+from gen.generate import (
+    PromptBuildError,
+    build_system_prompt,
+    resolve_max_chars,
+)
 
 
 router = Router()
@@ -154,7 +159,7 @@ async def handle_prompt_block(
         await callback.message.answer(
             "Пришли название своего варианта "
             f"(до {_title_max(kind)} символов):",
-            reply_markup=back_exit_keyboard(_block_back_callback(kind)),
+            reply_markup=menu_back_keyboard(_block_back_callback(kind)),
         )
         await callback.answer()
         return
@@ -216,19 +221,6 @@ async def _delete_custom(
                 "news",
             )
             default_id = default.id if default is not None else None
-            await repos.save_settings(
-                session,
-                channel_id,
-                post_style="news",
-                clear_post_style_prompt=True,
-            )
-        elif kind == "emotion":
-            await repos.save_settings(
-                session,
-                channel_id,
-                post_emotion="neutral",
-                clear_post_emotion_prompt=True,
-            )
         await repos.set_channel_prompt_block(
             session,
             channel_id,
@@ -253,7 +245,7 @@ async def receive_block_title(
     if not title or len(title) > title_max:
         await message.answer(
             f"Нужно название от 1 до {title_max} символов.",
-            reply_markup=back_exit_keyboard(_block_back_callback(kind)),
+            reply_markup=menu_back_keyboard(_block_back_callback(kind)),
         )
         return
     await state.update_data(block_title=title)
@@ -261,7 +253,7 @@ async def receive_block_title(
     await message.answer(
         "Теперь пришли текст промпта "
         f"(до {PROMPT_MAX} символов):",
-        reply_markup=back_exit_keyboard(_block_back_callback(kind)),
+        reply_markup=menu_back_keyboard(_block_back_callback(kind)),
     )
 
 
@@ -276,7 +268,7 @@ async def receive_block_body(
     if not body or len(body) > PROMPT_MAX:
         await message.answer(
             f"Нужен текст от 1 до {PROMPT_MAX} символов.",
-            reply_markup=back_exit_keyboard(_block_back_callback(kind)),
+            reply_markup=menu_back_keyboard(_block_back_callback(kind)),
         )
         return
 
@@ -334,22 +326,12 @@ async def receive_block_body(
 
 
 def _preview_sections(selection: dict) -> list[tuple[str, str, str, str]]:
-    settings = selection["settings"]
     sections: list[tuple[str, str, str, str]] = []
 
     style_block = selection["style"]
     if style_block is not None and not style_block.is_system:
         sections.append(
             ("🎨", "Оформление", style_block.title, style_block.body)
-        )
-    elif (
-        style_block is None
-        and settings is not None
-        and settings.post_style == "custom"
-        and settings.post_style_prompt
-    ):
-        sections.append(
-            ("🎨", "Оформление", "Свой стиль", settings.post_style_prompt)
         )
 
     persona_block = selection["persona"]
@@ -366,20 +348,6 @@ def _preview_sections(selection: dict) -> list[tuple[str, str, str, str]]:
                 "Эмоциональный тон",
                 emotion_block.title,
                 emotion_block.body,
-            )
-        )
-    elif (
-        emotion_block is None
-        and settings is not None
-        and settings.post_emotion == "custom"
-        and settings.post_emotion_prompt
-    ):
-        sections.append(
-            (
-                "🎭",
-                "Эмоциональный тон",
-                "Свой тон",
-                settings.post_emotion_prompt,
             )
         )
 
@@ -471,6 +439,53 @@ async def _send_preview(
 
     await callback.message.answer(text, parse_mode="HTML")
     await callback.answer()
+
+
+async def show_system_prompt(
+    message: types.Message,
+    channel,
+    selection: dict,
+    settings_row,
+) -> None:
+    style_block = selection["style"]
+    persona_block = selection["persona"]
+    emotion_block = selection["emotion"]
+    max_chars = resolve_max_chars(
+        settings_row.post_length if settings_row else "medium",
+        settings_row.post_length_custom if settings_row else None,
+    )
+    try:
+        system_prompt = build_system_prompt(
+            "",
+            style_prompt=(
+                style_block.body if style_block is not None else None
+            ),
+            persona_prompt=(
+                persona_block.body if persona_block is not None else None
+            ),
+            emotion_prompt=(
+                emotion_block.body if emotion_block is not None else None
+            ),
+            max_chars=max_chars,
+        )
+    except PromptBuildError as exc:
+        await message.answer(
+            f"Не удалось собрать системный промпт: {exc}",
+            reply_markup=menu_back_keyboard("menu:settings"),
+        )
+        return
+
+    text = (
+        "🧩 <b>Системный промпт</b>\n"
+        f"<i>«{html.escape(channel_label(channel))}»</i>\n\n"
+        f"<blockquote>{html.escape(trim_plain(system_prompt, 3900))}"
+        "</blockquote>"
+    )
+    await message.answer(
+        text,
+        reply_markup=menu_back_keyboard("menu:settings"),
+        parse_mode="HTML",
+    )
 
 
 __all__ = ["router"]

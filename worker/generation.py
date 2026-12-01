@@ -202,28 +202,18 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                     llm_client,
                     post_length=info.get("post_length", "medium"),
                     post_length_custom=info.get("post_length_custom"),
-                    post_style=(
-                        "custom" if style_block is not None
-                        else info.get("post_style", "news")
+                    style_prompt=(
+                        style_block.body if style_block is not None else None
                     ),
-                    post_style_prompt=(
-                        style_block.body
-                        if style_block is not None
-                        else info.get("post_style_prompt")
-                    ),
-                    post_persona_prompt=(
+                    persona_prompt=(
                         persona_block.body
                         if persona_block is not None
                         else None
                     ),
-                    post_emotion=(
-                        "custom" if emotion_block is not None
-                        else info.get("post_emotion", "neutral")
-                    ),
-                    post_emotion_prompt=(
+                    emotion_prompt=(
                         emotion_block.body
                         if emotion_block is not None
-                        else info.get("post_emotion_prompt")
+                        else None
                     ),
                 )
             except Exception as exc:
@@ -250,11 +240,9 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                 if not isinstance(model, str):
                     model = None
                 generation_meta = {
-                    "style": _block_meta(style_block)
-                    or {"legacy": info.get("post_style", "news")},
+                    "style": _block_meta(style_block),
                     "persona": _block_meta(persona_block),
-                    "emotion": _block_meta(emotion_block)
-                    or {"legacy": info.get("post_emotion", "neutral")},
+                    "emotion": _block_meta(emotion_block),
                     "max_chars": max_chars,
                     "model": model,
                     "source_count": len(sources),

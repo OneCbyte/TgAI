@@ -194,6 +194,8 @@ async def test_generate_for_channel_auto_creates_approved_draft(
     assert "Group title" in user_message
     assert "Source title" in user_message
     assert "Source body" in user_message
+    assert "Lenta.ru" not in user_message
+    assert "https://example.test/news" not in user_message
     redis.enqueue_job.assert_awaited_once_with("publish_draft", ANY)
     draft_id = redis.enqueue_job.await_args.args[1]
     async with session_factory() as session:
@@ -202,7 +204,7 @@ async def test_generate_for_channel_auto_creates_approved_draft(
         {"source_name": "Lenta.ru", "url": "https://example.test/news"}
     ]
     assert draft.generation_meta["style"]["code"] == "news"
-    assert draft.generation_meta["emotion"] == {"legacy": "neutral"}
+    assert draft.generation_meta["emotion"] is None
 
 
 @pytest.mark.asyncio

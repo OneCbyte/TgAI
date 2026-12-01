@@ -130,6 +130,29 @@ async def test_two_minute_generation_interval_and_batch_size(
 
 
 @pytest.mark.asyncio
+async def test_news_upsert_fills_missing_body(session_factory):
+    item = NewsItem(
+        source_code=NewsSource.LENTA,
+        external_id="fill-body-1",
+        topic_code="russia",
+        title="Fill body",
+        fetched_at=utcnow(),
+    )
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item)
+        item.body = "FULL ARTICLE BODY"
+        item.snippet = "Lead"
+        assert not await repos.upsert_news_item(session, item)
+        await session.commit()
+        stored = await session.scalar(
+            select(m.NewsItem.body).where(
+                m.NewsItem.external_id == "fill-body-1"
+            )
+        )
+    assert stored == "FULL ARTICLE BODY"
+
+
+@pytest.mark.asyncio
 async def test_collection_interval_requires_at_least_two_minutes(
     session_factory,
     make_channel,

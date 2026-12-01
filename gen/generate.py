@@ -16,24 +16,6 @@ MAX_SYSTEM_CHARS = 12000
 class PromptBuildError(ValueError):
     pass
 
-STYLE_INSTRUCTIONS = {
-    "news": "Пиши строго новостным стилем: только факты, без оценок и эмоций.",
-    "digest": (
-        "Сначала название темы, затем объясни простыми словами, как другу, "
-        "что произошло."
-    ),
-    "mixed": (
-        "Напиши новость, а в конце добавь короткий эмоциональный комментарий."
-    ),
-}
-EMOTION_INSTRUCTIONS = {
-    "neutral": "",
-    "aggressive": "Тон резкий, агрессивный.",
-    "melancholic": "Тон меланхоличный, грустный.",
-    "cheerful": "Тон весёлый, оптимистичный.",
-}
-
-
 def load_base_prompt() -> str:
     prompt_path = PROMPTS_DIR / "base_prompt.txt"
     return prompt_path.read_text(encoding="utf-8").strip()
@@ -96,28 +78,18 @@ def resolve_max_chars(
 def build_system_prompt(
     base: str,
     *,
-    post_style: str,
-    post_style_prompt: str | None,
-    post_persona_prompt: str | None = None,
-    post_emotion: str,
-    post_emotion_prompt: str | None,
+    style_prompt: str | None,
+    persona_prompt: str | None = None,
+    emotion_prompt: str | None = None,
     max_chars: int,
 ) -> str:
     parts = [base.strip()]
-    if post_style == "custom" and post_style_prompt:
-        parts.append(post_style_prompt.strip())
-    else:
-        parts.append(STYLE_INSTRUCTIONS.get(post_style, STYLE_INSTRUCTIONS["news"]))
-
-    if post_persona_prompt:
-        parts.append(post_persona_prompt.strip())
-
-    if post_emotion == "custom" and post_emotion_prompt:
-        parts.append(post_emotion_prompt.strip())
-    else:
-        emotion = EMOTION_INSTRUCTIONS.get(post_emotion, "")
-        if emotion:
-            parts.append(emotion)
+    if style_prompt:
+        parts.append(f"Стиль и структура:\n{style_prompt.strip()}")
+    if persona_prompt:
+        parts.append(f"Образ автора:\n{persona_prompt.strip()}")
+    if emotion_prompt:
+        parts.append(f"Эмоциональный тон:\n{emotion_prompt.strip()}")
 
     parts.append(f"Уложись в {max_chars} символов.")
     prompt = "\n".join(part for part in parts if part)
@@ -138,20 +110,17 @@ async def generate_post_from_group(
     *,
     post_length: str = "medium",
     post_length_custom: int | None = None,
-    post_style: str = "news",
-    post_style_prompt: str | None = None,
-    post_persona_prompt: str | None = None,
-    post_emotion: str = "neutral",
-    post_emotion_prompt: str | None = None,
+    style_prompt: str | None = None,
+    persona_prompt: str | None = None,
+    emotion_prompt: str | None = None,
 ) -> str:
     prompt = load_prompt(prompt_id)
     source_blocks: list[str] = []
-    for source in sources:
+    for index, source in enumerate(sources, start=1):
         body = source.body or source.title or ""
         body = trim_utf16(body, MAX_SOURCE_CHARS)
         source_blocks.append(
-            "Источник: "
-            f"{source.source_name}\n"
+            f"Источник {index}\n"
             f"Заголовок источника: {source.title}\n"
             f"Текст:\n{body or '[текст отсутствует]'}"
         )
@@ -167,11 +136,9 @@ async def generate_post_from_group(
     max_chars = resolve_max_chars(post_length, post_length_custom)
     system_content = build_system_prompt(
         prompt.get("system", ""),
-        post_style=post_style,
-        post_style_prompt=post_style_prompt,
-        post_persona_prompt=post_persona_prompt,
-        post_emotion=post_emotion,
-        post_emotion_prompt=post_emotion_prompt,
+        style_prompt=style_prompt,
+        persona_prompt=persona_prompt,
+        emotion_prompt=emotion_prompt,
         max_chars=max_chars,
     )
     messages = [
@@ -190,10 +157,9 @@ async def generate_post(
     *,
     post_length: str = "medium",
     post_length_custom: int | None = None,
-    post_style: str = "news",
-    post_style_prompt: str | None = None,
-    post_emotion: str = "neutral",
-    post_emotion_prompt: str | None = None,
+    style_prompt: str | None = None,
+    persona_prompt: str | None = None,
+    emotion_prompt: str | None = None,
 ) -> str:
     prompt = load_prompt(prompt_id)
     summary = getattr(cluster, "title", None) or getattr(cluster, "summary", "") or ""
@@ -203,10 +169,9 @@ async def generate_post(
     max_chars = resolve_max_chars(post_length, post_length_custom)
     system_content = build_system_prompt(
         prompt.get("system", ""),
-        post_style=post_style,
-        post_style_prompt=post_style_prompt,
-        post_emotion=post_emotion,
-        post_emotion_prompt=post_emotion_prompt,
+        style_prompt=style_prompt,
+        persona_prompt=persona_prompt,
+        emotion_prompt=emotion_prompt,
         max_chars=max_chars,
     )
     messages = [

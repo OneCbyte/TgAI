@@ -18,7 +18,6 @@ MENU_CABINET_LIST = "menu:cabinet:list"
 MENU_CABINET_MEMBERS = "menu:cabinet:members"
 MENU_CABINET_NOTIFICATIONS = "menu:cabinet:notifications"
 MENU_CABINET_INVITE = "menu:cabinet:invite"
-MENU_CABINET_LEAVE = "menu:cabinet:leave"
 
 MENU_SETTINGS_WIZARD = "menu:settings:wizard"
 MENU_SETTINGS_LENGTH = "menu:settings:length"
@@ -26,11 +25,12 @@ MENU_SETTINGS_STYLE = "menu:settings:style"
 MENU_SETTINGS_PERSONA = "menu:settings:persona"
 MENU_SETTINGS_EMOTIONS = "menu:settings:emotions"
 MENU_SETTINGS_SLEEP = "menu:settings:sleep"
-MENU_SETTINGS_UNLINK = "menu:settings:unlink"
+MENU_SETTINGS_PROMPT = "menu:settings:prompt"
 
 MENU_CHANNEL_NEW_POST = "menu:channel:new_post"
 MENU_CHANNEL_STATUS = "menu:channel:status"
 MENU_CHANNEL_SLEEP = "menu:channel:sleep"
+MENU_CHANNEL_UNLINK = "menu:channel:unlink"
 
 TAGLINE = (
     "Главное меню TgAI — бота для авторов и редакций Telegram-каналов: "
@@ -42,12 +42,6 @@ POST_LENGTH_LABELS = {
     "short": "короткий — до 400 символов",
     "medium": "средний — до 800 символов",
     "long": "длинный — до 1600 символов",
-}
-STYLE_LABELS = {
-    "news": "новостной",
-    "digest": "выжимка",
-    "mixed": "смешанный",
-    "custom": "свой",
 }
 DEFAULT_TIMEZONE = "Europe/Moscow"
 
@@ -169,15 +163,14 @@ def _next_run_block(ctx: dict) -> str:
 
 
 def _prompt_titles(ctx: dict) -> tuple[str, str, str]:
-    settings = ctx.get("settings")
     selection = ctx.get("prompt_selection") or {}
 
     style_block = selection.get("style")
-    if style_block is not None:
-        style = html.escape(style_block.title)
-    else:
-        style_code = getattr(settings, "post_style", None) or "news"
-        style = STYLE_LABELS.get(style_code, style_code)
+    style = (
+        html.escape(style_block.title)
+        if style_block is not None
+        else "не выбран"
+    )
 
     persona_block = selection.get("persona")
     persona = (
@@ -357,10 +350,7 @@ def cabinet_keyboard(ctx: dict) -> InlineKeyboardMarkup:
         rows.append([_button("🔔 Уведомления", MENU_CABINET_NOTIFICATIONS)])
     if role == "owner" and channel is not None:
         rows.append([_button("✉️ Пригласить администратора", MENU_CABINET_INVITE)])
-    if role == "admin" and channel is not None:
-        rows.append([_button("🚪 Покинуть канал", MENU_CABINET_LEAVE)])
     rows.append(_back_row(MENU_MAIN))
-    rows.append(_exit_row())
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -384,26 +374,32 @@ def settings_keyboard(ctx: dict) -> InlineKeyboardMarkup:
             _button("📚 Расписание", MENU_SETTINGS_WIZARD),
             _button(sleep_text, MENU_SETTINGS_SLEEP),
         ],
-        [_button("🚪 Отключить канал", MENU_SETTINGS_UNLINK)],
-        _back_row(MENU_CABINET) + _exit_row(),
+        [_button("🧩 Системный промпт", MENU_SETTINGS_PROMPT)],
+        _back_row(MENU_CABINET),
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def channel_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     settings = ctx["settings"]
+    role = ctx["role"]
     sleep_text = (
-        "😴 Режим сна: включён"
+        "😴 Сон: вкл"
         if settings is not None and settings.sleep_enabled
-        else "😴 Режим сна: выключен"
+        else "😴 Сон: выкл"
+    )
+    unlink_text = (
+        "🚪 Покинуть канал"
+        if role == "admin"
+        else "🚪 Отключить канал"
     )
     rows = [
         [_button("✍️ Создать пост", MENU_CHANNEL_NEW_POST)],
         [_button("📊 Статус канала", MENU_CHANNEL_STATUS)],
         [_button(sleep_text, MENU_CHANNEL_SLEEP)],
+        [_button(unlink_text, MENU_CHANNEL_UNLINK)],
         [_button("🔄 Обновить", MENU_CHANNEL)],
         _back_row(MENU_MAIN),
-        _exit_row(),
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -412,7 +408,6 @@ def status_keyboard() -> InlineKeyboardMarkup:
     rows = [
         [_button("🔄 Обновить", MENU_CHANNEL_STATUS)],
         _back_row(MENU_CHANNEL),
-        _exit_row(),
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -427,20 +422,19 @@ __all__ = [
     "MENU_CABINET_MEMBERS",
     "MENU_CABINET_NOTIFICATIONS",
     "MENU_CABINET_INVITE",
-    "MENU_CABINET_LEAVE",
     "MENU_SETTINGS_WIZARD",
     "MENU_SETTINGS_LENGTH",
     "MENU_SETTINGS_STYLE",
     "MENU_SETTINGS_PERSONA",
     "MENU_SETTINGS_EMOTIONS",
     "MENU_SETTINGS_SLEEP",
-    "MENU_SETTINGS_UNLINK",
+    "MENU_SETTINGS_PROMPT",
     "MENU_CHANNEL_NEW_POST",
     "MENU_CHANNEL_STATUS",
     "MENU_CHANNEL_SLEEP",
+    "MENU_CHANNEL_UNLINK",
     "TAGLINE",
     "POST_LENGTH_LABELS",
-    "STYLE_LABELS",
     "DEFAULT_TIMEZONE",
     "channel_label",
     "format_bullet",

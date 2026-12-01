@@ -16,7 +16,6 @@ from bot.keyboards import (
     WIZARD_BACK_MODE,
     WIZARD_BACK_QUIET,
     WIZARD_BACK_TOPICS,
-    back_exit_keyboard,
     collect_interval_keyboard,
     generate_batch_keyboard,
     generate_interval_keyboard,
@@ -321,7 +320,7 @@ async def choose_collect_interval(
                 f"{INTERVAL_MAX_MINUTES}). "
                 "Максимум — 24 часа.",
             ),
-            reply_markup=back_exit_keyboard(WIZARD_BACK_TOPICS),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_TOPICS),
             parse_mode="HTML",
         )
         await callback.answer()
@@ -356,7 +355,7 @@ async def receive_collect_interval_custom(
             "Нужно целое число минут от "
             f"{INTERVAL_MIN_MINUTES} до "
             f"{INTERVAL_MAX_MINUTES}.",
-            reply_markup=back_exit_keyboard(WIZARD_BACK_TOPICS),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_TOPICS),
         )
         return
 
@@ -370,7 +369,7 @@ async def receive_collect_interval_custom(
             "Интервал должен быть от "
             f"{INTERVAL_MIN_MINUTES} минут до 24 часов "
             f"({INTERVAL_MAX_MINUTES} минут).",
-            reply_markup=back_exit_keyboard(WIZARD_BACK_TOPICS),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_TOPICS),
         )
         return
 
@@ -423,7 +422,7 @@ async def choose_generate_interval(
                 f"{INTERVAL_MAX_MINUTES}). "
                 "Максимум — 24 часа.",
             ),
-            reply_markup=back_exit_keyboard(WIZARD_BACK_COLLECT),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_COLLECT),
             parse_mode="HTML",
         )
         await callback.answer()
@@ -458,7 +457,7 @@ async def receive_generate_interval_custom(
             "Нужно целое число минут от "
             f"{INTERVAL_MIN_MINUTES} до "
             f"{INTERVAL_MAX_MINUTES}.",
-            reply_markup=back_exit_keyboard(WIZARD_BACK_COLLECT),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_COLLECT),
         )
         return
 
@@ -472,7 +471,7 @@ async def receive_generate_interval_custom(
             "Интервал должен быть от "
             f"{INTERVAL_MIN_MINUTES} минут до 24 часов "
             f"({INTERVAL_MAX_MINUTES} минут).",
-            reply_markup=back_exit_keyboard(WIZARD_BACK_COLLECT),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_COLLECT),
         )
         return
 
@@ -569,7 +568,7 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
                 "<code>ЧЧ:ММ–ЧЧ:ММ</code>, например "
                 "<code>22:30–07:00</code>.",
             ),
-            reply_markup=back_exit_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
             parse_mode="HTML",
         )
         await callback.answer()
@@ -609,7 +608,7 @@ async def receive_quiet_custom(
         await message.answer(
             "Нужен интервал в формате ЧЧ:ММ–ЧЧ:ММ, "
             "например 22:30–07:00.",
-            reply_markup=back_exit_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
         )
         return
 
@@ -624,7 +623,7 @@ async def receive_quiet_custom(
     ):
         await message.answer(
             "Проверь время: часы должны быть 00–23, минуты 00–59.",
-            reply_markup=back_exit_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
         )
         return
 
@@ -633,7 +632,7 @@ async def receive_quiet_custom(
     if quiet_from == quiet_to:
         await message.answer(
             "Начало и конец тихих часов не должны совпадать.",
-            reply_markup=back_exit_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
         )
         return
 

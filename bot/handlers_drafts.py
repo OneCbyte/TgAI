@@ -96,27 +96,6 @@ def _generation_params(selection: dict) -> tuple[dict, int]:
     style_block = selection["style"]
     persona_block = selection["persona"]
     emotion_block = selection["emotion"]
-
-    post_style = (
-        "custom"
-        if style_block is not None
-        else (settings_row.post_style if settings_row else "news")
-    )
-    post_style_prompt = (
-        style_block.body
-        if style_block is not None
-        else (settings_row.post_style_prompt if settings_row else None)
-    )
-    post_emotion = (
-        "custom"
-        if emotion_block is not None
-        else (settings_row.post_emotion if settings_row else "neutral")
-    )
-    post_emotion_prompt = (
-        emotion_block.body
-        if emotion_block is not None
-        else (settings_row.post_emotion_prompt if settings_row else None)
-    )
     post_length = settings_row.post_length if settings_row else "medium"
     post_length_custom = (
         settings_row.post_length_custom if settings_row else None
@@ -126,13 +105,15 @@ def _generation_params(selection: dict) -> tuple[dict, int]:
         {
             "post_length": post_length,
             "post_length_custom": post_length_custom,
-            "post_style": post_style,
-            "post_style_prompt": post_style_prompt,
-            "post_persona_prompt": (
+            "style_prompt": (
+                style_block.body if style_block is not None else None
+            ),
+            "persona_prompt": (
                 persona_block.body if persona_block is not None else None
             ),
-            "post_emotion": post_emotion,
-            "post_emotion_prompt": post_emotion_prompt,
+            "emotion_prompt": (
+                emotion_block.body if emotion_block is not None else None
+            ),
         },
         max_chars,
     )
@@ -419,7 +400,6 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
         )
         return
 
-    settings_row = selection["settings"]
     style_block = selection["style"]
     persona_block = selection["persona"]
     emotion_block = selection["emotion"]
@@ -427,15 +407,9 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
     if not isinstance(model, str):
         model = None
     generation_meta = {
-        "style": _block_meta(style_block)
-        or {"legacy": settings_row.post_style if settings_row else "news"},
+        "style": _block_meta(style_block),
         "persona": _block_meta(persona_block),
-        "emotion": _block_meta(emotion_block)
-        or {
-            "legacy": (
-                settings_row.post_emotion if settings_row else "neutral"
-            )
-        },
+        "emotion": _block_meta(emotion_block),
         "max_chars": max_chars,
         "model": model,
         "source_count": len(sources),

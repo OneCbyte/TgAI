@@ -377,27 +377,7 @@ class ChannelSetting(TimestampMixin, Base):
         SmallInteger,
         nullable=True,
     )
-    post_style: Mapped[str] = mapped_column(
-        Enum("news", "digest", "mixed", "custom", name="post_style"),
-        default="news",
-        server_default="news",
-        nullable=False,
-    )
-    post_style_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
-    post_emotion: Mapped[str] = mapped_column(
-        Enum(
-            "neutral",
-            "aggressive",
-            "melancholic",
-            "cheerful",
-            "custom",
-            name="post_emotion",
-        ),
-        default="neutral",
-        server_default="neutral",
-        nullable=False,
-    )
-    post_emotion_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+
 
 
 class Topic(Base):

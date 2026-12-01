@@ -1,6 +1,6 @@
 # Контракт генератора постов TgAI
 
-**Версия:** 1.2<br>
+**Версия:** 1.3<br>
 **Дата:** 2026-12-01<br>
 **Адресат:** Александр<br>
 **Реализация:** `gen/generate.py`, `worker/generation.py`, `bot/handlers_drafts.py`<br>
@@ -113,7 +113,7 @@ Lenta / другие парсеры
 
 | Поле | Тип | Использование |
 |---|---|---|
-| `source_name` | string | Подпись источника |
+| `source_name` | string | **Не передаётся в LLM**; используется только для ссылки после генерации |
 | `title` | string | Заголовок источника |
 | `body` | string/null | Полный текст источника; если пуст — берётся `title` |
 | `url` | string/null | **Не передаётся в LLM**; используется только для ссылок после генерации |
@@ -154,7 +154,7 @@ Lenta / другие парсеры
 |---|---|---|
 | `style` | да, фактически всегда | системный блок `news` |
 | `persona` | нет | персона не добавляется |
-| `emotion` | нет | legacy `post_emotion`; по умолчанию `neutral` |
+| `emotion` | нет | эмоция не добавляется |
 
 Правила:
 
@@ -184,11 +184,9 @@ async def generate_post_from_group(
     *,
     post_length: str = "medium",
     post_length_custom: int | None = None,
-    post_style: str = "news",
-    post_style_prompt: str | None = None,
-    post_persona_prompt: str | None = None,
-    post_emotion: str = "neutral",
-    post_emotion_prompt: str | None = None,
+    style_prompt: str | None = None,
+    persona_prompt: str | None = None,
+    emotion_prompt: str | None = None,
 ) -> str:
     ...
 ```
@@ -199,10 +197,12 @@ async def generate_post_from_group(
 group.title
 group.topic_id
 
-source.source_name
 source.title
 source.body
 ```
+
+`source_name` и `source.url` не передаются в промпт: ссылку добавляет
+публикация отдельно через настройку `show_source_links`.
 
 Функция возвращает **готовую строку поста**, уже очищенную и обрезанную до
 `max_chars`. Она не возвращает JSON, не сохраняет draft и не отправляет
@@ -214,11 +214,9 @@ source.body
 def build_system_prompt(
     base: str,
     *,
-    post_style: str,
-    post_style_prompt: str | None,
-    post_persona_prompt: str | None = None,
-    post_emotion: str,
-    post_emotion_prompt: str | None,
+    style_prompt: str | None,
+    persona_prompt: str | None = None,
+    emotion_prompt: str | None = None,
     max_chars: int,
 ) -> str:
     ...
@@ -277,8 +275,7 @@ User-шаблон: `prompts/generate_post_v1.yaml`.
 ### 4.3. Style block
 
 Добавляется всегда. Если выбран системный или кастомный style-блок, его `body`
-идёт в промпт. Если блока нет, используется legacy-словарь
-`STYLE_INSTRUCTIONS` и системный `news`.
+идёт в промпт. Если блока нет, используется системный `news`.
 
 Текущие системные style-блоки:
 
@@ -288,9 +285,8 @@ User-шаблон: `prompts/generate_post_v1.yaml`.
 | `digest` | Выжимка | `prompts/Style/digest_style.txt` |
 | `mixed` | Смешанный | `prompts/Style/mixed_style.txt` |
 
-При наличии выбранного блока worker передаёт `post_style="custom"` и `body`
-блока. Legacy-словарь `STYLE_INSTRUCTIONS` используется только как fallback,
-когда блока нет.
+При наличии выбранного блока worker передаёт `body` блока в
+`style_prompt`. Legacy-словаря `STYLE_INSTRUCTIONS` больше нет.
 
 ### 4.4. Persona block
 
@@ -329,9 +325,9 @@ User-шаблон: `prompts/generate_post_v1.yaml`.
 | `neutral` | Нейтральный | `prompts/Emotion/neutral_emotion.txt` |
 | `no_emotion` | Без эмоций | `prompts/Emotion/no_emotion.txt` |
 
-При наличии выбранного блока worker передаёт `post_emotion="custom"` и `body`
-блока. Legacy-значения `neutral/aggressive/melancholic/cheerful` и словарь
-`EMOTION_INSTRUCTIONS` используются только как fallback.
+При наличии выбранного блока worker передаёт `body` блока в
+`emotion_prompt`. Если эмоция не выбрана, инструкция о тоне не добавляется.
+Legacy-значений и `EMOTION_INSTRUCTIONS` больше нет.
 
 ### 4.6. Лимит длины
 
@@ -392,11 +388,13 @@ System prompt не может быть длиннее **12 000 UTF-16 code units
 Каждый источник форматируется так:
 
 ```text
-Источник: {source_name}
+Источник N
 Заголовок источника: {title}
 Текст:
 {body}
 ```
+
+`N` — порядковый номер, без названия издания и URL.
 
 Если тела нет:
 
@@ -547,7 +545,7 @@ markdown. Если модель нарушила формат, это остан
 
 Если блок неактивен или удалён, выбор сбрасывается/не применяется.
 Для style есть fallback на `news`; для persona — «не выбрана»; для emotion —
-legacy `post_emotion`.
+«не выбрана».
 
 ### 7.5. Пример блоков
 
@@ -568,9 +566,7 @@ legacy `post_emotion`.
     "is_system": 1
   },
   "persona": null,
-  "emotion": {
-    "legacy": "neutral"
-  },
+  "emotion": null,
   "max_chars": 800,
   "model": "deepseek-chat",
   "source_count": 2
@@ -873,7 +869,7 @@ Breaking change оформляется как версия 2 контракта.
 | LLM 402 | Без ретрая, ошибка баланса |
 | Нет выбранного style | Fallback на `news` |
 | Нет выбранной persona | Persona не добавляется |
-| Нет выбранной emotion | Legacy `post_emotion` / `neutral` |
+| Нет выбранной emotion | Инструкция о тоне не добавляется |
 | Кастомный блок удалён | Выбор сбрасывается; style → `news` |
 | Канал без топиков | Manual stylize не сможет создать группу |
 | `USE_STUBS=1` | `MockLLMClient` влияет на автогенерацию; ручная стилизация всё равно использует DeepSeek |
@@ -889,11 +885,9 @@ from gen.generate import build_system_prompt, load_prompt, utf16_len
 base = load_prompt("generate_post_v1")["system"]
 prompt = build_system_prompt(
     base,
-    post_style="custom",
-    post_style_prompt="Пиши строго новостным стилем: только факты.",
-    post_persona_prompt="Говори как корреспондент: нейтрально, по делу.",
-    post_emotion="custom",
-    post_emotion_prompt="Тон сдержанно-оптимистичный.",
+    style_prompt="Пиши строго новостным стилем: только факты.",
+    persona_prompt="Говори как корреспондент: нейтрально, по делу.",
+    emotion_prompt="Тон сдержанно-оптимистичный.",
     max_chars=800,
 )
 print(utf16_len(prompt))
@@ -1017,3 +1011,4 @@ print(prompt)
 | 1.0 | 2026-11-30 | Первый контракт: сборка system prompt, блоки style/persona/emotion, лимиты, generation_meta, manual stylize |
 | 1.1 | 2026-12-01 | Base prompt вынесен в `prompts/base_prompt.txt`; системные блоки загружаются seed-скриптом из `prompts/Style|Persona|Emotion` |
 | 1.2 | 2026-12-01 | Добавлены эмоции `neutral` и `no_emotion`; обновлён текст персоны `zhirinovsky` |
+| 1.3 | 2026-12-01 | Удалены legacy style/emotion; из промпта убраны имя источника и URL; добавлены правила против смешивания тонов |

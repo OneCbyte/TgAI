@@ -143,40 +143,6 @@ async def _system_block(
     )
 
 
-async def _custom_block(
-    session: AsyncSession,
-    *,
-    kind: str,
-    channel_id: int,
-    client_id: int | None,
-    title: str,
-    body: str,
-) -> m.PromptBlock:
-    code = f"custom_{kind}_{channel_id}"
-    block = await _system_block(session, kind, code)
-    if block is None:
-        block = m.PromptBlock(
-            kind=kind,
-            code=code,
-            title=title,
-            body=body,
-            is_system=0,
-            channel_id=channel_id,
-            created_by_client_id=client_id,
-            sort_order=100,
-            version=1,
-            is_active=1,
-        )
-        session.add(block)
-        await session.flush()
-    else:
-        block.title = title
-        block.body = body
-        block.is_active = 1
-        block.channel_id = channel_id
-    return block
-
-
 async def seed_prompt_blocks(session: AsyncSession) -> int:
     changed = 0
     for data in SYSTEM_PROMPT_BLOCKS:
@@ -242,85 +208,6 @@ async def seed_prompt_blocks(session: AsyncSession) -> int:
     return changed
 
 
-async def backfill_channel_prompt_blocks(session: AsyncSession) -> int:
-    changed = 0
-    rows = await session.scalars(select(m.ChannelSetting))
-    for settings_row in rows:
-        if settings_row.style_block_id is None:
-            style_code = settings_row.post_style
-            if style_code == "custom":
-                if settings_row.post_style_prompt:
-                    block = await _custom_block(
-                        session,
-                        kind="style",
-                        channel_id=settings_row.channel_id,
-                        client_id=None,
-                        title="Свой стиль",
-                        body=settings_row.post_style_prompt,
-                    )
-                    settings_row.style_block_id = block.id
-                    changed += 1
-                else:
-                    style_code = "news"
-            if settings_row.style_block_id is None:
-                block = await _system_block(session, "style", style_code)
-                if block is None:
-                    block = await _system_block(session, "style", "news")
-                if block is not None:
-                    settings_row.style_block_id = block.id
-                    changed += 1
-
-        if settings_row.emotion_block_id is None:
-            emotion_code = settings_row.post_emotion
-            if emotion_code == "custom":
-                if settings_row.post_emotion_prompt:
-                    block = await _custom_block(
-                        session,
-                        kind="emotion",
-                        channel_id=settings_row.channel_id,
-                        client_id=None,
-                        title="Свой тон",
-                        body=settings_row.post_emotion_prompt,
-                    )
-                    settings_row.emotion_block_id = block.id
-                    changed += 1
-            elif emotion_code == "melancholic":
-                block = await _system_block(
-                    session,
-                    "emotion",
-                    "pessimistic",
-                )
-                if block is not None:
-                    settings_row.emotion_block_id = block.id
-                    changed += 1
-            elif emotion_code == "cheerful":
-                block = await _system_block(
-                    session,
-                    "emotion",
-                    "optimistic",
-                )
-                if block is not None:
-                    settings_row.emotion_block_id = block.id
-                    changed += 1
-            elif emotion_code == "aggressive":
-                block = await _system_block(
-                    session,
-                    "emotion",
-                    "aggressive",
-                )
-                if block is not None:
-                    settings_row.emotion_block_id = block.id
-                    changed += 1
-
-    return changed
-
-
-async def seed_and_backfill(session: AsyncSession) -> int:
-    seeded = await seed_prompt_blocks(session)
-    backfilled = await backfill_channel_prompt_blocks(session)
-    return seeded + backfilled
-
-
 async def main() -> None:
     engine = create_async_engine(settings.mysql_dsn)
     session_factory = async_sessionmaker(
@@ -331,8 +218,8 @@ async def main() -> None:
     try:
         async with session_factory() as session:
             async with session.begin():
-                changed = await seed_and_backfill(session)
-        print(f"Prompt blocks created/updated/backfilled: {changed}")
+                changed = await seed_prompt_blocks(session)
+        print(f"Prompt blocks created/updated: {changed}")
     finally:
         await engine.dispose()
 

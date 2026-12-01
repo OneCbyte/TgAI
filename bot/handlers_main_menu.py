@@ -244,8 +244,8 @@ async def cabinet_invite(
     await callback.answer()
 
 
-@router.callback_query(F.data == menu_ui.MENU_CABINET_LEAVE)
-async def cabinet_leave(
+@router.callback_query(F.data == menu_ui.MENU_CHANNEL_UNLINK)
+async def channel_unlink(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
@@ -315,6 +315,32 @@ async def settings_emotions(
     await callback.answer()
 
 
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_PROMPT)
+async def settings_prompt(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return
+    if context["role"] != "owner":
+        await callback.answer(
+            "Настройки доступны только владельцу канала",
+            show_alert=True,
+        )
+        return
+
+    await state.clear()
+    await handlers_prompts.show_system_prompt(
+        _MenuMessage(callback),
+        context["channel"],
+        context["prompt_selection"],
+        context["settings"],
+    )
+    await callback.answer()
+
+
 async def _toggle_sleep(
     callback: types.CallbackQuery,
     context: dict,
@@ -381,15 +407,6 @@ async def channel_sleep(
 
     await _toggle_sleep(callback, context)
     await _render_channel(callback, state)
-
-
-@router.callback_query(F.data == menu_ui.MENU_SETTINGS_UNLINK)
-async def settings_unlink(
-    callback: types.CallbackQuery,
-    state: FSMContext,
-) -> None:
-    await handlers_connect.cmd_unlink(_MenuMessage(callback), state)
-    await callback.answer()
 
 
 @router.callback_query(F.data == menu_ui.MENU_CHANNEL_NEW_POST)

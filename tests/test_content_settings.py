@@ -88,7 +88,7 @@ def test_interval_keyboards_mark_current_and_have_next():
     )
     assert "Далее ➡️" in collect_texts
     assert "wizard:back:topics" in _callbacks(collect)
-    assert collect.inline_keyboard[-1][0].callback_data == "menu:exit"
+    assert "menu:exit" not in _callbacks(collect)
 
     generate = generate_interval_keyboard(1800)
     generate_buttons = _buttons(generate)
@@ -103,7 +103,7 @@ def test_interval_keyboards_mark_current_and_have_next():
     assert "gint:custom" in _callbacks(generate)
     assert "Далее ➡️" in generate_texts
     assert "gint:done" in _callbacks(generate)
-    assert generate.inline_keyboard[-1][0].callback_data == "menu:exit"
+    assert "menu:exit" not in _callbacks(generate)
 
     fast = generate_interval_keyboard(120)
     assert any(
@@ -260,7 +260,7 @@ async def test_settings_generation_interval_custom_flow():
     prompt = callback.message.answer.await_args.args[0]
     assert "в минутах" in prompt
     assert "24 часа" in prompt
-    assert "menu:exit" in _callbacks(
+    assert "wizard:back:collect" in _callbacks(
         callback.message.answer.await_args.kwargs["reply_markup"]
     )
 
@@ -334,7 +334,7 @@ def test_quiet_keyboard_marks_current_and_has_custom():
     assert "✅ 🔔 Не нужны" not in texts
     assert "quiet:custom" in _callbacks(keyboard)
     assert "quiet:done" in _callbacks(keyboard)
-    assert keyboard.inline_keyboard[-1][0].callback_data == "menu:exit"
+    assert "menu:exit" not in _callbacks(keyboard)
 
     preset = quiet_keyboard("2308")
     preset_texts = [button.text for button in _buttons(preset)]
@@ -388,7 +388,7 @@ async def test_settings_quiet_custom_flow():
     assert state.state == SettingsStates.choosing_quiet_custom
     prompt = callback.message.answer.await_args.args[0]
     assert "ЧЧ:ММ–ЧЧ:ММ" in prompt
-    assert "menu:exit" in _callbacks(
+    assert "wizard:back:mode" in _callbacks(
         callback.message.answer.await_args.kwargs["reply_markup"]
     )
 
@@ -543,7 +543,7 @@ def test_generate_batch_keyboard_marks_current_and_has_next():
     assert "Далее ➡️" in texts
     assert "gbatch:done" in _callbacks(keyboard)
     assert "wizard:back:generate" in _callbacks(keyboard)
-    assert keyboard.inline_keyboard[-1][0].callback_data == "menu:exit"
+    assert "menu:exit" not in _callbacks(keyboard)
 
 
 @pytest.mark.asyncio
@@ -707,6 +707,41 @@ def test_prompt_preview_fits_telegram_limit():
     assert handlers_prompts.utf16_len(escaped) <= handlers_prompts.PREVIEW_LIMIT
 
 
+@pytest.mark.asyncio
+async def test_show_system_prompt_includes_base_and_blocks():
+    message = SimpleNamespace(answer=AsyncMock())
+    channel = SimpleNamespace(id=1, title="Test channel", username="test")
+    blocks = {
+        "style": SimpleNamespace(body="STYLE BODY"),
+        "persona": SimpleNamespace(body="PERSONA BODY"),
+        "emotion": SimpleNamespace(body="EMOTION BODY"),
+        "settings": None,
+    }
+    settings_row = SimpleNamespace(
+        post_length="medium",
+        post_length_custom=None,
+    )
+
+    await handlers_prompts.show_system_prompt(
+        message,
+        channel,
+        blocks,
+        settings_row,
+    )
+
+    text = message.answer.await_args.args[0]
+    assert "Ты — редактор" not in text
+    assert "STYLE BODY" in text
+    assert "PERSONA BODY" in text
+    assert "EMOTION BODY" in text
+    assert "Уложись в 800 символов" in text
+    assert "<blockquote>" in text
+    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
+    assert "menu:settings" in _callbacks(
+        message.answer.await_args.kwargs["reply_markup"]
+    )
+
+
 def test_source_links_keyboard_is_toggle_plus_done():
     off = source_links_keyboard(0, back_callback="wizard:back:quiet")
     assert off.inline_keyboard[0][0].text == "✅ Показывать"
@@ -714,14 +749,14 @@ def test_source_links_keyboard_is_toggle_plus_done():
     assert off.inline_keyboard[0][1].text == "Готово ➡️"
     assert off.inline_keyboard[0][1].callback_data == "slinks:done"
     assert "wizard:back:quiet" in _callbacks(off)
-    assert off.inline_keyboard[-1][0].callback_data == "menu:exit"
+    assert "menu:exit" not in _callbacks(off)
 
     on = source_links_keyboard(1)
     assert on.inline_keyboard[0][0].text == "❌ Не показывать"
     assert on.inline_keyboard[0][0].callback_data == "slinks:toggle"
 
 
-def test_all_menu_keyboards_have_exit_button():
+def test_submenus_do_not_have_exit_button():
     blocks = [
         SimpleNamespace(id=1, title="Новостной", is_system=1),
     ]
@@ -746,9 +781,7 @@ def test_all_menu_keyboards_have_exit_button():
     ]
 
     for keyboard in keyboards:
-        callbacks = _callbacks(keyboard)
-        assert "menu:exit" in callbacks
-        assert keyboard.inline_keyboard[-1][0].text == "✖️ Выход"
+        assert "menu:exit" not in _callbacks(keyboard)
 
 
 @pytest.mark.asyncio
@@ -788,11 +821,9 @@ def test_generate_post_v1_uses_base_prompt_file():
 def test_build_system_prompt_includes_persona_in_order():
     prompt = build_system_prompt(
         "BASE",
-        post_style="custom",
-        post_style_prompt="STYLE",
-        post_persona_prompt="PERSONA",
-        post_emotion="custom",
-        post_emotion_prompt="EMOTION",
+        style_prompt="STYLE",
+        persona_prompt="PERSONA",
+        emotion_prompt="EMOTION",
         max_chars=400,
     )
     assert prompt.index("STYLE") < prompt.index("PERSONA")
@@ -804,10 +835,7 @@ def test_build_system_prompt_rejects_too_large_prompt():
     with pytest.raises(PromptBuildError):
         build_system_prompt(
             "BASE",
-            post_style="custom",
-            post_style_prompt="x" * 13000,
-            post_emotion="neutral",
-            post_emotion_prompt=None,
+            style_prompt="x" * 13000,
             max_chars=400,
         )
 
@@ -821,8 +849,8 @@ async def test_generate_post_applies_style_emotion_and_length():
         cluster,
         llm,
         post_length="short",
-        post_style="mixed",
-        post_emotion="cheerful",
+        style_prompt="Сделай эмоциональный комментарий.",
+        emotion_prompt="Тон весёлый.",
     )
 
     system = llm.messages[0]["content"]
@@ -840,10 +868,8 @@ async def test_generate_post_custom_prompts():
     await generate_post(
         cluster,
         llm,
-        post_style="custom",
-        post_style_prompt="МОЙ СТИЛЬ",
-        post_emotion="custom",
-        post_emotion_prompt="МОЙ ТОН",
+        style_prompt="МОЙ СТИЛЬ",
+        emotion_prompt="МОЙ ТОН",
     )
 
     system = llm.messages[0]["content"]
@@ -874,7 +900,7 @@ async def test_generate_post_from_group_passes_all_sources():
         "Россия",
         llm,
         post_length="short",
-        post_persona_prompt="PERSONA",
+        persona_prompt="PERSONA",
     )
 
     system = llm.messages[0]["content"]
@@ -882,10 +908,13 @@ async def test_generate_post_from_group_passes_all_sources():
     user = llm.messages[1]["content"]
     assert "Тема: Россия" in user
     assert "Group title" in user
-    assert "Lenta.ru" in user
+    assert "Источник 1" in user
     assert "Source body" in user
-    assert "РБК" in user
+    assert "Источник 2" in user
     assert "Second body" in user
+    assert "Lenta.ru" not in user
+    assert "РБК" not in user
+    assert "http" not in user
 
 
 @pytest.mark.asyncio
@@ -1019,33 +1048,21 @@ async def test_save_and_clear_content_settings(session_factory, make_channel):
             channel.id,
             post_length="custom",
             post_length_custom=1234,
-            post_style="custom",
-            post_style_prompt="STYLE",
-            post_emotion="custom",
-            post_emotion_prompt="EMO",
         )
         await session.commit()
         settings = await repos.get_channel_settings(session, channel.id)
         assert settings.post_length == "custom"
         assert settings.post_length_custom == 1234
-        assert settings.post_style_prompt == "STYLE"
-        assert settings.post_emotion_prompt == "EMO"
 
         await repos.save_settings(
             session,
             channel.id,
             post_length="medium",
             clear_post_length_custom=True,
-            post_style="news",
-            clear_post_style_prompt=True,
-            post_emotion="neutral",
-            clear_post_emotion_prompt=True,
         )
         await session.commit()
         await session.refresh(settings)
         assert settings.post_length_custom is None
-        assert settings.post_style_prompt is None
-        assert settings.post_emotion_prompt is None
 
 
 @pytest.mark.asyncio

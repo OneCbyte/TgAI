@@ -9,13 +9,14 @@ from bot.keyboards import menu_back_keyboard
 from bot.menu import (
     MENU_CABINET,
     MENU_CABINET_INVITE,
-    MENU_CABINET_LEAVE,
     MENU_CABINET_MEMBERS,
     MENU_CHANNEL,
     MENU_CHANNEL_SLEEP,
     MENU_CHANNEL_STATUS,
+    MENU_CHANNEL_UNLINK,
     MENU_MAIN,
     MENU_SETTINGS,
+    MENU_SETTINGS_PROMPT,
     cabinet_keyboard,
     channel_keyboard,
     format_local_dt,
@@ -88,7 +89,7 @@ def test_owner_main_and_cabinet_show_all_sections():
     assert MENU_SETTINGS in cabinet
     assert MENU_CABINET_MEMBERS in cabinet
     assert MENU_CABINET_INVITE in cabinet
-    assert MENU_CABINET_LEAVE not in cabinet
+    assert MENU_CHANNEL_UNLINK not in cabinet
 
 
 def test_admin_cabinet_hides_owner_only_actions_and_can_leave():
@@ -97,7 +98,15 @@ def test_admin_cabinet_hides_owner_only_actions_and_can_leave():
     assert MENU_SETTINGS not in cabinet
     assert MENU_CABINET_MEMBERS not in cabinet
     assert MENU_CABINET_INVITE not in cabinet
-    assert MENU_CABINET_LEAVE in cabinet
+    assert MENU_CHANNEL_UNLINK not in cabinet
+
+    channel = channel_keyboard(context)
+    assert MENU_CHANNEL_UNLINK in _callbacks(channel)
+    assert "🚪 Покинуть канал" in [
+        button.text
+        for row in channel.inline_keyboard
+        for button in row
+    ]
 
 
 def test_channel_sleep_is_available_for_owner_and_admin():
@@ -119,9 +128,22 @@ def test_settings_keyboard_uses_two_columns():
     ]
     assert keyboard.inline_keyboard[2][0].text == "📚 Расписание"
     assert keyboard.inline_keyboard[2][1].text == "😴 Сон: выкл"
-    assert keyboard.inline_keyboard[3][0].text == "🚪 Отключить канал"
+    assert keyboard.inline_keyboard[3][0].text == "🧩 Системный промпт"
+    assert keyboard.inline_keyboard[3][0].callback_data == MENU_SETTINGS_PROMPT
     assert keyboard.inline_keyboard[-1][0].text == "← Назад"
-    assert keyboard.inline_keyboard[-1][1].text == "✖️ Выход"
+    assert len(keyboard.inline_keyboard[-1]) == 1
+
+
+def test_exit_only_in_main_menu():
+    context = _context("owner")
+    assert "menu:exit" in _callbacks(main_menu_keyboard(context))
+    for keyboard in (
+        cabinet_keyboard(context),
+        settings_keyboard(context),
+        channel_keyboard(context),
+        status_keyboard(),
+    ):
+        assert "menu:exit" not in _callbacks(keyboard)
 
 
 def test_format_local_dt_uses_client_timezone():
@@ -460,6 +482,43 @@ async def test_channel_sleep_toggles_for_admin(
     callback.answer.assert_awaited_once_with("Режим сна включён")
     text = callback.message.edit_text.await_args.args[0]
     assert "Режим сна" in text
+
+
+@pytest.mark.asyncio
+async def test_settings_prompt_opens_full_prompt(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 995012
+    async with session_factory() as session:
+        await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100995000012,
+        )
+        await session.commit()
+
+    from bot import handlers_prompts
+
+    monkeypatch.setattr(
+        handlers_main_menu,
+        "session_factory",
+        session_factory,
+    )
+    show_prompt = AsyncMock()
+    monkeypatch.setattr(
+        handlers_prompts,
+        "show_system_prompt",
+        show_prompt,
+    )
+    callback = _callback(MENU_SETTINGS_PROMPT, tg_user_id)
+    state = AsyncMock()
+
+    await handlers_main_menu.settings_prompt(callback, state)
+
+    show_prompt.assert_awaited_once()
+    callback.answer.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

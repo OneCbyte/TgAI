@@ -33,6 +33,26 @@ class FakeSession:
         return False
 
 
+class FakeTextResponse(FakeResponse):
+    def __init__(self, text, status=200):
+        super().__init__({}, status=status)
+        self._text = text
+
+    async def text(self):
+        return self._text
+
+
+class ArticleSession(FakeSession):
+    def __init__(self, api_payload, article_html):
+        super().__init__(FakeResponse(api_payload))
+        self._article_html = article_html
+
+    def get(self, url, params=None, headers=None):
+        if params is None:
+            return FakeTextResponse(self._article_html)
+        return self._response
+
+
 class FailingSession:
     def get(self, url, params=None, headers=None):
         raise RuntimeError("network down")
@@ -46,6 +66,47 @@ class FailingSession:
 
 def _patch_client_session(monkeypatch, factory):
     monkeypatch.setattr("aiohttp.ClientSession", factory)
+
+
+@pytest.mark.asyncio
+async def test_lenta_fetches_article_when_search_text_is_missing(monkeypatch):
+    payload = {
+        "matches": [
+            {
+                "docid": "article-1",
+                "url": "https://lenta.ru/news/article-1/",
+                "title": "Short title",
+                "snippet": "Short lead",
+            }
+        ]
+    }
+    page = (
+        '<div class="topic-body__content _news">'
+        '<p class="topic-body__content-text">Полная деталь статьи.</p>'
+        "</div>"
+    )
+    _patch_client_session(
+        monkeypatch,
+        lambda timeout=None, headers=None: ArticleSession(payload, page),
+    )
+
+    items = await LentaParser().get_news("russia")
+
+    assert len(items) == 1
+    assert items[0].body == "Полная деталь статьи."
+
+
+def test_lenta_extracts_article_body_from_page():
+    page = (
+        '<div class="topic-body__content _news">'
+        '<p class="topic-body__content-text">Первая &amp; деталь.</p>'
+        '<p class="topic-body__content-text">Вторая деталь.</p>'
+        "</div>"
+    )
+
+    assert LentaParser()._extract_article_body(page) == (
+        "Первая & деталь. Вторая деталь."
+    )
 
 
 @pytest.mark.asyncio

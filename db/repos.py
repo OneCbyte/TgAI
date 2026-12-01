@@ -610,13 +610,7 @@ async def save_settings(
     drafts_limit: int | None = None,
     post_length: str | None = None,
     post_length_custom: int | None = None,
-    post_style: str | None = None,
-    post_style_prompt: str | None = None,
-    post_emotion: str | None = None,
-    post_emotion_prompt: str | None = None,
     clear_post_length_custom: bool = False,
-    clear_post_style_prompt: bool = False,
-    clear_post_emotion_prompt: bool = False,
 ) -> None:
     if collect_interval_sec is not None and not (
         120 <= collect_interval_sec <= 86400
@@ -644,20 +638,12 @@ async def save_settings(
         "drafts_limit": drafts_limit,
         "post_length": post_length,
         "post_length_custom": post_length_custom,
-        "post_style": post_style,
-        "post_style_prompt": post_style_prompt,
-        "post_emotion": post_emotion,
-        "post_emotion_prompt": post_emotion_prompt,
     }
     provided_values = {
         key: value for key, value in settings_values.items() if value is not None
     }
     if clear_post_length_custom:
         provided_values["post_length_custom"] = None
-    if clear_post_style_prompt:
-        provided_values["post_style_prompt"] = None
-    if clear_post_emotion_prompt:
-        provided_values["post_emotion_prompt"] = None
 
     statement = mysql_insert(m.ChannelSetting).values(
         channel_id=channel_id,
@@ -790,10 +776,7 @@ async def get_channel_prompt_selection(
         return block
 
     style = await active_block(settings_row.style_block_id)
-    if style is None and not (
-        settings_row.post_style == "custom"
-        and settings_row.post_style_prompt
-    ):
+    if style is None:
         style = await get_prompt_block_by_code(session, "style", "news")
     persona = await active_block(settings_row.persona_block_id)
     emotion = await active_block(settings_row.emotion_block_id)
@@ -1106,7 +1089,29 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         grouped_news_id=None,
     )
     result = await session.execute(statement.prefix_with("IGNORE"))
-    return result.rowcount == 1
+    inserted = result.rowcount == 1
+    if not inserted:
+        await session.execute(
+            update(m.NewsItem)
+            .where(
+                m.NewsItem.source_id == source_id,
+                m.NewsItem.external_id == item.external_id,
+            )
+            .values(
+                url=func.coalesce(item.url, m.NewsItem.url),
+                body=func.coalesce(item.body, m.NewsItem.body),
+                snippet=func.coalesce(item.snippet, m.NewsItem.snippet),
+                image_url=func.coalesce(
+                    item.image_url,
+                    m.NewsItem.image_url,
+                ),
+                published_at=func.coalesce(
+                    item.published_at,
+                    m.NewsItem.published_at,
+                ),
+            )
+        )
+    return inserted
 
 
 async def get_new_items(
@@ -1165,7 +1170,28 @@ async def get_grouped_news_sources(
         .where(m.GroupedNewsSource.grouped_news_id == grouped_news_id)
         .order_by(m.GroupedNewsSource.position, m.GroupedNewsSource.id)
     )
-    return list(result.all())
+    sources = list(result.all())
+    missing = [
+        source
+        for source in sources
+        if not source.body and source.news_item_id is not None
+    ]
+    if missing:
+        item_ids = [source.news_item_id for source in missing]
+        rows = await session.execute(
+            select(
+                m.NewsItem.id,
+                m.NewsItem.body,
+                m.NewsItem.snippet,
+            ).where(m.NewsItem.id.in_(item_ids))
+        )
+        by_id = {
+            row.id: row.body or row.snippet
+            for row in rows
+        }
+        for source in missing:
+            source.body = by_id.get(source.news_item_id)
+    return sources
 
 
 async def count_grouped_news_sources(
@@ -2085,10 +2111,6 @@ async def get_channels_due_for_generation(
             m.ChannelSetting.sleep_enabled,
             m.ChannelSetting.post_length,
             m.ChannelSetting.post_length_custom,
-            m.ChannelSetting.post_style,
-            m.ChannelSetting.post_style_prompt,
-            m.ChannelSetting.post_emotion,
-            m.ChannelSetting.post_emotion_prompt,
             m.Client.timezone.label("timezone"),
         )
         .select_from(m.Channel)
