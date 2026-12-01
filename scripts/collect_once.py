@@ -1,10 +1,8 @@
 import asyncio
 import sys
 
-from config import settings
 from db.session import make_engine, make_session_factory
 from llm.deepseek import build_grouper_client
-from split.dev import DevSplit
 from split.grouping import GroupingSplitter
 
 
@@ -14,13 +12,10 @@ async def main() -> None:
 
     try:
         session_factory = make_session_factory(engine)
-        if settings.use_stubs:
-            split = DevSplit(session_factory)
-        else:
-            split = GroupingSplitter(
-                session_factory,
-                build_grouper_client(),
-            )
+        split = GroupingSplitter(
+            session_factory,
+            build_grouper_client(),
+        )
 
         collected = await split.collect(topic_code)
         grouped = await split.cluster(topic_code)

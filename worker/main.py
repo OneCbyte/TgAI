@@ -50,25 +50,17 @@ async def on_startup(ctx: dict) -> None:
     session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None
     ctx["bot"] = Bot(token=settings.bot_token, session=session)
 
-    from split.dev import DevSplit
+    from llm.deepseek import (
+        build_generator_client,
+        build_grouper_client,
+    )
+    from split.grouping import GroupingSplitter
 
-    if settings.use_stubs:
-        from llm.mock import MockLLMClient
-
-        ctx["llm"] = MockLLMClient()
-        ctx["split"] = DevSplit(ctx["session_factory"])
-    else:
-        from llm.deepseek import (
-            build_generator_client,
-            build_grouper_client,
-        )
-        from split.grouping import GroupingSplitter
-
-        ctx["llm"] = build_generator_client()
-        ctx["split"] = GroupingSplitter(
-            ctx["session_factory"],
-            build_grouper_client(),
-        )
+    ctx["llm"] = build_generator_client()
+    ctx["split"] = GroupingSplitter(
+        ctx["session_factory"],
+        build_grouper_client(),
+    )
 
 
 async def on_shutdown(ctx: dict) -> None:
