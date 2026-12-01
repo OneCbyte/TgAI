@@ -65,8 +65,16 @@ async def test_key_unique_constraints(engine):
     assert ("draft_id", "client_id") in uniques["draft_previews"]
     assert ("channel_id", "grouped_news_id") in uniques["drafts"]
     assert any(cols == ("draft_id",) for cols in uniques["publications"])
-    assert ("source_id", "external_id") in uniques["news_items"]
-    assert ("source_id", "external_id") in uniques["news_seen"]
+    assert (
+        "source_id",
+        "external_id",
+        "topic_id",
+    ) in uniques["news_items"]
+    assert (
+        "source_id",
+        "external_id",
+        "topic_id",
+    ) in uniques["news_seen"]
     assert ("grouped_news_id", "news_item_id") in uniques["grouped_news_sources"]
     assert (
         "channel_id",

@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from contracts.news import NewsItem, NewsSource
 from db import models as m
@@ -86,6 +86,108 @@ async def test_news_dedup_by_source_external(session_factory):
         assert count == 1
         assert stored_body == "Full article body"
         assert stored_snippet == "Short lead"
+
+
+@pytest.mark.asyncio
+async def test_news_dedup_is_per_topic(session_factory):
+    item = NewsItem(
+        source_code=NewsSource.LENTA,
+        external_id="dedup-topic-1",
+        topic_code="russia",
+        title="Dedup topic",
+        fetched_at=utcnow(),
+    )
+    same_article_all = item.model_copy(update={"topic_code": "all"})
+
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item) is True
+        await session.commit()
+        assert await repos.upsert_news_item(session, same_article_all) is True
+        await session.commit()
+        assert await repos.upsert_news_item(session, item) is False
+        await session.commit()
+
+        news_count = await session.scalar(
+            select(func.count(m.NewsItem.id)).where(
+                m.NewsItem.external_id == "dedup-topic-1"
+            )
+        )
+        seen_count = await session.scalar(
+            select(func.count(m.NewsSeen.id)).where(
+                m.NewsSeen.external_id == "dedup-topic-1"
+            )
+        )
+
+    assert news_count == 2
+    assert seen_count == 2
+
+
+@pytest.mark.asyncio
+async def test_news_seen_does_not_block_another_topic(session_factory):
+    item = NewsItem(
+        source_code=NewsSource.LENTA,
+        external_id="dedup-topic-2",
+        topic_code="russia",
+        title="Dedup topic 2",
+        fetched_at=utcnow(),
+    )
+    same_article_all = item.model_copy(update={"topic_code": "all"})
+
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item) is True
+        await session.commit()
+        news_id = await session.scalar(
+            select(m.NewsItem.id).where(
+                m.NewsItem.external_id == "dedup-topic-2"
+            )
+        )
+        await session.execute(delete(m.NewsItem).where(m.NewsItem.id == news_id))
+        await session.commit()
+
+        assert await repos.upsert_news_item(session, item) is False
+        await session.commit()
+        assert await repos.upsert_news_item(session, same_article_all) is True
+        await session.commit()
+
+        news_count = await session.scalar(
+            select(func.count(m.NewsItem.id)).where(
+                m.NewsItem.external_id == "dedup-topic-2"
+            )
+        )
+        seen_count = await session.scalar(
+            select(func.count(m.NewsSeen.id)).where(
+                m.NewsSeen.external_id == "dedup-topic-2"
+            )
+        )
+
+    assert news_count == 1
+    assert seen_count == 2
+
+
+@pytest.mark.asyncio
+async def test_news_upsert_updates_image_urls(session_factory):
+    item = NewsItem(
+        source_code=NewsSource.LENTA,
+        external_id="image-update-1",
+        topic_code="russia",
+        title="Image update",
+        fetched_at=utcnow(),
+    )
+
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item) is True
+        item.image_url = "https://example.test/image.jpg"
+        item.image_urls = ["https://example.test/image.jpg"]
+        assert await repos.upsert_news_item(session, item) is False
+        await session.commit()
+
+        stored = await session.scalar(
+            select(m.NewsItem.image_urls).where(
+                m.NewsItem.external_id == "image-update-1"
+            )
+        )
+
+    assert stored == ["https://example.test/image.jpg"]
 
 
 @pytest.mark.asyncio

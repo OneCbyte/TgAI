@@ -40,6 +40,10 @@ class DraftLimitExceeded(Exception):
     pass
 
 
+class TopicSelectionError(ValueError):
+    pass
+
+
 async def upsert_client(
     session: AsyncSession,
     tg_user_id: int,
@@ -834,7 +838,17 @@ async def set_channel_topics(
     channel_id: int,
     topic_codes: list[str],
 ) -> None:
-    unique_topic_codes = list(dict.fromkeys(topic_codes))
+    unique_topic_codes: list[str] = []
+    for code in dict.fromkeys(topic_codes):
+        resolved = resolve_topic_code(code)
+        if resolved not in unique_topic_codes:
+            unique_topic_codes.append(resolved)
+
+    if "all" in unique_topic_codes and len(unique_topic_codes) > 1:
+        raise TopicSelectionError(
+            "«Все рубрики» нельзя сочетать с конкретными темами."
+        )
+
     topic_ids_by_code: dict[str, int] = {}
 
     if unique_topic_codes:
@@ -996,6 +1010,29 @@ async def remove_source_topic(
     )
 
 
+async def deactivate_source_topics_except(
+    session: AsyncSession,
+    source_code: str,
+    rubric_codes: set[str],
+) -> int:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == source_code)
+    )
+    if source_id is None:
+        return 0
+
+    statement = update(m.SourceTopicRubric).where(
+        m.SourceTopicRubric.source_id == source_id,
+        m.SourceTopicRubric.is_active == 1,
+    )
+    if rubric_codes:
+        statement = statement.where(
+            m.SourceTopicRubric.rubric_code.notin_(rubric_codes)
+        )
+    result = await session.execute(statement.values(is_active=0))
+    return max(result.rowcount or 0, 0)
+
+
 async def list_topic_sources(
     session: AsyncSession,
     topic_code: str,
@@ -1068,7 +1105,7 @@ async def get_topic_rubrics(
 
 
 def _update_news_item_values(item: NewsItem) -> dict:
-    return {
+    values = {
         "url": func.coalesce(item.url, m.NewsItem.url),
         "body": func.coalesce(item.body, m.NewsItem.body),
         "snippet": func.coalesce(item.snippet, m.NewsItem.snippet),
@@ -1078,21 +1115,27 @@ def _update_news_item_values(item: NewsItem) -> dict:
             m.NewsItem.published_at,
         ),
     }
+    image_urls = item.image_urls or ([item.image_url] if item.image_url else None)
+    if image_urls:
+        values["image_urls"] = image_urls
+    return values
 
 
 async def _touch_news_seen(
     session: AsyncSession,
     *,
     source_id: int,
+    topic_id: int,
     item: NewsItem,
     fetched_at: datetime,
 ) -> bool:
-    """Return True if this is the first sighting of the item."""
+    """Return True if this is the first sighting of the item in the topic."""
 
     statement = (
         mysql_insert(m.NewsSeen)
         .values(
             source_id=source_id,
+            topic_id=topic_id,
             external_id=item.external_id,
             dedup_hash=item.dedup_hash(),
             first_seen_at=fetched_at,
@@ -1109,6 +1152,7 @@ async def _touch_news_seen(
         update(m.NewsSeen)
         .where(
             m.NewsSeen.source_id == source_id,
+            m.NewsSeen.topic_id == topic_id,
             m.NewsSeen.external_id == item.external_id,
         )
         .values(
@@ -1137,6 +1181,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
     existing_id = await session.scalar(
         select(m.NewsItem.id).where(
             m.NewsItem.source_id == source_id,
+            m.NewsItem.topic_id == topic_id,
             m.NewsItem.external_id == item.external_id,
         )
     )
@@ -1149,6 +1194,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         await _touch_news_seen(
             session,
             source_id=source_id,
+            topic_id=topic_id,
             item=item,
             fetched_at=fetched_at,
         )
@@ -1157,6 +1203,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
     first_sighting = await _touch_news_seen(
         session,
         source_id=source_id,
+        topic_id=topic_id,
         item=item,
         fetched_at=fetched_at,
     )
@@ -1190,6 +1237,7 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         update(m.NewsItem)
         .where(
             m.NewsItem.source_id == source_id,
+            m.NewsItem.topic_id == topic_id,
             m.NewsItem.external_id == item.external_id,
         )
         .values(**_update_news_item_values(item))
@@ -2675,6 +2723,7 @@ __all__ = [
     "get_channel_prompt_selection",
     "set_channel_prompt_block",
     "set_channel_topics",
+    "TopicSelectionError",
     "get_channel_topic_codes",
     "get_channel_primary_topic",
     "get_topic_by_code",
@@ -2684,6 +2733,7 @@ __all__ = [
     "create_topic",
     "upsert_source_topic",
     "remove_source_topic",
+    "deactivate_source_topics_except",
     "list_topic_sources",
     "list_source_topics",
     "get_topic_rubrics",
