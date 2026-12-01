@@ -29,7 +29,7 @@ async def test_cleanup_deletes_old_pending_and_keeps_fresh(
         await session.execute(
             update(m.Draft)
             .where(m.Draft.id == old_id)
-            .values(created_at=utcnow() - timedelta(hours=7))
+            .values(created_at=utcnow() - timedelta(hours=4))
         )
         await session.commit()
 
@@ -43,7 +43,7 @@ async def test_cleanup_deletes_old_pending_and_keeps_fresh(
 
 
 @pytest.mark.asyncio
-async def test_cleanup_deletes_published_and_keeps_publication(
+async def test_cleanup_deletes_published_with_publication(
     session_factory,
     make_channel,
     make_draft,
@@ -81,9 +81,7 @@ async def test_cleanup_deletes_published_and_keeps_publication(
 
         async with session_factory() as check:
             assert await check.get(m.Draft, draft_id) is None
-            publication = await check.get(m.Publication, publication_id)
-            assert publication is not None
-            assert publication.draft_id is None
+            assert await check.get(m.Publication, publication_id) is None
 
 
 @pytest.mark.asyncio
@@ -104,7 +102,7 @@ async def test_cleanup_skips_sending_publication(
         await session.execute(
             update(m.Draft)
             .where(m.Draft.id == draft_id)
-            .values(created_at=utcnow() - timedelta(hours=7))
+            .values(created_at=utcnow() - timedelta(hours=4))
         )
         await session.commit()
 
@@ -172,7 +170,7 @@ async def test_cleanup_deletes_preview_messages(
         await session.execute(
             update(m.Draft)
             .where(m.Draft.id == draft_id)
-            .values(created_at=utcnow() - timedelta(hours=7))
+            .values(created_at=utcnow() - timedelta(hours=4))
         )
         await session.commit()
 

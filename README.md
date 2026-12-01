@@ -61,8 +61,8 @@ publications            — результат публикации
 
 - `worker/publishing.py`: отправка одобренных постов, ретраи 429/5xx с backoff, кэш `image_cache` (URL → `tg_file_id`), восстановление зависших `sending` (`recover_stale_publications`, порог 15 минут). `notification_log` пишет `published`, `rights_lost`, `channel_deleted`, `reactivated`, `publish_stale`.
 - Лимит ожидающих черновиков общий для всего канала (по умолчанию 50): черновики всех авторов и администраторов учитываются в одном `channel_settings.drafts_limit`.
-- Черновики очищаются автоматически: `published` — через час после публикации, остальные — через 6 часов от создания. Если pending больше `drafts_limit`, самые старые pending удаляются до лимита. Записи `publications` сохраняются с `draft_id = NULL`, Telegram-превью удаляются.
-- `worker/main.py`: ARQ-воркер. Collector запускается каждые 30 секунд, генератор — со сдвигом на 15 секунд относительно collector, TTL-очистка — раз в час, очистка черновиков — каждые 15 минут, восстановление зависших публикаций — раз в 5 минут. Интервалы сбора и генерации — от 2 минут до 24 часов, у обоих есть свои значения и пресеты. На канал действует Redis-lock, тихие часы учитываются по `clients.timezone`. В manual-режиме генератор создаёт до `generate_batch_size` черновиков за цикл (по умолчанию 5), в auto — всегда один. Worker также исполняет задачи публикации и приоритетной генерации `generate_now` (кнопка «⚡ Сгенерировать сейчас» в главном меню).
+- Черновики очищаются автоматически: `published` — через час после публикации, остальные — через 3 часа от создания. Если pending больше `drafts_limit`, самые старые pending удаляются до лимита. Вместе с черновиком удаляются его `publications` со статусом не `sending`; Telegram-превью удаляются перед этим.
+- `worker/main.py`: ARQ-воркер. Collector запускается каждые 30 секунд, генератор — со сдвигом на 15 секунд относительно collector, TTL-очистка — раз в час, очистка черновиков — каждые 15 минут, восстановление зависших публикаций — раз в 5 минут. `cleanup_ttl` также удаляет `notification_log` старше 5 дней и `image_cache` старше 7 дней. Интервалы сбора и генерации — от 2 минут до 24 часов, у обоих есть свои значения и пресеты. На канал действует Redis-lock, тихие часы учитываются по `clients.timezone`. В manual-режиме генератор создаёт до `generate_batch_size` черновиков за цикл (по умолчанию 5), в auto — всегда один. Worker также исполняет задачи публикации и приоритетной генерации `generate_now` (кнопка «⚡ Сгенерировать сейчас» в главном меню).
 
 ### Новости и топики
 
@@ -70,7 +70,7 @@ publications            — результат публикации
 - `parsers/legacy_LentaRu.py` — исходный legacy-парсер, не импортируется; `parsers/fallback_lenta_legacy.py` — fallback-заглушка.
 - Топики кросс-источниковые: `topics` (канонические) + `source_topic_rubrics` (`source_id`, `topic_id`, `rubric_code`). Управление — функции `db.repos.create_topic`/`upsert_source_topic`/`remove_source_topic`/`list_topic_sources`/`list_source_topics`/`get_topic_rubrics`; алиасы `economy→economics`, `tech→science`, `security→forces`.
 - `split/dev.py`: fallback-сбор через `LentaParser` по маппингам `source_topic_rubrics` и **наивная группировка — одна новость на одну `grouped_news`**. При создании группы копирует источник в `grouped_news_sources`.
-- `split/grouping.py`: production-группировка по заголовку и `snippet` через DeepSeek; полная и инкрементальная (заголовки свежих групп за 12 часов, `existing_grouped_news_id`). System prompt — `prompts/grouping_v1.yaml`. Факты и мнения не выделяются. После успешной группировки исходные `news_items` удаляются, а `news_seen` хранит 72-часовую защиту от повторной вставки.
+- `split/grouping.py`: production-группировка по заголовку и `snippet` через DeepSeek; полная и инкрементальная (заголовки свежих групп за 2 часа, `existing_grouped_news_id`). System prompt — `prompts/grouping_v1.yaml`. Факты и мнения не выделяются. После успешной группировки исходные `news_items` удаляются, а `news_seen` хранит 72-часовую защиту от повторной вставки.
 - `llm/deepseek.py`: клиент DeepSeek с JSON mode, ретраями 429/5xx и отдельной обработкой 402.
 
 ### Генерация
@@ -92,14 +92,15 @@ publications            — результат публикации
 
 - `db/models.py`, `db/repos.py`: SQLAlchemy-модели **ERD v4.0 + prompt_blocks (25 таблиц)**.
 - Ключевые таблицы: `news_items`, `news_seen`, `grouped_news`, `grouped_news_sources`, `grouped_news_buffer`, `grouped_news_consumption`, `drafts`, `publications`.
-- `grouped_news` содержит `title`, `fingerprint`, `status`, TTL 12 часов.
+- `grouped_news` содержит `title`, `fingerprint`, `status`, TTL 2 часа.
 - `grouped_news_sources` содержит копии `title`/`body`/`url`/`image_urls` источников.
-- `news_seen` хранит дедупликацию 72 часа, `grouped_news_buffer` — снимки необработанных групп на 24 часа, `grouped_news_consumption` — какие каналы уже получили группу.
-- `publications.draft_id` nullable: история публикации сохраняется после удаления черновика.
-- Черновики: TTL 6 часов, published — 1 час, pending ограничены `drafts_limit`.
+- `news_seen` хранит дедупликацию 72 часа, `grouped_news_buffer` — снимки необработанных групп на 6 часов, `grouped_news_consumption` — какие каналы уже получили группу.
+- `publications.draft_id` nullable; `sent`/`failed` publications удаляются вместе с черновиком, `sending` защищает незавершённую публикацию.
+- Черновики: TTL 3 часа, published — 1 час, pending ограничены `drafts_limit`.
+- `notification_log` удаляется через 5 дней, `image_cache` — через 7 дней.
 - `channel_settings` содержит `sleep_enabled`, `show_source_links`, `collect_interval_sec`/`generate_interval_sec` (120–86400 секунд), `generate_batch_size` и выбранные `style_block_id`/`persona_block_id`/`emotion_block_id`.
 - `prompt_blocks` хранит системные и кастомные блоки промпта; `drafts.source_links` — JSON-снимок ссылок, `drafts.generation_meta` — коды/версии блоков, модель и `max_chars`.
-- Текущая миграция: `a7c9e1f3b5d2`.
+- Текущая миграция: `b8d4e6f2a1c3`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
 ### Надёжность и сервисные события
@@ -262,6 +263,7 @@ arq worker.main.WorkerSettings
 - `/members` — список участников активного канала (владелец).
 - `/kick` — удалить администратора из активного канала (владелец).
 - `/sleep` — включить/выключить режим сна канала (владелец и администратор).
+- `/clear_queue` — очистить очередь на генерацию текущего канала (владелец и администратор).
 - `/unlink` — отключить канал или покинуть его.
 
 ### Главное меню
@@ -269,7 +271,7 @@ arq worker.main.WorkerSettings
 `/start` открывает три раздела:
 
 - **Личный кабинет** — текущий канал и роль, `/connect`, `/list`, `/notifications`, настройки, участники и приглашение администратора. Owner-only кнопки скрыты от администраторов; кнопка «Покинуть канал» находится в разделе «Канал».
-- Главное меню показывает очередь на генерацию и кнопку **«⚡ Сгенерировать сейчас»**: она ставит приоритетную ARQ-задачу `generate_now`, если есть свежие группы и очередь черновиков не заполнена.
+- Главное меню показывает очередь на генерацию, кнопку **«⚡ Сгенерировать сейчас»** и кнопку **«🧹 Очистить очередь»**. Первая ставит приоритетную ARQ-задачу `generate_now`, вторая очищает очередь текущего канала через `grouped_news_consumption.kind='skipped'`. Кнопки главного меню расположены в две колонки.
 - **Настройки** — `/length`, `/style`, `/persona`, `/emotions`, режим сна, «Системный промпт» (style + persona + emotion + лимит, без base) и мастер «Темы и расписание».
 - **Канал** — `/new_post`, `/status`, режим сна, отключение/выход из канала и «🔄 Обновить». У администратора кнопка называется «Покинуть канал».
 

@@ -137,16 +137,23 @@ async def cleanup_ttl(ctx: dict) -> None:
         new_deleted = await repos.delete_expired_news(session)
         seen_deleted = await repos.delete_expired_news_seen(session)
         buffer_deleted = await repos.delete_expired_grouped_news_buffer(session)
+        notifications_deleted = await repos.delete_expired_notification_log(
+            session
+        )
+        images_deleted = await repos.delete_expired_image_cache(session)
         await session.commit()
 
     logger.info(
         "TTL cleanup: expired_groups=%s buffered_groups=%s "
-        "deleted_news=%s deleted_seen=%s deleted_buffer=%s",
+        "deleted_news=%s deleted_seen=%s deleted_buffer=%s "
+        "deleted_notifications=%s deleted_images=%s",
         archive_stats["expired_groups"],
         archive_stats["buffered_groups"],
         new_deleted + archive_stats["deleted_news"],
         seen_deleted,
         buffer_deleted,
+        notifications_deleted,
+        images_deleted,
     )
 
 

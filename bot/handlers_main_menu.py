@@ -10,6 +10,7 @@ from bot import (
     handlers_content,
     handlers_new_post,
     handlers_prompts,
+    handlers_queue,
 )
 from bot import menu as menu_ui
 from bot.deps import get_arq, session_factory
@@ -202,6 +203,41 @@ async def generate_now(
         return
 
     await callback.answer("⚡ Генерация запущена")
+    await _render_main(callback, state)
+
+
+@router.callback_query(F.data == menu_ui.MENU_CLEAR_QUEUE)
+async def clear_queue(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    channel = context["channel"]
+    if channel is None:
+        await callback.answer(
+            "Сначала подключите канал",
+            show_alert=True,
+        )
+        return
+    if context["role"] not in ("owner", "admin"):
+        await callback.answer(
+            "Нет доступа к каналу",
+            show_alert=True,
+        )
+        return
+
+    channel_label = channel.title or channel.username or str(channel.id)
+    ok, cleared, text = await handlers_queue.clear_queue_for_channel(
+        channel.id,
+        channel_label,
+    )
+    if not ok:
+        await callback.answer(text, show_alert=True)
+        return
+    await callback.answer(
+        text,
+        show_alert=cleared == 0,
+    )
     await _render_main(callback, state)
 
 

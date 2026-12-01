@@ -10,6 +10,7 @@ from db import repos
 
 MENU_MAIN = "menu:main"
 MENU_GENERATE_NOW = "menu:generate_now"
+MENU_CLEAR_QUEUE = "menu:clear_queue"
 MENU_CABINET = "menu:cabinet"
 MENU_SETTINGS = "menu:settings"
 MENU_CHANNEL = "menu:channel"
@@ -33,12 +34,6 @@ MENU_CHANNEL_STATUS = "menu:channel:status"
 MENU_CHANNEL_SLEEP = "menu:channel:sleep"
 MENU_CHANNEL_UNLINK = "menu:channel:unlink"
 
-TAGLINE = (
-    "Главное меню NewsShifter — бота для авторов и редакций Telegram-каналов: "
-    "собирает новости, готовит черновики и публикует посты под вашим "
-    "контролем."
-)
-
 POST_LENGTH_LABELS = {
     "short": "короткий — до 400 символов",
     "medium": "средний — до 800 символов",
@@ -52,6 +47,12 @@ def _button(
     callback_data: str,
 ) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=callback_data)
+
+
+def _two_columns(
+    buttons: list[InlineKeyboardButton],
+) -> list[list[InlineKeyboardButton]]:
+    return [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
 
 
 def _back_row(callback_data: str = MENU_MAIN) -> list[InlineKeyboardButton]:
@@ -241,8 +242,7 @@ def main_menu_text(ctx: dict, user) -> str:
     channel = ctx["channel"]
     if channel is None:
         return (
-            "🤖 <b>NewsShifter</b>\n"
-            f"{format_hint(TAGLINE)}\n\n"
+            "🤖 <b>Главное меню NewsShifter</b>\n\n"
             f"{format_bullet('Канал', 'нет подключённого канала')}\n\n"
             "<blockquote>🚀 Нажмите «Подключить канал» — настроим темы, "
             "расписание и оформление.</blockquote>"
@@ -252,15 +252,13 @@ def main_menu_text(ctx: dict, user) -> str:
     mode = settings.mode if settings is not None else "manual"
     drafts = f"{ctx['pending']} из {ctx['drafts_limit']}"
     return (
-        "🤖 <b>NewsShifter</b>\n"
-        f"{format_hint(TAGLINE)}\n\n"
+        "🤖 <b>Главное меню NewsShifter</b>\n\n"
         f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '»')}\n"
         f"{format_bullet('Роль', role_label(ctx['role']))}\n"
         f"{format_bullet('Режим', mode_label(mode))}\n"
         f"{format_bullet('Черновики', drafts)}\n"
         f"{format_bullet('Очередь на генерацию', str(ctx['waiting']))}\n\n"
-        f"{_next_run_block(ctx)}\n\n"
-        f"{format_hint('Выберите раздел ниже ↓')}"
+        f"{_next_run_block(ctx)}"
     )
 
 
@@ -301,8 +299,7 @@ def settings_text(ctx: dict) -> str:
         f"{format_bullet('Стиль', style)}\n"
         f"{format_bullet('Персона', persona)}\n"
         f"{format_bullet('Эмоции', emotion)}\n"
-        f"{format_bullet('Режим сна', sleep_label(ctx['settings']))}\n\n"
-        f"{format_hint('Выберите настройку ниже.')}"
+        f"{format_bullet('Режим сна', sleep_label(ctx['settings']))}"
     )
 
 
@@ -325,19 +322,19 @@ def channel_text(ctx: dict) -> str:
 def main_menu_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     channel = ctx["channel"]
     role = ctx["role"]
-    rows: list[list[InlineKeyboardButton]] = [
-        [_button("👤 Личный кабинет", MENU_CABINET)],
-    ]
+    buttons = [_button("👤 Личный кабинет", MENU_CABINET)]
     if role == "owner" and channel is not None:
-        rows.append([_button("⚙️ Настройки", MENU_SETTINGS)])
+        buttons.append(_button("⚙️ Настройки", MENU_SETTINGS))
     if channel is not None:
-        rows.append([_button("📝 Канал", MENU_CHANNEL)])
-    if channel is None:
-        rows.append([_button("➕ Подключить канал", MENU_CABINET_CONNECT)])
+        buttons.append(_button("📝 Канал", MENU_CHANNEL))
+    else:
+        buttons.append(_button("➕ Подключить канал", MENU_CABINET_CONNECT))
     if channel is not None:
-        rows.append([_button("⚡ Сгенерировать сейчас", MENU_GENERATE_NOW)])
-    rows.append(_exit_row())
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        buttons.append(_button("⚡ Сгенерировать сейчас", MENU_GENERATE_NOW))
+        if role in ("owner", "admin"):
+            buttons.append(_button("🧹 Очистить очередь", MENU_CLEAR_QUEUE))
+    buttons.extend(_exit_row())
+    return InlineKeyboardMarkup(inline_keyboard=_two_columns(buttons))
 
 
 def cabinet_keyboard(ctx: dict) -> InlineKeyboardMarkup:
@@ -437,7 +434,6 @@ __all__ = [
     "MENU_CHANNEL_STATUS",
     "MENU_CHANNEL_SLEEP",
     "MENU_CHANNEL_UNLINK",
-    "TAGLINE",
     "POST_LENGTH_LABELS",
     "DEFAULT_TIMEZONE",
     "channel_label",

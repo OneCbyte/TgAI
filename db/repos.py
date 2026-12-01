@@ -14,10 +14,12 @@ from db.session import utcnow
 
 NEWS_TTL_HOURS = 72
 NEWS_SEEN_TTL_HOURS = 72
-GROUPED_NEWS_TTL_HOURS = 12
-GROUPED_NEWS_BUFFER_TTL_HOURS = 24
-DRAFT_TTL_HOURS = 6
+GROUPED_NEWS_TTL_HOURS = 2
+GROUPED_NEWS_BUFFER_TTL_HOURS = 6
+DRAFT_TTL_HOURS = 3
 PUBLISHED_DRAFT_TTL_HOURS = 1
+NOTIFICATION_LOG_TTL_DAYS = 5
+IMAGE_CACHE_TTL_DAYS = 7
 DRAFTS_CLEANUP_BATCH = 500
 TTL_CLEANUP_BATCH = 200
 
@@ -1629,6 +1631,22 @@ async def delete_expired_grouped_news_buffer(session: AsyncSession) -> int:
     return result.rowcount or 0
 
 
+async def delete_expired_notification_log(session: AsyncSession) -> int:
+    cutoff = utcnow() - timedelta(days=NOTIFICATION_LOG_TTL_DAYS)
+    result = await session.execute(
+        delete(m.NotificationLog).where(m.NotificationLog.created_at < cutoff)
+    )
+    return result.rowcount or 0
+
+
+async def delete_expired_image_cache(session: AsyncSession) -> int:
+    cutoff = utcnow() - timedelta(days=IMAGE_CACHE_TTL_DAYS)
+    result = await session.execute(
+        delete(m.ImageCache).where(m.ImageCache.updated_at < cutoff)
+    )
+    return result.rowcount or 0
+
+
 async def get_expired_grouped_news(
     session: AsyncSession,
     limit: int = TTL_CLEANUP_BATCH,
@@ -1857,6 +1875,36 @@ async def count_fresh_grouped_news_for_channel(
     )
     count = await session.scalar(statement)
     return int(count or 0)
+
+
+async def clear_generation_queue(
+    session: AsyncSession,
+    channel_id: int,
+) -> int:
+    statement = _fresh_grouped_news_for_channel(channel_id).with_only_columns(
+        m.GroupedNews.id
+    )
+    group_ids = list((await session.scalars(statement)).all())
+    if not group_ids:
+        return 0
+
+    now = utcnow()
+    rows = [
+        {
+            "channel_id": channel_id,
+            "grouped_news_id": grouped_news_id,
+            "draft_id": None,
+            "kind": "skipped",
+            "consumed_at": now,
+        }
+        for grouped_news_id in group_ids
+    ]
+    await session.execute(
+        mysql_insert(m.GroupedNewsConsumption)
+        .values(rows)
+        .prefix_with("IGNORE")
+    )
+    return len(group_ids)
 
 
 async def get_channel_generation_diagnostics(
@@ -2666,6 +2714,8 @@ __all__ = [
     "delete_news_items_for_groups",
     "delete_expired_news_seen",
     "delete_expired_grouped_news_buffer",
+    "delete_expired_notification_log",
+    "delete_expired_image_cache",
     "get_expired_grouped_news",
     "get_group_consumption_channel_ids",
     "get_group_draft_channel_ids",
@@ -2675,6 +2725,7 @@ __all__ = [
     "pick_fresh_grouped_news",
     "pick_fresh_grouped_news_batch",
     "count_fresh_grouped_news_for_channel",
+    "clear_generation_queue",
     "get_channel_generation_diagnostics",
     "count_pending_drafts",
     "mark_group_consumed",

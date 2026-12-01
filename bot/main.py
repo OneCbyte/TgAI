@@ -14,6 +14,7 @@ from bot import (
     handlers_menu,
     handlers_new_post,
     handlers_prompts,
+    handlers_queue,
     handlers_settings,
 )
 from bot.commands import BOT_COMMANDS
@@ -46,6 +47,7 @@ dp.include_router(handlers_content.router)
 dp.include_router(handlers_prompts.router)
 dp.include_router(handlers_drafts.router)
 dp.include_router(handlers_new_post.router)
+dp.include_router(handlers_queue.router)
 dp.include_router(handlers_chat_member.router)
 dp.include_router(handlers_menu.router)
 
