@@ -1,9 +1,12 @@
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
+from sqlalchemy import select
 
 import redis_keys
 from config import settings
+from db import models as m
 from contracts.interfaces import LLMClient, NewsParser, Split
 from llm.mock import MockLLMClient
 from notifications import notify_chat, notify_operator
@@ -65,3 +68,39 @@ async def test_notify_chat_swallows_errors():
     sent = await notify_chat(bot, 1, "text")
 
     assert sent is False
+
+
+@pytest.mark.asyncio
+async def test_notify_chat_marks_blocked_on_chat_not_found(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=970001,
+            tg_channel_id=-100970000001,
+        )
+        await session.commit()
+        client_id = channel.client_id
+        chat_id = 970001
+
+    bot = AsyncMock()
+    bot.send_message = AsyncMock(
+        side_effect=TelegramBadRequest(None, "Bad Request: chat not found")
+    )
+
+    sent = await notify_chat(
+        bot,
+        chat_id,
+        "text",
+        session_factory=session_factory,
+    )
+
+    async with session_factory() as session:
+        blocked = await session.scalar(
+            select(m.Client.is_bot_blocked).where(m.Client.id == client_id)
+        )
+
+    assert sent is False
+    assert blocked == 1

@@ -29,12 +29,41 @@ async def test_upsert_client_idempotent(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_upsert_client_clears_blocked_flag(session_factory):
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=810004,
+            tg_chat_id=810004,
+        )
+        await repos.mark_client_blocked(session, 810004)
+        await session.commit()
+        assert await session.scalar(
+            select(m.Client.is_bot_blocked).where(m.Client.id == client_id)
+        ) == 1
+
+        await repos.upsert_client(
+            session,
+            tg_user_id=810004,
+            tg_chat_id=810004,
+        )
+        await session.commit()
+        blocked = await session.scalar(
+            select(m.Client.is_bot_blocked).where(m.Client.id == client_id)
+        )
+
+    assert blocked == 0
+
+
+@pytest.mark.asyncio
 async def test_news_dedup_by_source_external(session_factory):
     item = NewsItem(
         source_code=NewsSource.LENTA,
         external_id="dedup-1",
         topic_code="russia",
         title="Dedup",
+        snippet="Short lead",
+        body="Full article body",
         fetched_at=utcnow(),
     )
     async with session_factory() as session:
@@ -46,9 +75,17 @@ async def test_news_dedup_by_source_external(session_factory):
         count = await session.scalar(
             select(func.count(m.NewsItem.id)).where(m.NewsItem.external_id == "dedup-1")
         )
+        stored_body = await session.scalar(
+            select(m.NewsItem.body).where(m.NewsItem.external_id == "dedup-1")
+        )
+        stored_snippet = await session.scalar(
+            select(m.NewsItem.snippet).where(m.NewsItem.external_id == "dedup-1")
+        )
         assert first is True
         assert second is False
         assert count == 1
+        assert stored_body == "Full article body"
+        assert stored_snippet == "Short lead"
 
 
 @pytest.mark.asyncio
@@ -62,36 +99,329 @@ async def test_default_drafts_limit_is_50(session_factory, make_client):
         await session.commit()
         settings = await repos.get_channel_settings(session, channel_id)
     assert settings.drafts_limit == 50
+    assert settings.sleep_enabled == 0
+    assert settings.show_source_links == 0
+    assert settings.collect_interval_sec == 120
+    assert settings.generate_interval_sec == 900
+    assert settings.generate_batch_size == 5
 
 
 @pytest.mark.asyncio
-async def test_pick_fresh_cluster_skips_used(session_factory, make_channel, make_cluster):
+async def test_two_minute_generation_interval_and_batch_size(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810106,
+            tg_channel_id=-100810000106,
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            generate_interval_sec=120,
+            generate_batch_size=4,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.generate_interval_sec == 120
+    assert settings.generate_batch_size == 4
+
+
+@pytest.mark.asyncio
+async def test_news_upsert_fills_missing_body(session_factory):
+    item = NewsItem(
+        source_code=NewsSource.LENTA,
+        external_id="fill-body-1",
+        topic_code="russia",
+        title="Fill body",
+        fetched_at=utcnow(),
+    )
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item)
+        item.body = "FULL ARTICLE BODY"
+        item.snippet = "Lead"
+        assert not await repos.upsert_news_item(session, item)
+        await session.commit()
+        stored = await session.scalar(
+            select(m.NewsItem.body).where(
+                m.NewsItem.external_id == "fill-body-1"
+            )
+        )
+    assert stored == "FULL ARTICLE BODY"
+
+
+@pytest.mark.asyncio
+async def test_collection_interval_requires_at_least_two_minutes(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810108,
+            tg_channel_id=-100810000108,
+        )
+        with pytest.raises(ValueError):
+            await repos.save_settings(
+                session,
+                channel.id,
+                collect_interval_sec=60,
+            )
+        await repos.save_settings(
+            session,
+            channel.id,
+            collect_interval_sec=120,
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            collect_interval_sec=86400,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.collect_interval_sec == 86400
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError):
+            await repos.save_settings(
+                session,
+                channel.id,
+                collect_interval_sec=86401,
+            )
+
+
+@pytest.mark.asyncio
+async def test_generation_interval_rejects_over_24_hours(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810107,
+            tg_channel_id=-100810000107,
+        )
+        with pytest.raises(ValueError):
+            await repos.save_settings(
+                session,
+                channel.id,
+                generate_interval_sec=86401,
+            )
+        await repos.save_settings(
+            session,
+            channel.id,
+            generate_interval_sec=86400,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.generate_interval_sec == 86400
+
+
+@pytest.mark.asyncio
+async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel, make_grouped_news):
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=810101, tg_channel_id=-100810000101)
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        used = await make_cluster(session)
+        used = await make_grouped_news(session)
         await session.commit()
 
         await repos.create_draft(session, channel.id, used.id, "used cluster")
         await session.commit()
-        assert await repos.pick_fresh_cluster(session, channel.id) is None
+        assert await repos.pick_fresh_grouped_news(session, channel.id) is None
 
-        fresh = await make_cluster(session)
+        fresh = await make_grouped_news(session)
         await session.commit()
-        picked = await repos.pick_fresh_cluster(session, channel.id)
+        picked = await repos.pick_fresh_grouped_news(session, channel.id)
         assert picked is not None
         assert picked.id == fresh.id
 
 
 @pytest.mark.asyncio
-async def test_create_draft_limit(session_factory, make_channel, make_cluster):
+async def test_pick_fresh_grouped_news_batch_is_fifo(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810103,
+            tg_channel_id=-100810000103,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        first = await make_grouped_news(session, title="first")
+        second = await make_grouped_news(session, title="second")
+        third = await make_grouped_news(session, title="third")
+        await session.commit()
+
+        batch = await repos.pick_fresh_grouped_news_batch(
+            session,
+            channel.id,
+            limit=2,
+        )
+        waiting = await repos.count_fresh_grouped_news_for_channel(
+            session,
+            channel.id,
+        )
+
+    assert [group.id for group in batch] == [first.id, second.id]
+    assert third.id not in [group.id for group in batch]
+    assert waiting == 3
+
+
+@pytest.mark.asyncio
+async def test_channel_generation_diagnostics(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810104,
+            tg_channel_id=-100810000104,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await make_grouped_news(session, title="waiting")
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        await repos.update_topic_last_collected(session, "russia")
+        await session.commit()
+
+        diagnostics = await repos.get_channel_generation_diagnostics(
+            session,
+            channel.id,
+        )
+
+    assert diagnostics["waiting"] == 1
+    assert diagnostics["job"] is not None
+    assert diagnostics["job"].status == "scheduled"
+    assert diagnostics["last_collected_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_has_active_topic_channels_respects_sleep(
+    session_factory, make_channel
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810201,
+            tg_channel_id=-100810000201,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await session.commit()
+        assert await repos.has_active_topic_channels(session, "russia") is True
+
+        await repos.save_settings(session, channel.id, sleep_enabled=1)
+        await session.commit()
+        assert await repos.has_active_topic_channels(session, "russia") is False
+
+
+@pytest.mark.asyncio
+async def test_show_source_links_setting_persists(session_factory, make_channel):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810202,
+            tg_channel_id=-100810000202,
+        )
+        await repos.save_settings(session, channel.id, show_source_links=1)
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+    assert settings.show_source_links == 1
+
+
+@pytest.mark.asyncio
+async def test_detach_channel_soft_deletes_and_keeps_history(
+    session_factory,
+    make_channel,
+    make_draft,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810203,
+            tg_channel_id=-100810000203,
+        )
+        draft = await make_draft(
+            session,
+            channel.id,
+            status="approved",
+        )
+        publication_id = await repos.create_publication_sending(
+            session,
+            draft.id,
+            channel.id,
+        )
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        invite_token = await repos.create_invite(
+            session,
+            channel.id,
+            channel.client_id,
+        )
+        await repos.set_active_channel(
+            session,
+            channel.client_id,
+            channel.id,
+        )
+        await repos.save_settings(session, channel.id, sleep_enabled=1)
+        await session.commit()
+
+        await repos.detach_channel(session, channel.id)
+        await session.commit()
+
+        channel_row = await session.get(m.Channel, channel.id)
+        assert channel_row is not None
+        assert channel_row.status == "removed"
+
+        job = await session.scalar(
+            select(m.Job).where(m.Job.channel_id == channel.id)
+        )
+        assert job is not None
+        assert job.status == "paused"
+
+        await session.refresh(draft)
+        assert draft.status == "expired"
+
+        assert await repos.list_client_channels(
+            session,
+            channel.client_id,
+        ) == []
+
+        preference = await session.get(
+            m.ClientPreference,
+            channel.client_id,
+        )
+        assert preference is not None
+        assert preference.active_channel_id is None
+
+        invite = await session.scalar(
+            select(m.ChannelInvite).where(
+                m.ChannelInvite.token == invite_token
+            )
+        )
+        assert invite is not None
+        assert invite.revoked_at is not None
+
+        # History stays, so unlink does not hit publications.draft_id FK.
+        assert await session.get(m.Publication, publication_id) is not None
+        assert await session.get(m.Draft, draft.id) is not None
+        settings = await repos.get_channel_settings(session, channel.id)
+        assert settings is not None
+        assert settings.sleep_enabled == 0
+
+
+@pytest.mark.asyncio
+async def test_create_draft_limit(session_factory, make_channel, make_grouped_news):
     async with session_factory() as session:
         channel = await make_channel(
             session, tg_user_id=810102, tg_channel_id=-100810000102, drafts_limit=2
         )
-        c1 = await make_cluster(session)
-        c2 = await make_cluster(session)
-        c3 = await make_cluster(session)
+        c1 = await make_grouped_news(session)
+        c2 = await make_grouped_news(session)
+        c3 = await make_grouped_news(session)
         await session.commit()
 
         await repos.create_draft(session, channel.id, c1.id, "first")
@@ -133,41 +463,7 @@ async def test_publication_two_phase_posts_count(session_factory, make_channel, 
 
 
 @pytest.mark.asyncio
-async def test_expire_pending_keeps_rejected_and_published(
-    session_factory, make_channel, make_draft
-):
-    async with session_factory() as session:
-        channel = await make_channel(session, tg_user_id=810104, tg_channel_id=-100810000104)
-        pending = await make_draft(session, channel.id, status="pending")
-        rejected = await make_draft(session, channel.id, status="rejected")
-        published = await make_draft(session, channel.id, status="published")
-        await session.commit()
-
-        await session.execute(
-            update(m.Draft)
-            .where(m.Draft.id.in_([pending.id, rejected.id, published.id]))
-            .values(created_at=utcnow() - timedelta(hours=25))
-        )
-        await session.commit()
-
-        expired = await repos.expire_pending_drafts(session)
-        await session.commit()
-
-        rows = await session.execute(
-            select(m.Draft.id, m.Draft.status).where(
-                m.Draft.id.in_([pending.id, rejected.id, published.id])
-            )
-        )
-        statuses = dict(rows.all())
-
-        assert expired == 1
-        assert statuses[pending.id] == "expired"
-        assert statuses[rejected.id] == "rejected"
-        assert statuses[published.id] == "published"
-
-
-@pytest.mark.asyncio
-async def test_ttl_delete_news_and_clusters(session_factory, make_cluster):
+async def test_ttl_delete_news_and_grouped_news(session_factory, make_grouped_news):
     async with session_factory() as session:
         item = NewsItem(
             source_code=NewsSource.LENTA,
@@ -186,12 +482,12 @@ async def test_ttl_delete_news_and_clusters(session_factory, make_cluster):
         await session.commit()
         assert await repos.delete_expired_news(session) == 1
 
-        cluster = await make_cluster(session)
+        group = await make_grouped_news(session)
         await session.commit()
         await session.execute(
-            update(m.EventCluster)
-            .where(m.EventCluster.id == cluster.id)
+            update(m.GroupedNews)
+            .where(m.GroupedNews.id == group.id)
             .values(expires_at=utcnow() - timedelta(seconds=1))
         )
         await session.commit()
-        assert await repos.delete_expired_clusters(session) == 1
+        assert await repos.delete_expired_grouped_news(session) == 1

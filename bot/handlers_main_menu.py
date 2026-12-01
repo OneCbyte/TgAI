@@ -1,0 +1,482 @@
+import logging
+
+from aiogram import Bot, F, Router, types
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.fsm.context import FSMContext
+
+from bot import (
+    channel_sync,
+    handlers_connect,
+    handlers_content,
+    handlers_new_post,
+    handlers_prompts,
+)
+from bot import menu as menu_ui
+from bot.deps import get_arq, session_factory
+from db import repos
+from db.session import utcnow
+
+
+logger = logging.getLogger(__name__)
+router = Router()
+
+
+class _MenuMessage:
+    """Message-like proxy: menu actions edit the current menu message."""
+
+    def __init__(self, callback: types.CallbackQuery) -> None:
+        self._callback = callback
+        self.from_user = callback.from_user
+        self.chat = callback.message.chat
+        self.text = ""
+
+    async def answer(self, text: str, **kwargs) -> None:
+        await self._callback.message.edit_text(text, **kwargs)
+
+
+async def _context(callback: types.CallbackQuery) -> dict:
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            callback.from_user,
+            callback.message.chat.id,
+        )
+        await session.commit()
+    return context
+
+
+async def _edit_menu(
+    callback: types.CallbackQuery,
+    text: str,
+    keyboard=None,
+) -> None:
+    try:
+        await callback.message.edit_text(
+            text,
+            reply_markup=keyboard,
+            parse_mode="HTML",
+        )
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            return
+        await callback.message.answer(
+            text,
+            reply_markup=keyboard,
+            parse_mode="HTML",
+        )
+
+
+async def _render_main(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.clear()
+    context = await _context(callback)
+    await _edit_menu(
+        callback,
+        menu_ui.main_menu_text(context, callback.from_user),
+        menu_ui.main_menu_keyboard(context),
+    )
+
+
+async def _render_cabinet(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.clear()
+    context = await _context(callback)
+    await _edit_menu(
+        callback,
+        menu_ui.cabinet_text(context, callback.from_user),
+        menu_ui.cabinet_keyboard(context),
+    )
+
+
+async def _render_settings(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> bool:
+    await state.clear()
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer(
+            "Сначала подключите канал",
+            show_alert=True,
+        )
+        await _render_main(callback, state)
+        return False
+    if context["role"] != "owner":
+        await callback.answer(
+            "Настройки доступны только владельцу канала",
+            show_alert=True,
+        )
+        await _render_cabinet(callback, state)
+        return False
+    await _edit_menu(
+        callback,
+        menu_ui.settings_text(context),
+        menu_ui.settings_keyboard(context),
+    )
+    return True
+
+
+async def _render_channel(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> bool:
+    await state.clear()
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer(
+            "Сначала подключите канал",
+            show_alert=True,
+        )
+        await _render_main(callback, state)
+        return False
+    await _edit_menu(
+        callback,
+        menu_ui.channel_text(context),
+        menu_ui.channel_keyboard(context),
+    )
+    return True
+
+
+@router.callback_query(F.data == menu_ui.MENU_MAIN)
+async def open_main(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    bot: Bot | None = None,
+) -> None:
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            callback.from_user,
+            callback.message.chat.id,
+        )
+    await _render_main(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_GENERATE_NOW)
+async def generate_now(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    channel = context["channel"]
+    if channel is None:
+        await callback.answer(
+            "Сначала подключите канал",
+            show_alert=True,
+        )
+        return
+    if context["waiting"] <= 0:
+        await callback.answer(
+            "Нет свежих новостей для генерации",
+            show_alert=True,
+        )
+        return
+    if context["pending"] >= context["drafts_limit"]:
+        await callback.answer(
+            "Очередь черновиков заполнена",
+            show_alert=True,
+        )
+        return
+
+    try:
+        arq = await get_arq()
+        await arq.enqueue_job(
+            "generate_now",
+            channel.id,
+            callback.message.chat.id,
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось поставить приоритетную генерацию channel=%s",
+            channel.id,
+        )
+        await callback.answer(
+            "Не удалось запустить генерацию",
+            show_alert=True,
+        )
+        return
+
+    await callback.answer("⚡ Генерация запущена")
+    await _render_main(callback, state)
+
+
+@router.callback_query(F.data == menu_ui.MENU_CABINET)
+async def open_cabinet(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await _render_cabinet(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS)
+async def open_settings(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    bot: Bot | None = None,
+) -> None:
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            callback.from_user,
+            callback.message.chat.id,
+        )
+    await _render_settings(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CHANNEL)
+async def open_channel(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await _render_channel(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CABINET_CONNECT)
+async def cabinet_connect(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+) -> None:
+    await state.clear()
+    await handlers_connect.cmd_connect(
+        _MenuMessage(callback),
+        state,
+        bot,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CABINET_LIST)
+async def cabinet_list(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.clear()
+    await handlers_connect.cmd_list(_MenuMessage(callback))
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CABINET_MEMBERS)
+async def cabinet_members(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.clear()
+    await handlers_connect.cmd_members(_MenuMessage(callback))
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CABINET_NOTIFICATIONS)
+async def cabinet_notifications(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.clear()
+    await handlers_connect.cmd_notifications(_MenuMessage(callback))
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CABINET_INVITE)
+async def cabinet_invite(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+) -> None:
+    await state.clear()
+    await handlers_connect.cmd_invite(_MenuMessage(callback), bot)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CHANNEL_UNLINK)
+async def channel_unlink(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await handlers_connect.cmd_unlink(_MenuMessage(callback), state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_WIZARD)
+async def settings_wizard(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return
+    if context["role"] != "owner":
+        await callback.answer(
+            "Настройки доступны только владельцу канала",
+            show_alert=True,
+        )
+        return
+
+    await state.clear()
+    await handlers_connect._start_settings(
+        _MenuMessage(callback),
+        state,
+        context["channel"].id,
+        menu_ui.channel_label(context["channel"]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_LENGTH)
+async def settings_length(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await handlers_content.cmd_length(_MenuMessage(callback), state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_STYLE)
+async def settings_style(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await handlers_prompts.cmd_style(_MenuMessage(callback), state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_PERSONA)
+async def settings_persona(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await handlers_prompts.cmd_persona(_MenuMessage(callback), state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_EMOTIONS)
+async def settings_emotions(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await handlers_prompts.cmd_emotions(_MenuMessage(callback), state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_PROMPT)
+async def settings_prompt(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return
+    if context["role"] != "owner":
+        await callback.answer(
+            "Настройки доступны только владельцу канала",
+            show_alert=True,
+        )
+        return
+
+    await state.clear()
+    await handlers_prompts.show_system_prompt(
+        _MenuMessage(callback),
+        context["channel"],
+        context["prompt_selection"],
+        context["settings"],
+    )
+    await callback.answer()
+
+
+async def _toggle_sleep(
+    callback: types.CallbackQuery,
+    context: dict,
+) -> None:
+    channel = context["channel"]
+    settings = context["settings"]
+    current = settings.sleep_enabled if settings is not None else 0
+    sleep_enabled = 0 if current else 1
+    async with session_factory() as session:
+        await repos.save_settings(
+            session,
+            channel.id,
+            sleep_enabled=sleep_enabled,
+        )
+        if not sleep_enabled and channel.status == "active":
+            await repos.set_job_status(
+                session,
+                channel.id,
+                status="scheduled",
+                next_run_at=utcnow(),
+            )
+        await session.commit()
+
+    await callback.answer(
+        "Режим сна включён" if sleep_enabled else "Режим сна выключен"
+    )
+
+
+@router.callback_query(F.data == menu_ui.MENU_SETTINGS_SLEEP)
+async def settings_sleep(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return
+    if context["role"] != "owner":
+        await callback.answer(
+            "Настройки доступны только владельцу канала",
+            show_alert=True,
+        )
+        return
+
+    await _toggle_sleep(callback, context)
+    await _render_settings(callback, state)
+
+
+@router.callback_query(F.data == menu_ui.MENU_CHANNEL_SLEEP)
+async def channel_sleep(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _context(callback)
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return
+    if context["role"] not in ("owner", "admin"):
+        await callback.answer(
+            "Нет доступа к настройкам канала",
+            show_alert=True,
+        )
+        return
+
+    await _toggle_sleep(callback, context)
+    await _render_channel(callback, state)
+
+
+@router.callback_query(F.data == menu_ui.MENU_CHANNEL_NEW_POST)
+async def channel_new_post(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await handlers_new_post.cmd_new_post(_MenuMessage(callback), state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == menu_ui.MENU_CHANNEL_STATUS)
+async def channel_status(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.clear()
+    await handlers_connect.cmd_status(_MenuMessage(callback))
+    await callback.answer()
+
+
+__all__ = ["router"]

@@ -33,6 +33,26 @@ class FakeSession:
         return False
 
 
+class FakeTextResponse(FakeResponse):
+    def __init__(self, text, status=200):
+        super().__init__({}, status=status)
+        self._text = text
+
+    async def text(self):
+        return self._text
+
+
+class ArticleSession(FakeSession):
+    def __init__(self, api_payload, article_html):
+        super().__init__(FakeResponse(api_payload))
+        self._article_html = article_html
+
+    def get(self, url, params=None, headers=None):
+        if params is None:
+            return FakeTextResponse(self._article_html)
+        return self._response
+
+
 class FailingSession:
     def get(self, url, params=None, headers=None):
         raise RuntimeError("network down")
@@ -49,6 +69,47 @@ def _patch_client_session(monkeypatch, factory):
 
 
 @pytest.mark.asyncio
+async def test_lenta_fetches_article_when_search_text_is_missing(monkeypatch):
+    payload = {
+        "matches": [
+            {
+                "docid": "article-1",
+                "url": "https://lenta.ru/news/article-1/",
+                "title": "Short title",
+                "snippet": "Short lead",
+            }
+        ]
+    }
+    page = (
+        '<div class="topic-body__content _news">'
+        '<p class="topic-body__content-text">Полная деталь статьи.</p>'
+        "</div>"
+    )
+    _patch_client_session(
+        monkeypatch,
+        lambda timeout=None, headers=None: ArticleSession(payload, page),
+    )
+
+    items = await LentaParser().get_news("russia")
+
+    assert len(items) == 1
+    assert items[0].body == "Полная деталь статьи."
+
+
+def test_lenta_extracts_article_body_from_page():
+    page = (
+        '<div class="topic-body__content _news">'
+        '<p class="topic-body__content-text">Первая &amp; деталь.</p>'
+        '<p class="topic-body__content-text">Вторая деталь.</p>'
+        "</div>"
+    )
+
+    assert LentaParser()._extract_article_body(page) == (
+        "Первая & деталь. Вторая деталь."
+    )
+
+
+@pytest.mark.asyncio
 async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
     payload = {
         "matches": [
@@ -56,9 +117,16 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
                 "docid": "1",
                 "url": "https://lenta.ru/1",
                 "title": "Title one",
+                "text": "<p>Full <b>body</b> text</p>",
+                "snippet": "Lead <b>snippet</b>",
                 "image_url": "https://img/1.jpg",
             },
-            {"docid": "2", "url": "https://lenta.ru/2", "title": "Title two"},
+            {
+                "docid": "2",
+                "url": "https://lenta.ru/2",
+                "title": "Title two",
+                "snippet": "Short snippet",
+            },
             {"no_docid_no_url": True, "title": "skipped"},
         ]
     }
@@ -73,6 +141,32 @@ async def test_lenta_parses_matches_to_news_items(monkeypatch, lenta_fixture):
     assert all(isinstance(item, NewsItem) for item in items)
     assert items[0].external_id == "1"
     assert items[0].image_url == "https://img/1.jpg"
+    assert items[0].body == "Full body text"
+    assert items[0].snippet == "Lead snippet"
+    assert items[1].body == "Short snippet"
+    assert items[1].snippet == "Short snippet"
+
+
+@pytest.mark.asyncio
+async def test_lenta_leaves_body_empty_without_text(monkeypatch):
+    payload = {
+        "matches": [
+            {
+                "docid": "3",
+                "url": "https://lenta.ru/3",
+                "title": "Title three",
+            }
+        ]
+    }
+    _patch_client_session(
+        monkeypatch,
+        lambda timeout=None, headers=None: FakeSession(FakeResponse(payload)),
+    )
+
+    items = await LentaParser().get_news("russia")
+
+    assert len(items) == 1
+    assert items[0].body is None
 
 
 @pytest.mark.asyncio

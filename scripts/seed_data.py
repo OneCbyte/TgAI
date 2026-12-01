@@ -6,12 +6,28 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config import settings
 from db import repos
 from db.models import Source, Topic
+from scripts.seed_prompt_blocks import seed_prompt_blocks
 
 
 SOURCES = [
-    {"code": "lenta", "kind": "web_api", "is_enabled": 1},
-    {"code": "tg_preset", "kind": "telegram", "is_enabled": 1},
-    {"code": "news_tbd", "kind": "tbd", "is_enabled": 0},
+    {
+        "code": "lenta",
+        "display_name": "Lenta.ru",
+        "kind": "web_api",
+        "is_enabled": 1,
+    },
+    {
+        "code": "tg_preset",
+        "display_name": "Telegram-пресеты",
+        "kind": "telegram",
+        "is_enabled": 1,
+    },
+    {
+        "code": "news_tbd",
+        "display_name": "Источник TBD",
+        "kind": "tbd",
+        "is_enabled": 0,
+    },
 ]
 
 TOPICS = [
@@ -165,12 +181,14 @@ async def main() -> None:
                 topics_created = await seed_topics(session)
                 mappings_created = await seed_source_topic_rubrics(session)
                 preset_channels_created = await seed_preset_stub(session)
+                prompt_blocks_changed = await seed_prompt_blocks(session)
 
         total_created = (
             sources_created
             + topics_created
             + mappings_created
             + preset_channels_created
+            + prompt_blocks_changed
         )
         print(
             "Создано записей: "
@@ -178,6 +196,7 @@ async def main() -> None:
             f"topics={topics_created}, "
             f"mappings={mappings_created}, "
             f"preset_channels={preset_channels_created}, "
+            f"prompt_blocks={prompt_blocks_changed}, "
             f"всего={total_created}"
         )
     finally:

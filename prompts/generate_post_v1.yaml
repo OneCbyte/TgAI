@@ -1,0 +1,12 @@
+id: generate_post
+version: 2
+# Base system prompt подключается из отдельного файла.
+system_file: base_prompt.txt
+user: |
+  Тема: {topic}
+
+  Заголовок новости:
+  {title}
+
+  Источники:
+  {sources}

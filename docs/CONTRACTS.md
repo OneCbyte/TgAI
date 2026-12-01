@@ -1,9 +1,12 @@
 # Контракты
 - Контракты — стабильные интерфейсы и схемы данных между модулями проекта.
 - Контракты проекта находятся в каталоге `contracts/`.
-- Модели новостей описаны в `contracts/news.py`.
-- Модели кластеризации описаны в `contracts/clusters.py`. Кластер содержит `summary`, `item_indexes`, `facts[]` и `items[]`; `facts` — список фактов из источников (мапится в `event_clusters.facts`).
+- Модели новостей описаны в `contracts/news.py`; `NewsItem` содержит `title`, `snippet`, `body`, `url`, изображения и дату публикации.
+- `contracts/clusters.py` содержит `Cluster`/`ClusterBatchResponse` и `group_fingerprint()`. `Cluster` используется fallback-`DevSplit`; в production-группировке (`split/grouping.py`) ответ LLM валидируется в формат `groups[]` с `news_item_ids` и `existing_grouped_news_id`. System prompt группировщика — `prompts/grouping_v1.yaml`. Факты и мнения в MVP не выделяются; `grouped_news_sources` хранит копии источников.
 - Протоколы модулей описаны в `contracts/interfaces.py`: `Split`, `LLMClient`, `NewsParser`. `NewsParser.get_news(topic_code, rubric_code, size, query)` возвращает `list[NewsItem]`.
+- Контракт сплиттера/группировщика для Александра — `docs/SPLITTER_CONTRACT.md`; примеры запроса/ответа — `docs/examples/grouping/`.
+- Контракт генератора постов для Александра — `docs/GENERATOR_CONTRACT.md`; примеры входа, блоков, system prompt и ручной стилизации — `docs/examples/generator/`.
+- Блоки system prompt (`style`, `persona`, `emotion`) хранятся в `prompt_blocks`; выбор канала — `channel_settings.*_block_id`; сборка — `gen.generate.build_system_prompt()`.
 - Парсеры, буфер БД, Split и LLM должны использовать эти контракты.
 - Реализация модулей может заменяться без изменения потребителей интерфейса.
 - Контракт изменяется только через совместный PR.

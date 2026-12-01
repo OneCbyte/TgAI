@@ -1,7 +1,10 @@
+import html
+
 from aiogram import Bot, F, Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
+from bot import menu as menu_ui
 from bot.deps import session_factory
 from bot.keyboards import new_post_composition_keyboard
 from bot.previews import fanout_draft_preview
@@ -57,9 +60,12 @@ async def cmd_new_post(message: types.Message, state: FSMContext) -> None:
     )
     await state.set_state(NewPostStates.collecting_content)
     await message.answer(
-        f"Текущий канал: «{channel_label}». Пришли текст и/или фото. "
-        "Можно отправить их несколькими сообщениями, затем нажми «Готово».",
+        "✍️ <b>Новый пост</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
+        "Пришлите текст и/или фото. Можно несколькими сообщениями, затем "
+        "нажмите «Готово».",
         reply_markup=new_post_composition_keyboard(),
+        parse_mode="HTML",
     )
 
 
@@ -104,16 +110,24 @@ async def collect_new_post_content(
         new_post_text_parts=text_parts,
         new_post_image_file_ids=image_file_ids,
     )
-    text_summary = f"Текста: {len(text_parts)} фрагм." if text_parts else "Текст не добавлен"
+    text_summary = (
+        f"{len(text_parts)} фрагм."
+        if text_parts
+        else "не добавлен"
+    )
     image_summary = (
-        f"добавлено фото: {len(image_file_ids)}"
+        f"{len(image_file_ids)}"
         if image_file_ids
-        else "фото не добавлено"
+        else "не добавлено"
     )
     await message.answer(
-        f"Канал «{channel_title}»: принято — {text_summary}, {image_summary}. "
-        "Можешь отправить ещё или нажать «Готово».",
+        "✍️ <b>Новый пост</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(channel_title) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Текст', text_summary)}\n"
+        f"{menu_ui.format_bullet('Фото', image_summary)}\n\n"
+        f"{menu_ui.format_hint('Отправьте ещё или нажмите «Готово».')}",
         reply_markup=new_post_composition_keyboard(),
+        parse_mode="HTML",
     )
 
 
@@ -192,7 +206,7 @@ async def finish_new_post(
             draft_id = await repos.create_draft(
                 session,
                 channel_id,
-                cluster_id=None,
+                grouped_news_id=None,
                 text=text,
                 image_file_ids=image_file_ids,
                 created_by_client_id=client_id,

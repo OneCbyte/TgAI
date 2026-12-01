@@ -1,8 +1,11 @@
 import asyncio
 import sys
 
+from config import settings
 from db.session import make_engine, make_session_factory
+from llm.deepseek import DeepSeekClient
 from split.dev import DevSplit
+from split.grouping import GroupingSplitter
 
 
 async def main() -> None:
@@ -11,13 +14,25 @@ async def main() -> None:
 
     try:
         session_factory = make_session_factory(engine)
-        split = DevSplit(session_factory)
+        if settings.use_stubs:
+            split = DevSplit(session_factory)
+        else:
+            split = GroupingSplitter(
+                session_factory,
+                DeepSeekClient(),
+            )
 
         collected = await split.collect(topic_code)
-        clustered = await split.cluster(topic_code)
+        grouped = await split.cluster(topic_code)
 
         print(f"collected = {collected}")
-        print(f"clustered = {clustered}")
+        print(f"grouped = {grouped}")
+        if collected == 0:
+            print(
+                "Новых новостей нет: справочники могут быть пусты, "
+                "или все найденные новости уже обработаны "
+                "(news_seen, TTL 72 часа)."
+            )
     finally:
         await engine.dispose()
 

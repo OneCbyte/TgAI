@@ -4,7 +4,7 @@ import pytest
 
 from contracts.clusters import (
     ClusterValidationError,
-    cluster_fingerprint,
+    group_fingerprint,
     validate_cluster_response,
 )
 from contracts.news import NewsItem, NewsSource
@@ -159,10 +159,10 @@ def test_cluster_response_dup_index() -> None:
         )
 
 
-def test_cluster_fingerprint_stable() -> None:
-    first = cluster_fingerprint("russia", ["article-2", "article-1"])
-    same_order = cluster_fingerprint("russia", ["article-2", "article-1"])
-    different_order = cluster_fingerprint("russia", ["article-1", "article-2"])
+def test_group_fingerprint_stable() -> None:
+    first = group_fingerprint("russia", ["article-2", "article-1"])
+    same_order = group_fingerprint("russia", ["article-2", "article-1"])
+    different_order = group_fingerprint("russia", ["article-1", "article-2"])
 
     assert first == same_order
     assert first == different_order

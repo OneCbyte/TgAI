@@ -1,11 +1,15 @@
 import asyncio
 
 import pytest
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from sqlalchemy import func, select
 from unittest.mock import AsyncMock
 
-from bot.previews import close_draft_previews, fanout_draft_preview
+from bot.previews import (
+    close_draft_previews,
+    delete_draft_previews,
+    fanout_draft_preview,
+)
 from db import models as m
 from db import repos
 
@@ -124,6 +128,120 @@ async def test_fanout_only_to_notify_approvals(
 
     assert sent == 1
     assert mock_bot.send_message.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_fanout_marks_blocked_on_chat_not_found(
+    session_factory,
+    make_channel,
+    make_draft,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=860009,
+            tg_channel_id=-100860000009,
+        )
+        draft = await make_draft(session, channel.id)
+        await session.commit()
+        draft_id = draft.id
+        client_id = channel.client_id
+        label = channel.title
+
+    mock_bot.send_message = AsyncMock(
+        side_effect=TelegramBadRequest(
+            None,
+            "Bad Request: chat not found",
+        )
+    )
+
+    async with session_factory() as session:
+        sent = await fanout_draft_preview(
+            mock_bot,
+            session,
+            draft_id,
+            "text",
+            1,
+            label,
+        )
+
+    async with session_factory() as session:
+        blocked = await session.scalar(
+            select(m.Client.is_bot_blocked).where(m.Client.id == client_id)
+        )
+
+    assert sent == 0
+    assert blocked == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_previews_removes_messages(
+    session_factory,
+    make_channel,
+    make_draft,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=860010,
+            tg_channel_id=-100860000010,
+        )
+        draft = await make_draft(session, channel.id)
+        await repos.upsert_draft_preview(
+            session,
+            draft.id,
+            channel.client_id,
+            111,
+            222,
+        )
+        await session.commit()
+        draft_id = draft.id
+
+    async with session_factory() as session:
+        await delete_draft_previews(mock_bot, session, draft_id)
+        await session.commit()
+
+    mock_bot.delete_message.assert_awaited_once_with(
+        chat_id=111,
+        message_id=222,
+    )
+
+
+@pytest.mark.asyncio
+async def test_delete_previews_swallows_telegram_errors(
+    session_factory,
+    make_channel,
+    make_draft,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=860011,
+            tg_channel_id=-100860000011,
+        )
+        draft = await make_draft(session, channel.id)
+        await repos.upsert_draft_preview(
+            session,
+            draft.id,
+            channel.client_id,
+            111,
+            222,
+        )
+        await session.commit()
+        draft_id = draft.id
+
+    mock_bot.delete_message = AsyncMock(
+        side_effect=TelegramAPIError(None, "delete failed")
+    )
+
+    async with session_factory() as session:
+        await delete_draft_previews(mock_bot, session, draft_id)
+        await session.commit()
+
+    assert mock_bot.delete_message.await_count == 1
 
 
 @pytest.mark.asyncio

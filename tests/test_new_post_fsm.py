@@ -79,7 +79,7 @@ async def test_finish_creates_manual_draft(
         )
         await session.commit()
 
-    assert draft.cluster_id is None
+    assert draft.grouped_news_id is None
     assert draft.source == "manual"
     assert draft.text == "hello"
     assert draft.image_file_ids == ["file-1", "file-2"]

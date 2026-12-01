@@ -8,8 +8,8 @@ from bot.previews import fanout_draft_preview
 from db import models as m
 from db import repos
 from db.session import utcnow
-from gen.generate import generate_post
-from notifications import notify_operator
+from gen.generate import generate_post_from_group, resolve_max_chars
+from notifications import notify_chat, notify_operator
 from redis_keys import channel_lock
 
 
@@ -17,6 +17,17 @@ logger = logging.getLogger(__name__)
 
 CHANNEL_LOCK_TTL_SEC = 120
 INCIDENT_THRESHOLD = 3
+
+
+def _block_meta(block) -> dict | None:
+    if block is None:
+        return None
+    return {
+        "id": block.id,
+        "code": block.code,
+        "version": block.version,
+        "is_system": int(block.is_system),
+    }
 
 
 def is_quiet_now(info: dict, now: datetime | None = None) -> bool:
@@ -85,7 +96,7 @@ async def _record_generation_failure(
         )
 
 
-async def generate_for_channel(ctx: dict, info: dict) -> None:
+async def generate_for_channel(ctx: dict, info: dict) -> int | None:
     channel_id = info["channel_id"]
     redis = ctx.get("redis")
     lock_key = channel_lock(channel_id)
@@ -96,29 +107,44 @@ async def generate_for_channel(ctx: dict, info: dict) -> None:
         )
     if not lock_acquired:
         logger.info("цикл генерации уже выполняется channel=%s", channel_id)
-        return
+        return None
 
     try:
-        await _generate_for_channel_locked(ctx, info)
+        return await _generate_for_channel_locked(ctx, info)
     finally:
         if redis is not None:
             await redis.delete(lock_key)
 
 
-async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
+async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
     channel_id = info["channel_id"]
     interval_sec = info["generate_interval_sec"]
     drafts_limit = info["drafts_limit"]
     mode = info["mode"]
+    batch_size = int(info.get("generate_batch_size") or 1)
+    if mode != "manual":
+        batch_size = 1
+    batch_size = max(1, min(batch_size, 10))
     session_factory = ctx["session_factory"]
     llm_client = ctx["llm"]
 
+    created: list[tuple[int, str]] = []
+    channel_label = str(channel_id)
+    last_error: Exception | None = None
+
+    force = bool(info.get("force"))
     async with session_factory() as session:
-        if is_quiet_now(info):
+        if not force and info.get("sleep_enabled"):
+            logger.info("режим сна, генерация пропущена channel=%s", channel_id)
+            await _reschedule(session, channel_id, interval_sec)
+            await session.commit()
+            return 0
+
+        if not force and is_quiet_now(info):
             logger.info("тихие часы, генерация пропущена channel=%s", channel_id)
             await _reschedule(session, channel_id, interval_sec)
             await session.commit()
-            return
+            return 0
 
         if mode == "manual":
             pending = await repos.count_pending_drafts(session, channel_id)
@@ -126,42 +152,124 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
                 logger.info("очередь черновиков полна channel=%s", channel_id)
                 await _reschedule(session, channel_id, interval_sec)
                 await session.commit()
-                return
+                return 0
+            batch_size = min(batch_size, drafts_limit - pending)
 
-        cluster = await repos.pick_fresh_cluster(session, channel_id)
-        if cluster is None:
+        groups = await repos.pick_fresh_grouped_news_batch(
+            session,
+            channel_id,
+            limit=batch_size,
+        )
+        if not groups:
             logger.info("нет свежих событий channel=%s", channel_id)
             await _reschedule(session, channel_id, interval_sec)
             await session.commit()
-            return
+            return 0
 
-        text = await generate_post(
-            cluster,
-            llm_client,
-            post_length=info.get("post_length", "medium"),
-            post_length_custom=info.get("post_length_custom"),
-            post_style=info.get("post_style", "news"),
-            post_style_prompt=info.get("post_style_prompt"),
-            post_emotion=info.get("post_emotion", "neutral"),
-            post_emotion_prompt=info.get("post_emotion_prompt"),
+        selection = await repos.get_channel_prompt_selection(
+            session,
+            channel_id,
         )
-        try:
-            image_urls = await repos.get_cluster_image_urls(session, cluster.id)
-            draft_id = await repos.create_draft(
-                session,
-                channel_id,
-                cluster.id,
-                text,
-                image_urls=image_urls,
-            )
-        except repos.DraftLimitExceeded:
-            logger.info("очередь черновиков полна channel=%s", channel_id)
-            await _reschedule(session, channel_id, interval_sec)
-            await session.commit()
-            return
+        style_block = selection["style"]
+        persona_block = selection["persona"]
+        emotion_block = selection["emotion"]
+        max_chars = resolve_max_chars(
+            info.get("post_length", "medium"),
+            info.get("post_length_custom"),
+        )
 
-        if mode == "auto":
-            await repos.set_draft_status(session, draft_id, "approved")
+        for group in groups:
+            sources = await repos.get_grouped_news_sources(session, group.id)
+            if not sources:
+                logger.info(
+                    "у группы нет источников group=%s channel=%s",
+                    group.id,
+                    channel_id,
+                )
+                continue
+
+            topic = await session.get(m.Topic, group.topic_id)
+            topic_name = (
+                topic.name_ru
+                if topic is not None
+                else str(group.topic_id)
+            )
+
+            try:
+                text = await generate_post_from_group(
+                    group,
+                    sources,
+                    topic_name,
+                    llm_client,
+                    post_length=info.get("post_length", "medium"),
+                    post_length_custom=info.get("post_length_custom"),
+                    style_prompt=(
+                        style_block.body if style_block is not None else None
+                    ),
+                    persona_prompt=(
+                        persona_block.body
+                        if persona_block is not None
+                        else None
+                    ),
+                    emotion_prompt=(
+                        emotion_block.body
+                        if emotion_block is not None
+                        else None
+                    ),
+                )
+            except Exception as exc:
+                last_error = exc
+                logger.exception(
+                    "generation failed channel=%s group=%s",
+                    channel_id,
+                    group.id,
+                )
+                continue
+
+            try:
+                image_urls = await repos.get_grouped_news_image_urls(
+                    session,
+                    group.id,
+                )
+                source_links = None
+                if info.get("show_source_links"):
+                    source_links = [
+                        {"source_name": source.source_name, "url": source.url}
+                        for source in sources
+                    ]
+                model = getattr(llm_client, "model", None)
+                if not isinstance(model, str):
+                    model = None
+                generation_meta = {
+                    "style": _block_meta(style_block),
+                    "persona": _block_meta(persona_block),
+                    "emotion": _block_meta(emotion_block),
+                    "max_chars": max_chars,
+                    "model": model,
+                    "source_count": len(sources),
+                }
+                draft_id = await repos.create_draft(
+                    session,
+                    channel_id,
+                    group.id,
+                    text,
+                    image_urls=image_urls,
+                    source_links=source_links,
+                    generation_meta=generation_meta,
+                )
+            except repos.DraftLimitExceeded:
+                logger.info("очередь черновиков полна channel=%s", channel_id)
+                break
+
+            if mode == "auto":
+                await repos.set_draft_status(session, draft_id, "approved")
+            created.append((draft_id, text))
+            logger.info(
+                "создан черновик %s из группы %s channel=%s",
+                draft_id,
+                group.id,
+                channel_id,
+            )
 
         channel = await repos.get_channel_by_id(session, channel_id)
         channel_label = (
@@ -172,29 +280,122 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> None:
         await _reschedule(session, channel_id, interval_sec)
         await session.commit()
 
+    if not created:
+        if last_error is not None:
+            raise last_error
+        return 0
+
     logger.info(
-        "создан черновик %s из кластера %s",
-        draft_id,
-        cluster.id,
+        "цикл генерации channel=%s создал драфтов: %s mode=%s",
+        channel_id,
+        len(created),
+        mode,
     )
 
     if mode == "auto":
-        await ctx["redis"].enqueue_job("publish_draft", draft_id)
-    elif mode == "manual":
-        async with session_factory() as preview_session:
-            sent_count = await fanout_draft_preview(
-                ctx["bot"],
-                preview_session,
+        for draft_id, _ in created:
+            await ctx["redis"].enqueue_job("publish_draft", draft_id)
+    else:
+        for draft_id, text in created:
+            try:
+                async with session_factory() as preview_session:
+                    sent_count = await fanout_draft_preview(
+                        ctx["bot"],
+                        preview_session,
+                        draft_id,
+                        text,
+                        version=1,
+                        channel_title=channel_label,
+                    )
+            except Exception:
+                logger.exception(
+                    "не удалось отправить превью draft=%s channel=%s",
+                    draft_id,
+                    channel_id,
+                )
+                continue
+            logger.info(
+                "превью черновика %s отправлено участникам: %s",
                 draft_id,
-                text,
-                version=1,
-                channel_title=channel_label,
+                sent_count,
             )
-        logger.info(
-            "превью черновика %s отправлено участникам: %s",
-            draft_id,
-            sent_count,
+
+    return len(created)
+
+
+async def generate_now(
+    ctx: dict,
+    channel_id: int,
+    chat_id: int | None = None,
+) -> None:
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        info = await repos.get_channel_generation_info(session, channel_id)
+        waiting = await repos.count_fresh_grouped_news_for_channel(
+            session,
+            channel_id,
         )
+        pending = await repos.count_pending_drafts(session, channel_id)
+
+    if info is None:
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Канал не найден или недоступен для генерации.",
+            )
+        return
+
+    if waiting <= 0:
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Нет свежих новостей для генерации.",
+            )
+        return
+
+    if pending >= info["drafts_limit"]:
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Очередь черновиков заполнена.",
+            )
+        return
+
+    info["force"] = True
+    try:
+        created = await generate_for_channel(ctx, info)
+    except Exception as exc:
+        logger.exception(
+            "priority generation failed channel=%s",
+            channel_id,
+        )
+        try:
+            await _record_generation_failure(ctx, channel_id, exc)
+        except Exception:
+            logger.exception(
+                "failed to record priority generation failure channel=%s",
+                channel_id,
+            )
+        if chat_id is not None:
+            await notify_chat(
+                ctx["bot"],
+                chat_id,
+                "Не удалось выполнить генерацию. Попробуйте позже.",
+            )
+        return
+
+    if chat_id is None:
+        return
+    if created is None:
+        text = "Генерация уже выполняется."
+    elif created == 0:
+        text = "Генерация завершена: новых черновиков нет."
+    else:
+        text = f"Готово: создано черновиков — {created}."
+    await notify_chat(ctx["bot"], chat_id, text)
 
 
 async def tick_generator(ctx: dict) -> None:

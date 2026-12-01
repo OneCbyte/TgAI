@@ -26,7 +26,7 @@ from db import models as m
 from db.repos import (
     add_member,
     bind_channel,
-    insert_cluster,
+    insert_grouped_news,
     save_settings,
     set_member_flags,
     upsert_client,
@@ -34,6 +34,7 @@ from db.repos import (
 from db.session import make_engine, make_session_factory
 from llm.mock import MockLLMClient
 from scripts.seed_data import seed_source_topic_rubrics, seed_sources, seed_topics
+from scripts.seed_prompt_blocks import seed_prompt_blocks
 
 
 @pytest_asyncio.fixture
@@ -59,6 +60,7 @@ async def reset_test_database(session_factory):
             m.SourceTopicRubric,
             m.ImageCache,
             m.NotificationLog,
+            m.GroupedNewsConsumption,
             m.DraftPreview,
             m.Publication,
             m.Draft,
@@ -66,17 +68,22 @@ async def reset_test_database(session_factory):
             m.ChannelMember,
             m.ChannelTopic,
             m.ChannelSetting,
+            m.PromptBlock,
             m.ClientPreference,
             m.Job,
             m.Channel,
             m.Client,
+            m.NewsSeen,
             m.NewsItem,
-            m.EventCluster,
+            m.GroupedNewsSource,
+            m.GroupedNews,
+            m.GroupedNewsBuffer,
         ):
             await session.execute(delete(table))
         await seed_sources(session)
         await seed_topics(session)
         await seed_source_topic_rubrics(session)
+        await seed_prompt_blocks(session)
         await session.commit()
 
 
@@ -163,24 +170,24 @@ def make_membership():
 
 
 @pytest.fixture
-def make_cluster():
+def make_grouped_news():
     async def factory(
         session,
         *,
         topic_code="russia",
-        summary="Test cluster",
+        title="Test grouped news",
         fingerprint=None,
     ):
         import uuid
 
-        cluster_id = await insert_cluster(
+        grouped_news_id = await insert_grouped_news(
             session,
             topic_code=topic_code,
             fingerprint=fingerprint or uuid.uuid4().hex + uuid.uuid4().hex,
-            summary=summary,
+            title=title,
         )
-        assert cluster_id is not None
-        return await session.get(m.EventCluster, cluster_id)
+        assert grouped_news_id is not None
+        return await session.get(m.GroupedNews, grouped_news_id)
 
     return factory
 
@@ -191,7 +198,7 @@ def make_draft():
         session,
         channel_id,
         *,
-        cluster_id=None,
+        grouped_news_id=None,
         text="Test draft",
         status="pending",
         source="generated",
@@ -202,7 +209,7 @@ def make_draft():
         draft_id = await create_draft(
             session,
             channel_id,
-            cluster_id,
+            grouped_news_id,
             text,
             source=source,
             created_by_client_id=created_by_client_id,

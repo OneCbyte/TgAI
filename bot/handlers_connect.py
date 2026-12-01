@@ -1,3 +1,4 @@
+import html
 import logging
 from urllib.parse import urlparse
 
@@ -6,9 +7,12 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 
+from bot import channel_sync
+from bot import menu as menu_ui
 from bot.deps import session_factory
 from bot.keyboards import (
     active_channel_keyboard,
+    menu_back_keyboard,
     notification_settings_keyboard,
     topics_keyboard,
 )
@@ -18,6 +22,22 @@ from db import repos
 
 logger = logging.getLogger(__name__)
 router = Router()
+
+
+def _notifications_text(
+    channel_title: str,
+    approvals: int,
+    publications: int,
+) -> str:
+    return (
+        "🔔 <b>Уведомления</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(channel_title) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Согласования', 'включены' if approvals else 'выключены')}\n"
+        f"{menu_ui.format_bullet('Публикации', 'включены' if publications else 'выключены')}\n\n"
+        + menu_ui.format_hint(
+            "Это личные настройки — они не меняют уведомления других участников."
+        )
+    )
 
 
 def _normalize_channel_username(value: str | None) -> str | None:
@@ -58,6 +78,14 @@ def _unlink_keyboard(channels: list) -> types.InlineKeyboardMarkup:
                 )
             ]
         )
+    rows.append(
+        [
+            types.InlineKeyboardButton(
+                text="← Назад",
+                callback_data="menu:channel",
+            )
+        ]
+    )
     return types.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -73,25 +101,74 @@ async def _start_settings(
         topics = await repos.get_active_topics(session)
         active_codes = {topic.code for topic in topics}
         raw_codes = await repos.get_channel_topic_codes(session, channel_id)
+        channel_settings = await repos.get_channel_settings(session, channel_id)
         selected_codes = []
         for code in raw_codes:
             resolved = repos.resolve_topic_code(code)
             if resolved in active_codes and resolved not in selected_codes:
                 selected_codes.append(resolved)
+        collect_interval_sec = (
+            (channel_settings.collect_interval_sec or 120)
+            if channel_settings is not None
+            else 120
+        )
+        generate_interval_sec = (
+            (channel_settings.generate_interval_sec or 900)
+            if channel_settings is not None
+            else 900
+        )
+        generate_batch_size = (
+            (channel_settings.generate_batch_size or 5)
+            if channel_settings is not None
+            else 5
+        )
+        quiet_enabled = (
+            channel_settings.quiet_enabled
+            if channel_settings is not None
+            else 0
+        )
+        quiet_from = (
+            channel_settings.quiet_from.isoformat()
+            if channel_settings is not None
+            and channel_settings.quiet_from is not None
+            else None
+        )
+        quiet_to = (
+            channel_settings.quiet_to.isoformat()
+            if channel_settings is not None
+            and channel_settings.quiet_to is not None
+            else None
+        )
         await session.commit()
 
     await state.update_data(
         channel_id=channel_id,
         channel_label=channel_label,
         topics=selected_codes,
+        collect_interval_sec=collect_interval_sec,
+        generate_interval_sec=generate_interval_sec,
+        generate_batch_size=generate_batch_size,
+        quiet_enabled=quiet_enabled,
+        quiet_from=quiet_from,
+        quiet_to=quiet_to,
+        show_source_links=(
+            channel_settings.show_source_links
+            if channel_settings is not None
+            else 0
+        ),
     )
 
     await message.answer(
-        f"Настраиваем активный канал «{channel_label}». Выбери темы (можно несколько):",
+        menu_ui.wizard_text(
+            channel_label,
+            "<b>Шаг 1.</b> Выбери темы (можно несколько):",
+        ),
         reply_markup=topics_keyboard(
             selected_codes=set(selected_codes),
             topics=topics,
+            back_callback="menu:settings",
         ),
+        parse_mode="HTML",
     )
 
 
@@ -162,46 +239,30 @@ async def cmd_start_deep_link(
 
 
 @router.message(CommandStart(deep_link=False))
-async def cmd_start(message: types.Message) -> None:
-    async with session_factory() as session:
-        client_id = await repos.upsert_client(
-            session,
-            tg_user_id=message.from_user.id,
-            tg_chat_id=message.chat.id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
+async def cmd_start(
+    message: types.Message,
+    state: FSMContext,
+    bot: Bot | None = None,
+) -> None:
+    await state.clear()
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            message.from_user,
+            message.chat.id,
         )
-        active_channel = await repos.resolve_active_channel(session, client_id)
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            message.from_user,
+            message.chat.id,
+        )
         await session.commit()
 
-    active_line = (
-        f"Текущий канал: {active_channel.title or active_channel.username or active_channel.id}.\n\n"
-        if active_channel
-        else "Текущий канал не выбран. Подключи канал через /connect.\n\n"
-    )
     await message.answer(
-        "🤖 TgAI — управление несколькими Telegram-каналами\n\n"
-        + active_line
-        + "Собираю новости и готовлю черновики. В ручном режиме пост появится "
-        "после согласования владельцем или администратором; в автоматическом "
-        "режиме публикация выполняется без ручного подтверждения. Участники "
-        "канала имеют роль owner или admin. Владелец может приглашать администраторов "
-        "по ссылке. Выбор канала персональный: переключай текущий канал через /list.\n\n"
-        "Команды:\n"
-        "/start — описание и список команд\n"
-        "/connect — подключить канал и настроить его\n"
-        "/list — каналы и выбор текущего\n"
-        "/settings — настройки текущего канала\n"
-        "/length — длина поста\n"
-        "/style — оформление поста\n"
-        "/emotions — эмоциональный тон\n"
-        "/status — состояние текущего канала\n"
-        "/new_post — создать черновик для согласования\n"
-        "/notifications — настроить личные уведомления\n"
-        "/invite — создать ссылку-приглашение admin\n"
-        "/members — участники текущего канала\n"
-        "/unlink — отключить канал или выйти из него\n\n"
-        "Для подключения сначала добавь бота администратором канала с правом публикации."
+        menu_ui.main_menu_text(context, message.from_user),
+        reply_markup=menu_ui.main_menu_keyboard(context),
+        parse_mode="HTML",
     )
 
 
@@ -226,8 +287,13 @@ async def cmd_connect(
     await state.update_data(client_id=client_id)
     await state.set_state(ConnectStates.waiting_username)
     await message.answer(
-        f"Сначала добавь {bot_label} администратором канала с правом публикации сообщений, "
-        "затем пришли @username ПУБЛИЧНОГО канала."
+        "➕ <b>Подключение канала</b>\n"
+        f"{menu_ui.format_hint('Шаг 1 из 2')}\n\n"
+        f"Добавь {bot_label} администратором канала с правом публикации "
+        "сообщений.\n\n"
+        f"{menu_ui.format_hint('Затем пришли @username ПУБЛИЧНОГО канала.')}",
+        reply_markup=menu_back_keyboard("menu:cabinet"),
+        parse_mode="HTML",
     )
 
 
@@ -319,7 +385,7 @@ async def process_channel_username(
             session,
             channel_id,
             mode="manual",
-            collect_interval_sec=60,
+            collect_interval_sec=120,
             generate_interval_sec=900,
         )
         try:
@@ -334,7 +400,10 @@ async def process_channel_username(
     channel_label = chat.title or "@" + username
     await state.update_data(channel_id=channel_id)
     await message.answer(
-        f"Канал «{channel_label}» подключён и выбран текущим ✅ Теперь настроим его."
+        "✅ <b>Канал подключён</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
+        "Канал выбран текущим. Теперь настроим темы и расписание.",
+        parse_mode="HTML",
     )
     await _start_settings(message, state, channel_id, channel_label)
 
@@ -381,11 +450,15 @@ async def cmd_invite(message: types.Message, bot: Bot) -> None:
     if access_denied:
         channel_label = channel.title or channel.username or str(channel.id)
         await message.answer(
-            f"Канал «{channel_label}»: создавать приглашения может только владелец."
+            f"Канал «{channel_label}»: создавать приглашения может только владелец.",
+            reply_markup=menu_back_keyboard("menu:cabinet"),
         )
         return
     if invite_token is None or channel is None:
-        await message.answer(response)
+        await message.answer(
+            response,
+            reply_markup=menu_back_keyboard("menu:cabinet"),
+        )
         return
 
     channel_label = channel.title or channel.username or str(channel.id)
@@ -397,8 +470,12 @@ async def cmd_invite(message: types.Message, bot: Bot) -> None:
         return
     invite_link = f"https://t.me/{bot_username}?start=inv_{invite_token}"
     await message.answer(
-        f"Приглашение в канал «{channel_label}»: "
-        f"{invite_link}\nСсылка живёт 24 часа, одноразовая."
+        "✉️ <b>Приглашение в канал</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
+        f"<blockquote><code>{html.escape(invite_link)}</code></blockquote>\n\n"
+        f"{menu_ui.format_hint('Ссылка одноразовая и действует 24 часа.')}",
+        reply_markup=menu_back_keyboard("menu:cabinet"),
+        parse_mode="HTML",
     )
 
 
@@ -436,7 +513,13 @@ async def cmd_members(message: types.Message) -> None:
                     channel.id,
                 )
                 channel_title = channel.title or channel.username or str(channel.id)
-                lines = [f"Участники канала «{channel_title}»:"]
+                lines = [
+                    "👥 <b>Участники канала</b>",
+                    menu_ui.format_hint(
+                        "«" + html.escape(channel_title) + "»"
+                    ),
+                    "",
+                ]
                 for index, member in enumerate(members, start=1):
                     client = member["client"]
                     username = (
@@ -445,11 +528,18 @@ async def cmd_members(message: types.Message) -> None:
                         else f"ID {client.tg_user_id}"
                     )
                     role = "владелец" if member["role"] == "owner" else "админ"
-                    lines.append(f"{index}. {username} — {role}")
-                if pending_uses:
                     lines.append(
-                        "Ожидают перехода по ссылке и /start "
-                        f"(имена пока неизвестны): {pending_uses}"
+                        f"{index}. <b>{html.escape(username)}</b> — {role}"
+                    )
+                if pending_uses:
+                    lines.extend(
+                        [
+                            "",
+                            menu_ui.format_hint(
+                                "Ожидают перехода по ссылке: "
+                                f"{pending_uses}"
+                            ),
+                        ]
                     )
                 response = "\n".join(lines)
                 await session.commit()
@@ -457,10 +547,15 @@ async def cmd_members(message: types.Message) -> None:
     if access_denied:
         channel_label = channel.title or channel.username or str(channel.id)
         await message.answer(
-            f"Канал «{channel_label}»: список участников доступен только владельцу."
+            f"Канал «{channel_label}»: список участников доступен только владельцу.",
+            reply_markup=menu_back_keyboard("menu:cabinet"),
         )
     else:
-        await message.answer(response)
+        await message.answer(
+            response,
+            reply_markup=menu_back_keyboard("menu:cabinet"),
+            parse_mode="HTML",
+        )
 
 
 @router.message(Command("kick"))
@@ -557,12 +652,18 @@ async def cmd_unlink(message: types.Message, state: FSMContext) -> None:
         await session.commit()
 
     if not channels:
-        await message.answer("У тебя нет доступных каналов.")
+        await message.answer(
+            "🚪 <b>Отключение канала</b>\n\n"
+            "У вас нет доступных каналов.",
+            parse_mode="HTML",
+        )
         return
 
     await message.answer(
-        "Выбери канал, который хочешь отключить или покинуть:",
+        "🚪 <b>Отключение канала</b>\n\n"
+        "Выберите канал, который хотите отключить или покинуть:",
         reply_markup=_unlink_keyboard(channels),
+        parse_mode="HTML",
     )
 
 
@@ -618,10 +719,16 @@ async def select_channel_to_unlink(
         unlink_channel_title=channel.title or channel.username or str(channel.id),
     )
     await state.set_state(UnlinkStates.waiting_confirmation)
+    channel_title = channel.title or channel.username or str(channel.id)
     await callback.message.answer(
-        f"Для подтверждения отключения канала «{channel.title or channel.username}» "
-        f"пришли его username ({channel.username}) или публичную ссылку t.me. "
-        "Если username не совпадёт, сценарий завершится — запусти /unlink заново."
+        "🚪 <b>Отключение канала</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(channel_title) + '»')}\n\n"
+        "Для подтверждения пришлите username канала "
+        f"(<code>{html.escape(channel.username)}</code>) или публичную "
+        "ссылку <code>t.me/...</code>.\n\n"
+        f"{menu_ui.format_hint('Если username не совпадёт, сценарий завершится — запустите /unlink заново.')}",
+        reply_markup=menu_back_keyboard("menu:channel"),
+        parse_mode="HTML",
     )
     await callback.answer()
 
@@ -682,7 +789,7 @@ async def confirm_channel_unlink(
             was_active = active_channel is not None and active_channel.id == channel.id
             removed_label = channel.title or channel.username or str(channel.id)
             if membership.role == "owner":
-                await session.delete(channel)
+                await repos.detach_channel(session, channel.id)
             else:
                 await repos.remove_member(session, channel.id, client_id)
             await session.flush()
@@ -720,17 +827,33 @@ async def confirm_channel_unlink(
 def _channel_list_text(
     channels: list,
     active_channel_id: int,
-    roles_by_channel: dict[int, str] | None = None,
 ) -> str:
-    lines = ["Подключённые каналы (нажми, чтобы выбрать текущий):"]
-    for channel in channels:
-        marker = "▶️ " if channel.id == active_channel_id else "• "
-        title = channel.title or "Без названия"
-        username = channel.username or "без публичного username"
-        role = (roles_by_channel or {}).get(channel.id)
-        role_label = f" — роль: {role}" if role else ""
-        lines.append(f"{marker}{title} — {username} — {channel.status}{role_label}")
-    return "\n".join(lines)
+    active_channel = next(
+        (channel for channel in channels if channel.id == active_channel_id),
+        None,
+    )
+    active_title = (
+        active_channel.title
+        or active_channel.username
+        or str(active_channel.id)
+        if active_channel is not None
+        else "не выбран"
+    )
+    return "\n".join(
+        [
+            "📋 <b>Мои каналы</b>",
+            "",
+            menu_ui.format_bullet(
+                "Текущий",
+                "«" + html.escape(active_title) + "»",
+            ),
+            menu_ui.format_bullet("Всего подключено", str(len(channels))),
+            "",
+            menu_ui.format_hint(
+                "Нажмите на канал ниже, чтобы сделать его текущим."
+            ),
+        ]
+    )
 
 
 @router.message(Command("list"))
@@ -745,19 +868,23 @@ async def cmd_list(message: types.Message) -> None:
         )
         memberships = await repos.list_client_channels(session, client_id)
         channels = [item["channel"] for item in memberships]
-        roles_by_channel = {
-            item["channel"].id: item["role"] for item in memberships
-        }
         active_channel = await repos.resolve_active_channel(session, client_id)
         await session.commit()
 
     if not channels or active_channel is None:
-        await message.answer("У тебя нет подключённых каналов. Подключить: /connect")
+        await message.answer(
+            "📋 <b>Мои каналы</b>\n\n"
+            "У вас нет подключённых каналов.\n\n"
+            f"{menu_ui.format_hint('Подключите канал через /connect или раздел «Личный кабинет».')}",
+            reply_markup=menu_back_keyboard("menu:cabinet"),
+            parse_mode="HTML",
+        )
         return
 
     await message.answer(
-        _channel_list_text(channels, active_channel.id, roles_by_channel),
+        _channel_list_text(channels, active_channel.id),
         reply_markup=active_channel_keyboard(channels, active_channel.id),
+        parse_mode="HTML",
     )
 
 
@@ -777,15 +904,26 @@ async def activate_channel(callback: types.CallbackQuery) -> None:
             username=callback.from_user.username,
             first_name=callback.from_user.first_name,
         )
+        memberships = await repos.list_client_channels(session, client_id)
+        channels = [item["channel"] for item in memberships]
+        current_channel = await repos.resolve_active_channel(session, client_id)
+        if current_channel is not None and current_channel.id == channel_id:
+            await session.commit()
+            title = (
+                current_channel.title
+                or current_channel.username
+                or str(current_channel.id)
+            )
+            await callback.answer(
+                f"Канал «{title}» уже добавлен и выбран",
+                show_alert=True,
+            )
+            return
+
         try:
             await repos.set_active_channel(session, client_id, channel_id)
         except repos.AccessDenied:
             pass
-        memberships = await repos.list_client_channels(session, client_id)
-        channels = [item["channel"] for item in memberships]
-        roles_by_channel = {
-            item["channel"].id: item["role"] for item in memberships
-        }
         active_channel = next(
             (item for item in channels if item.id == channel_id),
             None,
@@ -797,49 +935,50 @@ async def activate_channel(callback: types.CallbackQuery) -> None:
         return
 
     await callback.message.edit_text(
-        _channel_list_text(channels, active_channel.id, roles_by_channel),
+        _channel_list_text(channels, active_channel.id),
         reply_markup=active_channel_keyboard(channels, active_channel.id),
+        parse_mode="HTML",
     )
     title = active_channel.title or active_channel.username or str(active_channel.id)
     await callback.answer(f"Текущий канал: {title}")
 
 
 @router.message(Command("settings"))
-async def cmd_settings(message: types.Message, state: FSMContext) -> None:
-    async with session_factory() as session:
-        client_id = await repos.upsert_client(
-            session,
-            tg_user_id=message.from_user.id,
-            tg_chat_id=message.chat.id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
+async def cmd_settings(
+    message: types.Message,
+    state: FSMContext,
+    bot: Bot | None = None,
+) -> None:
+    await state.clear()
+    if bot is not None:
+        await channel_sync.sync_active_channel_identity(
+            bot,
+            message.from_user,
+            message.chat.id,
         )
-        channel = await repos.resolve_active_channel(session, client_id)
-        access_denied = False
-        if channel is not None:
-            try:
-                await repos.require_role(
-                    session,
-                    client_id,
-                    channel.id,
-                    roles=("owner",),
-                )
-            except repos.AccessDenied:
-                access_denied = True
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            message.from_user,
+            message.chat.id,
+        )
         await session.commit()
 
-    if access_denied:
-        channel_label = channel.title or channel.username or str(channel.id)
+    if context["channel"] is None:
+        await message.answer("Сначала подключи канал: /connect")
+        return
+    if context["role"] != "owner":
+        channel_label = menu_ui.channel_label(context["channel"])
         await message.answer(
             f"Канал «{channel_label}»: изменять настройки может только владелец."
         )
         return
-    if channel is None:
-        await message.answer("Сначала подключи канал: /connect")
-        return
 
-    channel_label = channel.title or channel.username or str(channel.id)
-    await _start_settings(message, state, channel.id, channel_label)
+    await message.answer(
+        menu_ui.settings_text(context),
+        reply_markup=menu_ui.settings_keyboard(context),
+        parse_mode="HTML",
+    )
 
 
 @router.message(Command("status"))
@@ -852,6 +991,7 @@ async def cmd_status(message: types.Message) -> None:
             username=message.from_user.username,
             first_name=message.from_user.first_name,
         )
+        timezone_name = await repos.get_client_timezone(session, client_id)
         channel = await repos.resolve_active_channel(session, client_id)
         access_denied = False
         membership = None
@@ -863,27 +1003,60 @@ async def cmd_status(message: types.Message) -> None:
         if access_denied:
             await session.commit()
             channel_label = channel.title or channel.username or str(channel.id)
-            status_text = f"Канал «{channel_label}»: нет доступа. Обратись к владельцу."
+            status_text = (
+                "📊 <b>Статус канала</b>\n\n"
+                f"Канал «{html.escape(channel_label)}»: нет доступа. "
+                "Обратитесь к владельцу."
+            )
         elif channel is None:
             await session.commit()
-            status_text = "Сначала подключи канал: /connect"
+            status_text = (
+                "📊 <b>Статус канала</b>\n\n"
+                "Сначала подключите канал: /connect"
+            )
         else:
             channel_settings = await repos.get_channel_settings(session, channel.id)
             pending = await repos.count_pending_drafts(session, channel.id)
             mode = channel_settings.mode if channel_settings else "manual"
             collect_interval_sec = (
-                channel_settings.collect_interval_sec if channel_settings else 60
+                channel_settings.collect_interval_sec if channel_settings else 120
             )
             generate_interval_sec = (
                 channel_settings.generate_interval_sec if channel_settings else 900
             )
-            drafts_limit = channel_settings.drafts_limit if channel_settings else 50
-            post_length = (
-                channel_settings.post_length if channel_settings else "medium"
+            generate_batch_size = (
+                channel_settings.generate_batch_size
+                if channel_settings
+                else 5
             )
-            post_style = channel_settings.post_style if channel_settings else "news"
-            post_emotion = (
-                channel_settings.post_emotion if channel_settings else "neutral"
+            drafts_limit = channel_settings.drafts_limit if channel_settings else 50
+            prompt_selection = await repos.get_channel_prompt_selection(
+                session,
+                channel.id,
+            )
+            style_block = prompt_selection["style"]
+            style_label = (
+                html.escape(style_block.title)
+                if style_block is not None
+                else "не выбран"
+            )
+            persona_block = prompt_selection["persona"]
+            persona_label = (
+                html.escape(persona_block.title)
+                if persona_block is not None
+                else "не выбран"
+            )
+            emotion_block = prompt_selection["emotion"]
+            emotion_label = (
+                html.escape(emotion_block.title)
+                if emotion_block is not None
+                else "не выбраны"
+            )
+            show_source_links = (
+                channel_settings.show_source_links if channel_settings else 0
+            )
+            sleep_enabled = (
+                channel_settings.sleep_enabled if channel_settings else 0
             )
             approvals_notifications = (
                 "включены" if membership.notify_approvals else "выключены"
@@ -891,22 +1064,79 @@ async def cmd_status(message: types.Message) -> None:
             publication_notifications = (
                 "включены" if membership.notify_publications else "выключены"
             )
+            diagnostics = await repos.get_channel_generation_diagnostics(
+                session,
+                channel.id,
+            )
+            job = diagnostics["job"]
+            next_run_at = job.next_run_at if job is not None else None
+            effective_batch = generate_batch_size if mode == "manual" else 1
             channel_label = channel.title or channel.username or str(channel.id)
+            next_run_label = menu_ui.format_local_dt(
+                next_run_at,
+                timezone_name,
+                empty="не запланирована",
+            )
+            collect_label = f"{collect_interval_sec} сек"
+            generate_label = f"{generate_interval_sec} сек"
+            batch_label = (
+                f"{effective_batch} (настройка: {generate_batch_size})"
+            )
+            last_collected = menu_ui.format_local_dt(
+                diagnostics["last_collected_at"],
+                timezone_name,
+            )
+            last_grouped = menu_ui.format_local_dt(
+                diagnostics["last_grouped_at"],
+                timezone_name,
+            )
+            links_label = "✅ Показывать" if show_source_links else "❌ Не показывать"
+            sleep_text = "включён" if sleep_enabled else "выключен"
+            approvals_label = (
+                "✅ включены"
+                if approvals_notifications == "включены"
+                else "❌ выключены"
+            )
+            publications_label = (
+                "✅ включены"
+                if publication_notifications == "включены"
+                else "❌ выключены"
+            )
             status_text = (
-                f"Текущий канал: {channel_label}\n"
-                f"Статус: {channel.status}\n"
-                f"Режим: {mode}\n"
-                f"Сбор: {collect_interval_sec} сек, генерация: "
-                f"{generate_interval_sec} сек\n"
-                f"Черновики: {pending}/{drafts_limit}\n"
-                f"Длина: {post_length}, стиль: {post_style}, тон: {post_emotion}\n"
-                f"Опубликовано постов: {channel.posts_count}\n"
-                f"Уведомления о согласованиях: {approvals_notifications}\n"
-                f"Уведомления о публикациях: {publication_notifications}"
+                "📊 <b>Статус канала</b>\n"
+                f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
+                "<blockquote>"
+                "🕒 <b>Следующая генерация</b>\n"
+                f"{next_run_label}\n"
+                f"📥 <b>Ожидает генерации:</b> {diagnostics['waiting']} · "
+                f"📝 <b>Черновики:</b> {pending}/{drafts_limit}"
+                "</blockquote>\n\n"
+                "<b>Генерация</b>\n"
+                f"{menu_ui.format_bullet('Статус', menu_ui.status_label(channel.status))}\n"
+                f"{menu_ui.format_bullet('Режим', menu_ui.mode_label(mode))}\n"
+                f"{menu_ui.format_bullet('Сбор', collect_label)}\n"
+                f"{menu_ui.format_bullet('Генерация', generate_label)}\n"
+                f"{menu_ui.format_bullet('Черновиков за цикл', batch_label)}\n"
+                f"{menu_ui.format_bullet('Последний сбор', last_collected)}\n"
+                f"{menu_ui.format_bullet('Группировка', last_grouped)}\n\n"
+                "<b>Контент</b>\n"
+                f"{menu_ui.format_bullet('Длина', menu_ui.post_length_label(channel_settings))}\n"
+                f"{menu_ui.format_bullet('Стиль', style_label)}\n"
+                f"{menu_ui.format_bullet('Персона', persona_label)}\n"
+                f"{menu_ui.format_bullet('Эмоции', emotion_label)}\n"
+                f"{menu_ui.format_bullet('Ссылки на источники', links_label)}\n\n"
+                "<b>Публикации</b>\n"
+                f"{menu_ui.format_bullet('Сон', sleep_text)}\n"
+                f"{menu_ui.format_bullet('Опубликовано', str(channel.posts_count))}\n"
+                f"{menu_ui.format_bullet('Уведомления', f'согласования {approvals_label} · публикации {publications_label}')}"
             )
             await session.commit()
 
-    await message.answer(status_text)
+    await message.answer(
+        status_text,
+        reply_markup=menu_ui.status_keyboard(),
+        parse_mode="HTML",
+    )
 
 
 @router.message(Command("notifications"))
@@ -933,18 +1163,21 @@ async def cmd_notifications(message: types.Message) -> None:
                     roles=("owner", "admin"),
                 )
             except repos.AccessDenied:
+                channel_title = (
+                    channel.title or channel.username or str(channel.id)
+                )
                 response = (
-                    f"Канал «{channel.title or channel.username or channel.id}»: "
-                    "нет доступа. Обратись к владельцу."
+                    f"Канал «{html.escape(channel_title)}»: "
+                    "нет доступа. Обратитесь к владельцу."
                 )
             else:
                 channel_title = channel.title or channel.username or str(channel.id)
                 approvals = membership.notify_approvals
                 publications = membership.notify_publications
-                response = (
-                    f"Канал «{channel_title}» — ваши уведомления:\n"
-                    f"Согласования: {'включены' if approvals else 'выключены'}\n"
-                    f"Публикации: {'включены' if publications else 'выключены'}"
+                response = _notifications_text(
+                    channel_title,
+                    approvals,
+                    publications,
                 )
                 keyboard = notification_settings_keyboard(
                     approvals,
@@ -953,7 +1186,9 @@ async def cmd_notifications(message: types.Message) -> None:
                 )
         await session.commit()
 
-    await message.answer(response, reply_markup=keyboard)
+    if keyboard is None:
+        keyboard = menu_back_keyboard("menu:cabinet")
+    await message.answer(response, reply_markup=keyboard, parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("notify:toggle:"))
@@ -1020,10 +1255,10 @@ async def toggle_notification(callback: types.CallbackQuery) -> None:
             )
 
         channel_title = active_channel.title or active_channel.username or str(active_channel.id)
-        response = (
-            f"Канал «{channel_title}» — ваши уведомления:\n"
-            f"Согласования: {'включены' if approvals else 'выключены'}\n"
-            f"Публикации: {'включены' if publications else 'выключены'}"
+        response = _notifications_text(
+            channel_title,
+            approvals,
+            publications,
         )
         keyboard = notification_settings_keyboard(
             approvals,
@@ -1032,6 +1267,10 @@ async def toggle_notification(callback: types.CallbackQuery) -> None:
         )
         await session.commit()
 
-    await callback.message.edit_text(response, reply_markup=keyboard)
+    await callback.message.edit_text(
+        response,
+        reply_markup=keyboard,
+        parse_mode="HTML",
+    )
     changed_state = "включены" if (approvals if flag == "approvals" else publications) else "выключены"
     await callback.answer(f"Канал «{channel_title}»: уведомления {changed_state}")

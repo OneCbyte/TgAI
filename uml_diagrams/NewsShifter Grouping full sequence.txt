@@ -1,0 +1,23 @@
+@startuml
+title NewsShifter v4.0 — полная группировка новостей
+autonumber
+skinparam responseMessageBelowArrow true
+participant "Worker" as W
+database "MySQL" as DB
+participant "Grouping Splitter" as S
+participant "DeepSeek API" as DS
+W -> DB : SELECT news_items\nWHERE topic_id=? AND status='new'
+DB --> W : title, snippet, source, published_at
+W -> W : batch limit, Redis lock topic
+W -> S : group(new_items)
+S -> DS : system: только группировка по заголовку\nuser: items + JSON schema
+DS --> S : groups[] {title, news_item_ids}
+S --> W : validated groups
+loop каждая группа
+  W -> DB : INSERT grouped_news (fingerprint, title)
+  W -> DB : INSERT grouped_news_sources\n(копия title/body/url/source)
+  W -> DB : UPDATE news_items SET status='grouped',\ngrouped_news_id=?
+end
+W -> DB : UPDATE topics.last_grouped_at
+note right : Одна новость = одна группа.\n����� � ������ не создаются.
+@enduml

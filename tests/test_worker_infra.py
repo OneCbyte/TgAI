@@ -209,7 +209,7 @@ async def test_send_retries_network_error(monkeypatch):
     bot = AsyncMock()
     counter = {"n": 0}
 
-    async def send_message(chat_id, text, parse_mode=None):
+    async def send_message(chat_id, text, parse_mode=None, **kwargs):
         counter["n"] += 1
         if counter["n"] == 1:
             raise TelegramNetworkError(None, "network")

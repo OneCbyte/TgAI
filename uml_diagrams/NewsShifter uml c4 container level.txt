@@ -1,0 +1,46 @@
+@startuml
+!include <C4/C4_Container.puml>
+title NewsShifter — C4 L2: Containers (MVP v4.0)
+Person(owner, "Владелец канала", "Настройка, инвайты, ссылки на источники, согласование")
+Person(admin, "Администратор канала", "Создание черновиков и согласование")
+Person(operator, "Оператор (разработчик)", "Запуск, инциденты: 402 DeepSeek, сбои, stale")
+System_Ext(tg, "Telegram Bot API", "Updates; публикация постов; чаты")
+System_Ext(lenta, "Lenta.ru", "search/v2/process, рубрики")
+System_Ext(tgs, "t.me/s — публичные TG-каналы", "HTML-превью, пресет по темам")
+System_Ext(ds, "DeepSeek API", "Группировка заголовков (JSON) + генерация (plain text)")
+System_Ext(tbd, "Источник TBD", "Запланирован; заглушка")
+Container_Boundary(tgai, "NewsShifter — AI-ассистент TG-каналов") {
+  Container(bot, "TG Бот", "Python 3.11, aiogram 3", "Updates: /start, /connect, /list, /settings,\n/length, /style, /emotions, /status, /new_post,\n/notifications, /invite, /members, /kick, /unlink, /sleep;\nApprove/Reject/Edit, my_chat_member, [Перепроверить],\nуведомление о запуске; ссылки на источники в /settings")
+  Container(worker, "Worker", "Python, ARQ", "Сбор 30 с; группировка по GROUPING_INTERVAL_SEC;\nгенератор по generate_interval_sec канала; TTL раз в час;\nstale-sending раз в 5 мин. Redis-lock на топик/канал,\nтихие часы, ретраи, кэш image_cache.\nМодули: parsers, grouping, generator, publisher")
+  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "21 таблица: clients, channels, channel_members,\nchannel_invites, settings, client_preferences, topics,\nchannel_topics, sources, source_topic_rubrics, presets,\njobs, news_items (TTL 72ч), image_cache,\ngrouped_news (48ч), grouped_news_sources,\ndrafts, draft_previews, publications, notification_log")
+  ContainerDb(redis, "Redis", "ARQ broker + aiogram FSM", "Очередь задач; FSM; lock:topic; lock:channel;\nfetch:{source}:{topic}; ds:breaker")
+}
+Rel(owner, tg, "Команды, согласование", "чат Telegram")
+Rel(admin, tg, "Черновики, согласование", "чат Telegram")
+Rel(tg, bot, "Updates", "long polling / webhook")
+Rel(bot, tg, "Превью, уведомления,\ngetChat/getChatMember", "Bot API / HTTPS")
+Rel(worker, tg, "sendPhoto/sendMessage в канал\n(тот же токен)", "Bot API / HTTPS")
+Rel(bot, mysql, "clients, channels, settings,\ntopics, drafts (approve/reject/edit)", "SQL")
+Rel(bot, redis, "FSM; постановка задач ARQ", "RESP")
+Rel(worker, redis, "ARQ consume; lock;\nbreaker; throttle", "RESP")
+Rel(worker, mysql, "news_items, grouped_news,\ngrouped_news_sources, drafts, jobs,\npublications, image_cache, notification_log", "SQL")
+Rel(worker, ds, "Группировка заголовков + генерация", "HTTPS; retry x3")
+Rel(worker, lenta, "Поиск новостей", "HTTPS / JSON")
+Rel(worker, tgs, "Парсинг превью", "HTTPS / HTML")
+Rel(worker, tbd, "Парсинг (запланировано)")
+Rel(bot, operator, "Инциденты", "Telegram")
+note right of worker
+  Grouping, Generator и Publisher — модули Worker.
+  Splitter только группирует по title/snippet,
+  без ����� � ������. Генератор получает одну
+  grouped_news и все её источники.
+  Публикация: Worker вызывает Bot API напрямую
+  тем же токеном.
+end note
+note right of mysql
+  Группировка общая на внутренний топик.
+  Генерация индивидуальна для каждого канала.
+  source_links — снимок ссылок в drafts.
+end note
+SHOW_LEGEND()
+@enduml

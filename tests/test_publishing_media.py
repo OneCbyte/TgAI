@@ -18,7 +18,7 @@ class FakeBot:
         self.photos.append((chat_id, photo, caption, parse_mode))
         return SimpleNamespace(message_id=1)
 
-    async def send_message(self, chat_id, text, parse_mode=None):
+    async def send_message(self, chat_id, text, parse_mode=None, **kwargs):
         self.messages.append((chat_id, text, parse_mode))
         return SimpleNamespace(message_id=1)
 

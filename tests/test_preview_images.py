@@ -46,6 +46,49 @@ async def test_preview_single_photo_sends_photo(session_factory, make_channel, m
     assert kwargs["photo"] == "file-1"
     assert "hello text" in kwargs["caption"]
     assert kwargs["reply_markup"] is not None
+    callbacks = [
+        button.callback_data
+        for row in kwargs["reply_markup"].inline_keyboard
+        for button in row
+    ]
+    assert f"draft:stylize:{draft_id}" in callbacks
+
+
+@pytest.mark.asyncio
+async def test_preview_generated_draft_has_no_stylize_button(
+    session_factory,
+    make_channel,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=910003, tg_channel_id=-100910000003
+        )
+        draft_id = await repos.create_draft(
+            session,
+            channel.id,
+            None,
+            "generated text",
+            source="generated",
+        )
+        await session.commit()
+        label = channel.title
+
+    async with session_factory() as session:
+        sent = await previews.fanout_draft_preview(
+            mock_bot, session, draft_id, "generated text", 1, label
+        )
+        await session.commit()
+
+    assert sent == 1
+    callbacks = [
+        button.callback_data
+        for row in mock_bot.send_message.await_args.kwargs[
+            "reply_markup"
+        ].inline_keyboard
+        for button in row
+    ]
+    assert all(not callback.startswith("draft:stylize:") for callback in callbacks)
 
 
 @pytest.mark.asyncio
@@ -75,6 +118,51 @@ async def test_preview_no_images_sends_text(session_factory, make_channel, mock_
     mock_bot.send_photo.assert_not_awaited()
     mock_bot.send_message.assert_awaited_once()
     assert mock_bot.send_message.await_args.kwargs["reply_markup"] is not None
+
+
+@pytest.mark.asyncio
+async def test_preview_source_link_is_hyperlink(
+    session_factory, make_channel, mock_bot
+):
+    links = [
+        {"source_name": "Lenta.ru", "url": "https://lenta.ru/1"}
+    ]
+    _, label, draft_id = await _channel_and_draft(
+        session_factory,
+        make_channel,
+        source_links=links,
+    )
+
+    sent = await _fanout(session_factory, mock_bot, draft_id, label)
+
+    assert sent == 1
+    kwargs = mock_bot.send_message.await_args.kwargs
+    assert kwargs["parse_mode"] == "HTML"
+    assert '<a href="https://lenta.ru/1">Lenta.ru</a>' in kwargs["text"]
+    assert " — https://lenta.ru/1" not in kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_preview_photo_caption_source_link_is_hyperlink(
+    session_factory, make_channel, mock_bot
+):
+    links = [
+        {"source_name": "Lenta.ru", "url": "https://lenta.ru/1"}
+    ]
+    _, label, draft_id = await _channel_and_draft(
+        session_factory,
+        make_channel,
+        image_file_ids=["file-1"],
+        source_links=links,
+    )
+
+    sent = await _fanout(session_factory, mock_bot, draft_id, label)
+
+    assert sent == 1
+    kwargs = mock_bot.send_photo.await_args.kwargs
+    assert kwargs["parse_mode"] == "HTML"
+    assert '<a href="https://lenta.ru/1">Lenta.ru</a>' in kwargs["caption"]
+    assert " — https://lenta.ru/1" not in kwargs["caption"]
 
 
 @pytest.mark.asyncio

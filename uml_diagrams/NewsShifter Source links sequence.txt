@@ -1,0 +1,28 @@
+@startuml
+title NewsShifter v4.0 — ссылки на источники
+autonumber
+skinparam responseMessageBelowArrow true
+actor "Владелец" as U
+participant "TG Бот" as B
+database "MySQL" as DB
+participant "Worker" as W
+participant "Generator" as G
+participant "Telegram" as TG
+U -> B : /settings
+B -> U : "Показывать ссылку на источник?"\n[⬜ Пусто] [✅ Галочка]
+U -> B : ✅ Галочка
+B -> DB : channel_settings.show_source_links=1
+W -> DB : generate draft
+W -> G : generate_post(...)
+W -> W : source_links = снимок grouped_news_sources
+W -> DB : INSERT drafts(source_links)
+alt один источник с URL
+  W -> W : footer = Источник: <a>Name</a>
+else несколько источников
+  W -> W : footer = Источник: <a>First</a> и ещё N
+else нет URL
+  W -> W : footer = Источник: Name и ещё N
+end
+W -> TG : sendMessage/sendPhoto с HTML
+note right : source_links хранится в drafts.\nВыключение настройки после создания\nне убирает ссылки из черновика.\n/new_post — без source_links.
+@enduml

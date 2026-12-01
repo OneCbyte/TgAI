@@ -63,7 +63,7 @@ async def test_publish_forbidden_pauses_channel_and_job(
 
     calls = {"n": 0}
 
-    async def send_message(chat_id, text, parse_mode=None):
+    async def send_message(chat_id, text, parse_mode=None, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             raise TelegramForbiddenError(None, "Forbidden: bot is not an admin")
@@ -115,7 +115,7 @@ async def test_publish_chat_not_found_marks_deleted(
 async def test_send_post_retries_once_on_flood_control(mock_bot):
     counter = {"n": 0}
 
-    async def send_message(chat_id, text, parse_mode=None):
+    async def send_message(chat_id, text, parse_mode=None, **kwargs):
         counter["n"] += 1
         if counter["n"] == 1:
             raise TelegramRetryAfter(None, "Flood control", retry_after=0.001)
@@ -135,6 +135,8 @@ async def test_send_post_retries_once_on_flood_control(mock_bot):
     result = await _send_post({"bot": mock_bot}, draft, channel, "post text", "text")
     assert result.message_id == 7
     assert mock_bot.send_message.await_count == 2
+    kwargs = mock_bot.send_message.await_args.kwargs
+    assert kwargs["link_preview_options"].is_disabled is True
 
 
 @pytest.mark.asyncio

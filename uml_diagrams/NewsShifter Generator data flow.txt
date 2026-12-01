@@ -1,0 +1,23 @@
+@startuml
+title NewsShifter v4.0 — данные для генератора
+autonumber
+skinparam responseMessageBelowArrow true
+participant "Worker" as W
+database "MySQL" as DB
+participant "Generator" as G
+participant "DeepSeek API" as DS
+W -> DB : SELECT fresh grouped_news\nFIFO, для канала, без draft
+DB --> W : grouped_news.id, title, topic
+W -> W : batch = 1 для auto,\nдо generate_batch_size для manual
+W -> DB : SELECT grouped_news_sources\nWHERE grouped_news_id=?
+DB --> W : все источники (title, body, url, source_name)
+W -> DB : SELECT prompt_blocks\n(style/persona/emotion)
+DB --> W : выбранные блоки + версии
+W -> W : topic + group title + source titles/bodies\n+ limits 8k/32k
+W -> G : generate_post(group, sources, prompt blocks)
+G -> DS : system: base + style + persona + emotion + length;\nuser: topic + group.title + all sources
+DS --> G : текст
+G --> W : plain text
+W -> DB : INSERT drafts(grouped_news_id, text,\nsource_links, image_urls, generation_meta)\nдо generate_batch_size за цикл
+note right : Одна grouped_news = один пост канала.\nВсе источники группы попадают в промпт.\nFIFO: сначала самые старые fresh-группы.\nВ generation_meta — коды/версии блоков и max_chars.
+@enduml

@@ -1,4 +1,5 @@
 import logging
+from datetime import timedelta
 from urllib.parse import urlparse
 
 from arq import cron
@@ -9,11 +10,14 @@ from db import models as m
 from db import repos
 from db.session import make_engine, make_session_factory, utcnow
 from notifications import notify_chat
-from worker.generation import tick_generator
+from worker.cleanup import archive_expired_grouped_news
+from worker.drafts_cleanup import cleanup_drafts
+from worker.generation import generate_now, tick_generator
 from worker.publishing import publish_draft
 
 
 logger = logging.getLogger(__name__)
+SLEEP_GROUP_INTERVAL_SEC = 3600
 
 
 def _redis_settings() -> RedisSettings:
@@ -48,14 +52,20 @@ async def on_startup(ctx: dict) -> None:
 
     from split.dev import DevSplit
 
-    ctx["split"] = DevSplit(ctx["session_factory"])
-
     if settings.use_stubs:
         from llm.mock import MockLLMClient
 
         ctx["llm"] = MockLLMClient()
+        ctx["split"] = DevSplit(ctx["session_factory"])
     else:
-        raise NotImplementedError("реальный DeepSeek-клиент добавит Миша")
+        from llm.deepseek import DeepSeekClient
+        from split.grouping import GroupingSplitter
+
+        ctx["llm"] = DeepSeekClient()
+        ctx["split"] = GroupingSplitter(
+            ctx["session_factory"],
+            ctx["llm"],
+        )
 
 
 async def on_shutdown(ctx: dict) -> None:
@@ -82,14 +92,38 @@ async def tick_collector(ctx: dict) -> None:
         for topic_code in ripe_topics:
             try:
                 new_count = await split.collect(topic_code)
-                cluster_count = await split.cluster(topic_code)
+                active = await repos.has_active_topic_channels(
+                    session,
+                    topic_code,
+                )
+                if not active:
+                    last_grouped = await repos.get_topic_last_grouped(
+                        session,
+                        topic_code,
+                    )
+                    if (
+                        last_grouped is not None
+                        and utcnow() - last_grouped
+                        < timedelta(seconds=SLEEP_GROUP_INTERVAL_SEC)
+                    ):
+                        await repos.update_topic_last_collected(
+                            session, topic_code
+                        )
+                        await session.commit()
+                        logger.info(
+                            "topic=%s new=%s grouped=0 (sleep throttle)",
+                            topic_code,
+                            new_count,
+                        )
+                        continue
+                grouped_count = await split.cluster(topic_code)
                 await repos.update_topic_last_collected(session, topic_code)
                 await session.commit()
                 logger.info(
-                    "topic=%s new=%s clusters=%s",
+                    "topic=%s new=%s grouped=%s",
                     topic_code,
                     new_count,
-                    cluster_count,
+                    grouped_count,
                 )
             except Exception:
                 await session.rollback()
@@ -99,16 +133,20 @@ async def tick_collector(ctx: dict) -> None:
 async def cleanup_ttl(ctx: dict) -> None:
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
+        archive_stats = await archive_expired_grouped_news(session)
         new_deleted = await repos.delete_expired_news(session)
-        clusters_deleted = await repos.delete_expired_clusters(session)
-        drafts_expired = await repos.expire_pending_drafts(session)
+        seen_deleted = await repos.delete_expired_news_seen(session)
+        buffer_deleted = await repos.delete_expired_grouped_news_buffer(session)
         await session.commit()
 
     logger.info(
-        "TTL cleanup: deleted_news=%s deleted_clusters=%s expired_drafts=%s",
-        new_deleted,
-        clusters_deleted,
-        drafts_expired,
+        "TTL cleanup: expired_groups=%s buffered_groups=%s "
+        "deleted_news=%s deleted_seen=%s deleted_buffer=%s",
+        archive_stats["expired_groups"],
+        archive_stats["buffered_groups"],
+        new_deleted + archive_stats["deleted_news"],
+        seen_deleted,
+        buffer_deleted,
     )
 
 
@@ -139,6 +177,7 @@ async def recover_stale_publications(ctx: dict) -> None:
             item["owner_chat_id"],
             f"⚠️ Публикация черновика {item['draft_id']} зависла "
             "и помечена failed. Проверьте канал.",
+            session_factory=ctx["session_factory"],
         )
 
     if stale:
@@ -146,15 +185,26 @@ async def recover_stale_publications(ctx: dict) -> None:
 
 
 class WorkerSettings:
-    functions = [publish_draft]
+    functions = [publish_draft, generate_now]
     cron_jobs = [
-        cron(tick_collector, second={0, 30}, run_at_startup=True),
-        cron(tick_generator, second={15, 45}),
-        cron(cleanup_ttl, minute={0}),
-        cron(recover_stale_publications, minute=set(range(0, 60, 5))),
+        cron(
+            tick_collector,
+            second={0, 30},
+            run_at_startup=True,
+            timeout=300,
+        ),
+        cron(tick_generator, second={15, 45}, timeout=600),
+        cron(cleanup_ttl, minute={0}, timeout=300),
+        cron(cleanup_drafts, minute={5, 20, 35, 50}, timeout=300),
+        cron(
+            recover_stale_publications,
+            minute=set(range(0, 60, 5)),
+            timeout=120,
+        ),
     ]
     on_startup = on_startup
     on_shutdown = on_shutdown
     redis_settings = _redis_settings()
-    job_timeout = 60
+    # Publish retries can sleep 30 + 120 + 600 seconds.
+    job_timeout = 900
     allow_abort_jobs = True

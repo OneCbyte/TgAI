@@ -17,8 +17,12 @@ EXPECTED_TABLES = {
     "preset_channel_topics",
     "jobs",
     "news_items",
+    "news_seen",
     "image_cache",
-    "event_clusters",
+    "grouped_news",
+    "grouped_news_sources",
+    "grouped_news_buffer",
+    "grouped_news_consumption",
     "drafts",
     "draft_previews",
     "publications",
@@ -47,6 +51,9 @@ async def test_key_unique_constraints(engine):
                     "drafts",
                     "publications",
                     "news_items",
+                    "news_seen",
+                    "grouped_news_sources",
+                    "grouped_news_consumption",
                     "source_topic_rubrics",
                     "image_cache",
                 )
@@ -56,11 +63,85 @@ async def test_key_unique_constraints(engine):
 
     assert ("channel_id", "client_id") in uniques["channel_members"]
     assert ("draft_id", "client_id") in uniques["draft_previews"]
-    assert ("channel_id", "cluster_id") in uniques["drafts"]
+    assert ("channel_id", "grouped_news_id") in uniques["drafts"]
     assert any(cols == ("draft_id",) for cols in uniques["publications"])
     assert ("source_id", "external_id") in uniques["news_items"]
+    assert ("source_id", "external_id") in uniques["news_seen"]
+    assert ("grouped_news_id", "news_item_id") in uniques["grouped_news_sources"]
+    assert (
+        "channel_id",
+        "grouped_news_id",
+    ) in uniques["grouped_news_consumption"]
     assert ("source_id", "rubric_code") in uniques["source_topic_rubrics"]
     assert ("url_hash",) in uniques["image_cache"]
+
+
+@pytest.mark.asyncio
+async def test_phase_one_columns(engine):
+    async with engine.connect() as conn:
+        body_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'news_items' AND COLUMN_NAME = 'body'"
+            )
+        )
+        sleep_default = await conn.scalar(
+            text(
+                "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'channel_settings' "
+                "AND COLUMN_NAME = 'sleep_enabled'"
+            )
+        )
+        last_grouped_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'topics' "
+                "AND COLUMN_NAME = 'last_grouped_at'"
+            )
+        )
+        display_name_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'sources' "
+                "AND COLUMN_NAME = 'display_name'"
+            )
+        )
+        snippet_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'news_items' "
+                "AND COLUMN_NAME = 'snippet'"
+            )
+        )
+        source_links_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'drafts' "
+                "AND COLUMN_NAME = 'source_links'"
+            )
+        )
+        show_links_default = await conn.scalar(
+            text(
+                "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'channel_settings' "
+                "AND COLUMN_NAME = 'show_source_links'"
+            )
+        )
+
+    assert body_type == "mediumtext"
+    assert sleep_default == "0"
+    assert last_grouped_type == "datetime"
+    assert display_name_type == "varchar"
+    assert snippet_type == "varchar"
+    assert source_links_type == "json"
+    assert show_links_default == "0"
 
 
 @pytest.mark.asyncio
