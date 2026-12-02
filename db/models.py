@@ -73,7 +73,7 @@ class Client(TimestampMixin, Base):
 class Channel(TimestampMixin, Base):
     __tablename__ = "channels"
     __table_args__ = (
-        Index("ix_channels_client_id", "client_id"),
+        Index("ix_channels_created_by_client_id", "created_by_client_id"),
         Index("ix_channels_status", "status"),
     )
 
@@ -82,10 +82,10 @@ class Channel(TimestampMixin, Base):
         primary_key=True,
         autoincrement=True,
     )
-    client_id: Mapped[int] = mapped_column(
+    created_by_client_id: Mapped[int | None] = mapped_column(
         BIGINT_UNSIGNED,
-        ForeignKey("clients.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
     )
     tg_channel_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
     username: Mapped[str | None] = mapped_column(String(64), nullable=True)

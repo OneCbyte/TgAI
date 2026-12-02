@@ -85,6 +85,7 @@ async def test_clear_queue_command_clears_and_releases_lock(
     arq = SimpleNamespace(
         set=AsyncMock(return_value=True),
         delete=AsyncMock(return_value=None),
+        eval=AsyncMock(return_value=1),
     )
     monkeypatch.setattr(handlers_queue, "session_factory", session_factory)
     monkeypatch.setattr(
@@ -108,7 +109,8 @@ async def test_clear_queue_command_clears_and_releases_lock(
     assert "очередь очищена" in text
     assert "1" in text
     arq.set.assert_awaited_once()
-    arq.delete.assert_awaited_once_with(f"lock:channel:{channel_id}")
+    arq.eval.assert_awaited_once()
+    assert arq.eval.await_args.args[2] == f"lock:channel:{channel_id}"
 
 
 @pytest.mark.asyncio
@@ -132,6 +134,7 @@ async def test_clear_queue_command_reports_busy_lock(
     arq = SimpleNamespace(
         set=AsyncMock(return_value=None),
         delete=AsyncMock(return_value=None),
+        eval=AsyncMock(return_value=0),
     )
     monkeypatch.setattr(handlers_queue, "session_factory", session_factory)
     monkeypatch.setattr(

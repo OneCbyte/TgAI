@@ -100,6 +100,8 @@ async def _send_post(
             session,
             [url for url in images if isinstance(url, str) and url.startswith("http")],
         )
+        # End the read transaction before Telegram network calls.
+        await session.commit()
         images = [cached.get(url, url) for url in images]
 
     caption = (
@@ -274,19 +276,20 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             await repos.mark_publication_failed(session, publication_id, str(exc))
             channel.status = channel_status
             await repos.set_job_status(session, channel.id, status="paused")
-            session.add(
-                m.NotificationLog(
-                    client_id=owner_client_id,
-                    channel_id=channel.id,
-                    kind=(
-                        "channel_deleted"
-                        if channel_status == "deleted"
-                        else "rights_lost"
-                    ),
-                    payload={"draft_id": draft_id, "error": str(exc)[:512]},
-                    created_at=utcnow(),
+            if owner_client_id is not None:
+                session.add(
+                    m.NotificationLog(
+                        client_id=owner_client_id,
+                        channel_id=channel.id,
+                        kind=(
+                            "channel_deleted"
+                            if channel_status == "deleted"
+                            else "rights_lost"
+                        ),
+                        payload={"draft_id": draft_id, "error": str(exc)[:512]},
+                        created_at=utcnow(),
+                    )
                 )
-            )
             await session.commit()
             if owner_chat_id:
                 await _notify_chat(
@@ -319,15 +322,16 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             author_client_id=draft.created_by_client_id,
             include_author=draft.source == "manual",
         )
-        session.add(
-            m.NotificationLog(
-                client_id=owner_client_id,
-                channel_id=channel.id,
-                kind="published",
-                payload={"draft_id": draft_id, "message_id": message.message_id},
-                created_at=utcnow(),
+        if owner_client_id is not None:
+            session.add(
+                m.NotificationLog(
+                    client_id=owner_client_id,
+                    channel_id=channel.id,
+                    kind="published",
+                    payload={"draft_id": draft_id, "message_id": message.message_id},
+                    created_at=utcnow(),
+                )
             )
-        )
         await session.commit()
 
         channel_label = channel.title or channel.username or f"ID {channel.id}"

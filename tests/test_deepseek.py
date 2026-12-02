@@ -43,3 +43,29 @@ async def test_deepseek_does_not_retry_balance_error(monkeypatch):
         await client.chat([{"role": "user", "content": "test"}])
 
     assert request.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_deepseek_does_not_retry_client_http_error(monkeypatch):
+    client = DeepSeekClient(api_key="test-key")
+    request = AsyncMock(
+        side_effect=DeepSeekError("bad request", status=400)
+    )
+    monkeypatch.setattr(client, "_request", request)
+
+    with pytest.raises(DeepSeekError):
+        await client.chat([{"role": "user", "content": "test"}])
+
+    assert request.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_deepseek_uses_constructor_timeout(monkeypatch):
+    client = DeepSeekClient(api_key="test-key", timeout=42)
+    request = AsyncMock(
+        return_value={"choices": [{"message": {"content": "ok"}}]}
+    )
+    monkeypatch.setattr(client, "_request", request)
+
+    assert await client.chat([{"role": "user", "content": "test"}]) == "ok"
+    assert request.await_args.args[1] == 42

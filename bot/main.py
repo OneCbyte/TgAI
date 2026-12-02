@@ -19,8 +19,10 @@ from bot import (
 )
 from bot.commands import BOT_COMMANDS
 from bot.deps import engine, session_factory
+from bot.polling_lock import polling_lock
 from bot.startup import notify_startup
 from config import settings
+from runtime_guard import verify_runtime_identity
 
 
 logger = logging.getLogger(__name__)
@@ -55,6 +57,15 @@ dp.include_router(handlers_menu.router)
 async def main() -> None:
     try:
         try:
+            await verify_runtime_identity(bot)
+        except Exception:
+            logger.critical(
+                "Проверка runtime identity не пройдена; бот не запущен",
+                exc_info=True,
+            )
+            raise
+
+        try:
             await bot.set_my_description(description=BOT_DESCRIPTION)
             await bot.set_my_short_description(
                 short_description=BOT_SHORT_DESCRIPTION
@@ -63,14 +74,15 @@ async def main() -> None:
         except Exception:
             logger.exception("Не удалось обновить описание или команды бота")
 
-        await bot.delete_webhook(drop_pending_updates=True)
+        async with polling_lock():
+            await bot.delete_webhook(drop_pending_updates=True)
 
-        try:
-            await notify_startup(bot, session_factory)
-        except Exception:
-            logger.exception("Не удалось отправить сообщение о запуске")
+            try:
+                await notify_startup(bot, session_factory)
+            except Exception:
+                logger.exception("Не удалось отправить сообщение о запуске")
 
-        await dp.start_polling(bot)
+            await dp.start_polling(bot)
     finally:
         try:
             await bot.session.close()

@@ -4,9 +4,11 @@ from uuid import uuid4
 from contracts.news import NewsItem, NewsSource
 from db import repos
 from db.session import make_engine, make_session_factory, utcnow
+from scripts._safety import require_test_database
 
 
 async def main() -> None:
+    require_test_database()
     engine = make_engine()
     session_factory = make_session_factory(engine)
 

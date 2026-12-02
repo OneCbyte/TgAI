@@ -45,10 +45,131 @@ async def test_add_owner_member_idempotent(session_factory, make_channel, make_c
 
 
 @pytest.mark.asyncio
+async def test_add_member_does_not_demote_owner(session_factory, make_channel):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=840013, tg_channel_id=-100840000013
+        )
+        owner_id = channel.created_by_client_id
+        await session.commit()
+
+        await repos.add_member(session, channel.id, owner_id, role="admin")
+        await session.commit()
+
+        membership = await repos.get_membership(session, owner_id, channel.id)
+        assert membership.role == "owner"
+
+
+@pytest.mark.asyncio
+async def test_bind_removed_channel_rejects_other_client_while_members_exist(
+    session_factory,
+    make_channel,
+    make_client,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=840014, tg_channel_id=-100840000014
+        )
+        other = await make_client(session, tg_user_id=840015, tg_chat_id=840015)
+        channel.status = "removed"
+        await session.commit()
+        tg_channel_id = channel.tg_channel_id
+
+    async with session_factory() as session:
+        with pytest.raises(repos.ChannelAlreadyBound):
+            await repos.bind_channel(session, other, tg_channel_id)
+        await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_bind_removed_channel_allows_current_owner(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=840016, tg_channel_id=-100840000016
+        )
+        owner_id = channel.created_by_client_id
+        tg_channel_id = channel.tg_channel_id
+        channel.status = "removed"
+        await session.commit()
+        channel_id = channel.id
+
+    async with session_factory() as session:
+        returned_id = await repos.bind_channel(session, owner_id, tg_channel_id)
+        await session.commit()
+
+    assert returned_id == channel_id
+    async with session_factory() as session:
+        status = await session.scalar(
+            select(m.Channel.status).where(m.Channel.id == channel_id)
+        )
+        membership = await repos.get_membership(session, owner_id, channel_id)
+    assert status == "active"
+    assert membership.role == "owner"
+
+
+@pytest.mark.asyncio
+async def test_rebind_ownerless_channel_resets_custom_prompts(
+    session_factory,
+    make_channel,
+    make_client,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=840017, tg_channel_id=-100840000017
+        )
+        owner_id = channel.created_by_client_id
+        block_id = await repos.create_custom_prompt_block(
+            session,
+            channel_id=channel.id,
+            kind="style",
+            title="Custom",
+            body="Secret prompt",
+            created_by_client_id=owner_id,
+        )
+        await repos.set_channel_prompt_block(
+            session,
+            channel.id,
+            "style",
+            block_id,
+        )
+        await repos.detach_channel(session, channel.id)
+        await session.commit()
+        channel_id = channel.id
+        tg_channel_id = channel.tg_channel_id
+        new_owner = await make_client(
+            session,
+            tg_user_id=840018,
+            tg_chat_id=840018,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        await repos.bind_channel(session, new_owner, tg_channel_id)
+        await session.commit()
+
+    async with session_factory() as session:
+        block = await session.get(m.PromptBlock, block_id)
+        settings = await repos.get_channel_settings(session, channel_id)
+        new_membership = await repos.get_membership(
+            session,
+            new_owner,
+            channel_id,
+        )
+    assert block.is_active == 0
+    assert settings.style_block_id != block_id
+    assert settings.persona_block_id is None
+    assert settings.emotion_block_id is None
+    assert new_membership.role == "owner"
+
+
+@pytest.mark.asyncio
 async def test_require_role_matrix(session_factory, make_channel, make_client):
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=840021, tg_channel_id=-100840000021)
-        owner_id = channel.client_id
+        owner_id = channel.created_by_client_id
         admin_id = await make_client(session, tg_user_id=840022, tg_chat_id=840022)
         stranger_id = await make_client(session, tg_user_id=840023, tg_chat_id=840023)
         await repos.add_member(session, channel.id, admin_id, role="admin")
@@ -95,11 +216,11 @@ async def test_resolve_active_channel_deterministic_order_by_id(
         first = await make_channel(session, tg_user_id=840041, tg_channel_id=-100840000041)
         second = await make_channel(
             session,
-            owner_client_id=first.client_id,
+            owner_client_id=first.created_by_client_id,
             tg_channel_id=-100840000042,
         )
         await session.commit()
-        client_id = first.client_id
+        client_id = first.created_by_client_id
 
         resolved = await repos.resolve_active_channel(session, client_id)
         assert resolved.id == first.id

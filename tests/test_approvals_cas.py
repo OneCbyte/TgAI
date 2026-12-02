@@ -22,9 +22,9 @@ async def test_approve_cas_second_call_false(session_factory, make_channel, make
         await session.commit()
         draft_id = draft.id
 
-        first = await repos.approve_draft_cas(session, draft_id, channel.client_id)
+        first = await repos.approve_draft_cas(session, draft_id, channel.created_by_client_id)
         await session.commit()
-        second = await repos.approve_draft_cas(session, draft_id, channel.client_id)
+        second = await repos.approve_draft_cas(session, draft_id, channel.created_by_client_id)
         await session.commit()
 
     assert first is True
@@ -40,7 +40,7 @@ async def test_approve_cas_parallel_sessions_exactly_one(
         draft = await make_draft(session, channel.id, status="pending")
         await session.commit()
         draft_id = draft.id
-        client_id = channel.client_id
+        client_id = channel.created_by_client_id
 
     async def approve():
         async with session_factory() as session:
@@ -60,9 +60,9 @@ async def test_reject_cas_after_approved_false(session_factory, make_channel, ma
         await session.commit()
         draft_id = draft.id
 
-        assert await repos.approve_draft_cas(session, draft_id, channel.client_id)
+        assert await repos.approve_draft_cas(session, draft_id, channel.created_by_client_id)
         await session.commit()
-        assert not await repos.reject_draft_cas(session, draft_id, channel.client_id)
+        assert not await repos.reject_draft_cas(session, draft_id, channel.created_by_client_id)
         await session.commit()
 
 
@@ -92,18 +92,18 @@ async def test_upsert_draft_preview_idempotent(session_factory, make_channel, ma
         draft = await make_draft(session, channel.id)
         await session.commit()
 
-        await repos.upsert_draft_preview(session, draft.id, channel.client_id, 111, 222)
+        await repos.upsert_draft_preview(session, draft.id, channel.created_by_client_id, 111, 222)
         await session.commit()
-        await repos.upsert_draft_preview(session, draft.id, channel.client_id, 111, 333)
+        await repos.upsert_draft_preview(session, draft.id, channel.created_by_client_id, 111, 333)
         await session.commit()
 
         count = await session.scalar(
             select(func.count(m.DraftPreview.id)).where(
                 m.DraftPreview.draft_id == draft.id,
-                m.DraftPreview.client_id == channel.client_id,
+                m.DraftPreview.client_id == channel.created_by_client_id,
             )
         )
-        preview = await repos.get_draft_preview(session, draft.id, channel.client_id)
+        preview = await repos.get_draft_preview(session, draft.id, channel.created_by_client_id)
         assert count == 1
         assert preview.message_id == 333
 
@@ -146,7 +146,7 @@ async def test_fanout_marks_blocked_on_chat_not_found(
         draft = await make_draft(session, channel.id)
         await session.commit()
         draft_id = draft.id
-        client_id = channel.client_id
+        client_id = channel.created_by_client_id
         label = channel.title
 
     mock_bot.send_message = AsyncMock(
@@ -192,7 +192,7 @@ async def test_delete_previews_removes_messages(
         await repos.upsert_draft_preview(
             session,
             draft.id,
-            channel.client_id,
+            channel.created_by_client_id,
             111,
             222,
         )
@@ -226,7 +226,7 @@ async def test_delete_previews_swallows_telegram_errors(
         await repos.upsert_draft_preview(
             session,
             draft.id,
-            channel.client_id,
+            channel.created_by_client_id,
             111,
             222,
         )
@@ -251,7 +251,7 @@ async def test_close_previews_swallows_telegram_errors(
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=860008, tg_channel_id=-100860000008)
         draft = await make_draft(session, channel.id)
-        await repos.upsert_draft_preview(session, draft.id, channel.client_id, 111, 222)
+        await repos.upsert_draft_preview(session, draft.id, channel.created_by_client_id, 111, 222)
         await session.commit()
         draft_id = draft.id
 

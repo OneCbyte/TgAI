@@ -19,7 +19,7 @@ async def test_bind_channel_reactivates_paused_channel(session_factory, make_cha
         )
         await session.commit()
         channel_id = channel.id
-        client_id = channel.client_id
+        client_id = channel.created_by_client_id
 
     async with session_factory() as session:
         returned_id = await repos.bind_channel(session, client_id, -100930000001)

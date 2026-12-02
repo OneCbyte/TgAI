@@ -22,7 +22,7 @@ async def test_sync_active_channel_identity_updates_name(
             title="Old title",
             username="old_name",
         )
-        await repos.set_active_channel(session, channel.client_id, channel.id)
+        await repos.set_active_channel(session, channel.created_by_client_id, channel.id)
         await session.commit()
         channel_id = channel.id
 
@@ -68,7 +68,7 @@ async def test_sync_active_channel_identity_keeps_old_name_on_error(
             title="Stable title",
             username="stable_name",
         )
-        await repos.set_active_channel(session, channel.client_id, channel.id)
+        await repos.set_active_channel(session, channel.created_by_client_id, channel.id)
         await session.commit()
         channel_id = channel.id
 

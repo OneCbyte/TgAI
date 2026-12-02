@@ -47,6 +47,38 @@ async def test_fail_stale_publications(
 
 
 @pytest.mark.asyncio
+async def test_fail_stale_publications_does_not_overwrite_sent(
+    session_factory, make_channel, make_draft
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=950003, tg_channel_id=-100950000003
+        )
+        draft = await make_draft(session, channel.id, status="approved")
+        publication_id = await repos.create_publication_sending(
+            session, draft.id, channel.id
+        )
+        await repos.mark_publication_sent(session, publication_id, 12345)
+        await session.execute(
+            update(m.Publication)
+            .where(m.Publication.id == publication_id)
+            .values(created_at=utcnow() - timedelta(minutes=20))
+        )
+        await session.commit()
+
+        stale = await repos.fail_stale_publications(session, older_than_minutes=15)
+        await session.commit()
+        status = await session.scalar(
+            select(m.Publication.status).where(
+                m.Publication.id == publication_id
+            )
+        )
+
+    assert stale == []
+    assert status == "sent"
+
+
+@pytest.mark.asyncio
 async def test_recover_stale_publications_notifies_owner(
     session_factory, make_channel, make_draft
 ):

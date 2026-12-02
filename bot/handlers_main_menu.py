@@ -15,6 +15,7 @@ from bot import (
 )
 from bot import menu as menu_ui
 from bot.deps import get_arq, session_factory
+from bot.ui import safe_edit_text
 from db import repos
 from db.session import utcnow
 
@@ -33,7 +34,7 @@ class _MenuMessage:
         self.text = ""
 
     async def answer(self, text: str, **kwargs) -> None:
-        await self._callback.message.edit_text(text, **kwargs)
+        await safe_edit_text(self._callback.message, text, **kwargs)
 
 
 async def _context(callback: types.CallbackQuery) -> dict:
@@ -53,7 +54,8 @@ async def _edit_menu(
     keyboard=None,
 ) -> None:
     try:
-        await callback.message.edit_text(
+        await safe_edit_text(
+            callback.message,
             text,
             reply_markup=keyboard,
             parse_mode="HTML",

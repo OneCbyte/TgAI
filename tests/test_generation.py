@@ -2,6 +2,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 from unittest.mock import ANY, AsyncMock
 
 from bot.render import (
@@ -11,6 +12,7 @@ from bot.render import (
     trim_plain,
     utf16_len,
 )
+from db import models as m
 from db import repos
 from worker.generation import generate_for_channel, generate_now
 
@@ -44,6 +46,16 @@ def test_render_post_html_order_trim_escape_link():
     assert 'href="https://x.com/?a=1&amp;b=2"' in linked
     assert "Источник" in linked
     assert linked.endswith("</a>")
+
+
+def test_render_post_html_keeps_escaped_text_within_limit():
+    rendered = render_post_html("&" * 3000, None, limit=4096)
+    assert utf16_len(rendered) <= 4096
+    assert "&amp;" in rendered
+
+    preview = preview_text("<" * 3000, 1, limit=4096)
+    assert utf16_len(preview) <= 4096
+    assert "&lt;" in preview
 
 
 def test_render_source_links_single_and_multiple():
@@ -338,6 +350,48 @@ async def test_generate_for_channel_manual_batch_creates_five_drafts(
     assert pending == 5
     assert mock_bot.send_message.await_count == 5
     redis.enqueue_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_for_channel_marks_group_without_sources_skipped(
+    session_factory, make_channel, make_grouped_news, mock_bot
+):
+    llm = AsyncMock()
+    llm.chat = AsyncMock(return_value="post")
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=820006, tg_channel_id=-100820000006
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        group = await make_grouped_news(session, title="No sources")
+        await session.commit()
+        channel_id = channel.id
+        group_id = group.id
+
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": AsyncMock(),
+    }
+    info = {
+        "channel_id": channel_id,
+        "generate_interval_sec": 900,
+        "drafts_limit": 10,
+        "mode": "manual",
+    }
+    await generate_for_channel(ctx, info)
+
+    llm.chat.assert_not_awaited()
+    async with session_factory() as session:
+        consumption = await session.scalar(
+            select(m.GroupedNewsConsumption).where(
+                m.GroupedNewsConsumption.channel_id == channel_id,
+                m.GroupedNewsConsumption.grouped_news_id == group_id,
+            )
+        )
+    assert consumption is not None
+    assert consumption.kind == "skipped"
 
 
 @pytest.mark.asyncio

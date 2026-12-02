@@ -3,6 +3,7 @@ import logging
 from urllib.parse import urlparse
 
 from aiogram import Bot, F, Router, types
+from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -18,7 +19,9 @@ from bot.keyboards import (
     topics_keyboard,
 )
 from bot.states import ConnectStates, SettingsStates, UnlinkStates
+from bot.ui import safe_edit_text
 from db import repos
+from db.session import utcnow
 
 
 logger = logging.getLogger(__name__)
@@ -63,6 +66,56 @@ def _normalize_channel_username(value: str | None) -> str | None:
     if not username or username.startswith("+") or username == "joinchat":
         return None
     return username
+
+
+async def _bot_removed_from_channel(
+    bot: Bot,
+    tg_channel_id: int,
+) -> tuple[bool, str | None]:
+    """Return True only when Telegram confirms the bot is no longer in the channel."""
+    try:
+        member = await bot.get_chat_member(tg_channel_id, bot.id)
+    except TelegramBadRequest as exc:
+        error_text = str(exc).lower()
+        if any(
+            marker in error_text
+            for marker in (
+                "chat not found",
+                "member not found",
+                "user not found",
+                "bot is not a member",
+                "not a member",
+            )
+        ):
+            return True, None
+        logger.warning(
+            "Не удалось проверить членство бота в канале %s: %s",
+            tg_channel_id,
+            exc,
+        )
+        return False, (
+            "Не удалось проверить, удалён ли бот из канала. "
+            "Попробуйте позже."
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось проверить членство бота в канале %s",
+            tg_channel_id,
+        )
+        return False, (
+            "Не удалось проверить, удалён ли бот из канала. "
+            "Попробуйте позже."
+        )
+
+    status = getattr(member, "status", None)
+    if status in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED}:
+        return True, None
+    if getattr(member, "is_member", True) is False:
+        return True, None
+    return False, (
+        "Бот всё ещё находится в канале. Сначала удалите бота из канала "
+        "в Telegram, затем повторите попытку."
+    )
 
 
 def _channel_title(channel, chat=None) -> str:
@@ -382,6 +435,33 @@ async def process_channel_username(
         )
         return
 
+    try:
+        user_member = await bot.get_chat_member(
+            chat.id,
+            message.from_user.id,
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось проверить права пользователя %s в канале %s",
+            message.from_user.id,
+            chat.id,
+        )
+        await message.answer(
+            "Не удалось проверить твои права администратора канала. "
+            "Попробуй ещё раз позже."
+        )
+        return
+
+    if user_member.status not in {
+        ChatMemberStatus.CREATOR,
+        ChatMemberStatus.ADMINISTRATOR,
+    }:
+        await message.answer(
+            "Привязывать канал может только его владелец или администратор. "
+            "Попроси владельца канала выполнить /connect."
+        )
+        return
+
     data = await state.get_data()
     client_id = data["client_id"]
 
@@ -417,6 +497,12 @@ async def process_channel_username(
             await state.clear()
             await message.answer("Не удалось подтвердить права владельца канала.")
             return
+        await repos.set_job_status(
+            session,
+            channel_id,
+            status="scheduled",
+            next_run_at=utcnow(),
+        )
         await session.commit()
 
     channel_label = chat.title or "@" + username
@@ -718,6 +804,7 @@ async def _start_unlink_confirmation(
     callback: types.CallbackQuery,
     state: FSMContext,
     channel_id: int,
+    bot: Bot,
 ) -> None:
     async with session_factory() as session:
         client_id = await repos.upsert_client(
@@ -758,6 +845,18 @@ async def _start_unlink_confirmation(
         )
         return
 
+    if membership.role == "owner":
+        removed, reason = await _bot_removed_from_channel(
+            bot,
+            channel.tg_channel_id,
+        )
+        if not removed:
+            await callback.answer(
+                reason or "Сначала удалите бота из канала.",
+                show_alert=True,
+            )
+            return
+
     await state.clear()
     await state.update_data(
         unlink_channel_id=channel.id,
@@ -767,12 +866,23 @@ async def _start_unlink_confirmation(
     )
     await state.set_state(UnlinkStates.waiting_confirmation)
     channel_title = channel.title or channel.username or str(channel.id)
+    if membership.role == "owner":
+        instructions = (
+            "Бот удалён из канала. Для подтверждения пришлите username "
+            f"канала (<code>{html.escape(channel.username)}</code>) или "
+            "публичную ссылку <code>t.me/...</code>."
+        )
+    else:
+        instructions = (
+            "Вы покинете канал как администратор; сам бот останется в канале. "
+            "Для подтверждения пришлите username канала "
+            f"(<code>{html.escape(channel.username)}</code>) или публичную "
+            "ссылку <code>t.me/...</code>."
+        )
     await callback.message.answer(
         "🚪 <b>Отключение канала</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(channel_title) + '»')}\n\n"
-        "Для подтверждения пришлите username канала "
-        f"(<code>{html.escape(channel.username)}</code>) или публичную "
-        "ссылку <code>t.me/...</code>.\n\n"
+        f"{instructions}\n\n"
         f"{menu_ui.format_hint('Если username не совпадёт, сценарий завершится — запустите /unlink заново.')}",
         reply_markup=menu_back_keyboard(f"channel:view:{channel.id}"),
         parse_mode="HTML",
@@ -784,32 +894,35 @@ async def _start_unlink_confirmation(
 async def channel_unlink(
     callback: types.CallbackQuery,
     state: FSMContext,
+    bot: Bot,
 ) -> None:
     try:
         channel_id = int(callback.data.split(":")[2])
     except (ValueError, IndexError):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
-    await _start_unlink_confirmation(callback, state, channel_id)
+    await _start_unlink_confirmation(callback, state, channel_id, bot)
 
 
 @router.callback_query(F.data.startswith("unlink:select:"))
 async def select_channel_to_unlink(
     callback: types.CallbackQuery,
     state: FSMContext,
+    bot: Bot,
 ) -> None:
     try:
         channel_id = int(callback.data.split(":")[2])
     except (ValueError, IndexError):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
-    await _start_unlink_confirmation(callback, state, channel_id)
+    await _start_unlink_confirmation(callback, state, channel_id, bot)
 
 
 @router.message(UnlinkStates.waiting_confirmation)
 async def confirm_channel_unlink(
     message: types.Message,
     state: FSMContext,
+    bot: Bot,
 ) -> None:
     data = await state.get_data()
     channel_id = data.get("unlink_channel_id")
@@ -823,6 +936,12 @@ async def confirm_channel_unlink(
             "Попытка не удалась; чтобы попробовать снова, запусти /unlink."
         )
         return
+
+    role = None
+    tg_channel_id = None
+    channel_title = channel_title_hint
+    access_denied = False
+    username_matches = False
 
     async with session_factory() as session:
         client_id = await repos.upsert_client(
@@ -848,18 +967,80 @@ async def confirm_channel_unlink(
         )
         channel = membership_entry["channel"] if membership_entry else None
         access_denied = membership is None
+        if channel is not None:
+            channel_title = channel.title or channel.username or str(channel.id)
+            tg_channel_id = channel.tg_channel_id
+            username_matches = (
+                _normalize_channel_username(channel.username) == provided_username
+            )
+        if membership is not None:
+            role = membership.role
+        await session.commit()
 
-        if (
-            access_denied
-            or channel is None
-            or _normalize_channel_username(channel.username) != provided_username
-        ):
-            await session.commit()
-            channel_unlinked = False
-            active_label = None
+    if access_denied:
+        await state.clear()
+        await message.answer(f"Канал «{channel_title}»: нет доступа.")
+        return
+    if channel_id is None or not username_matches or role is None:
+        await state.clear()
+        await message.answer(
+            f"Канал «{channel_title}»: username не совпал. "
+            "Попытка не удалась; чтобы попробовать снова, запусти /unlink."
+        )
+        return
+
+    if role == "owner":
+        if tg_channel_id is None:
+            await state.clear()
+            await message.answer(
+                f"Канал «{channel_title}»: не удалось определить канал. "
+                "Запусти /unlink заново."
+            )
+            return
+        removed, reason = await _bot_removed_from_channel(bot, tg_channel_id)
+        if not removed:
+            await message.answer(
+                f"Канал «{channel_title}»: {reason or 'сначала удалите бота из канала.'} "
+                "После удаления бота пришлите username канала ещё раз."
+            )
+            return
+
+    channel_unlinked = False
+    active_label = None
+    was_active = False
+    removed_label = channel_title
+
+    async with session_factory() as session:
+        client_id = await repos.upsert_client(
+            session,
+            tg_user_id=message.from_user.id,
+            tg_chat_id=message.chat.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+        )
+        try:
+            membership = await repos.require_role(
+                session,
+                client_id,
+                channel_id,
+                roles=("owner", "admin"),
+            )
+        except repos.AccessDenied:
+            membership = None
+        memberships = await repos.list_client_channels(session, client_id)
+        membership_entry = next(
+            (item for item in memberships if item["channel"].id == channel_id),
+            None,
+        )
+        channel = membership_entry["channel"] if membership_entry else None
+
+        if membership is None or channel is None:
+            access_denied = True
         else:
             active_channel = await repos.resolve_active_channel(session, client_id)
-            was_active = active_channel is not None and active_channel.id == channel.id
+            was_active = (
+                active_channel is not None and active_channel.id == channel.id
+            )
             removed_label = channel.title or channel.username or str(channel.id)
             if membership.role == "owner":
                 await repos.detach_channel(session, channel.id)
@@ -872,17 +1053,12 @@ async def confirm_channel_unlink(
                 if next_channel is not None and was_active
                 else None
             )
-            await session.commit()
             channel_unlinked = True
+        await session.commit()
 
     await state.clear()
-    confirmed_channel_title = (
-        channel.title or channel.username or str(channel.id)
-        if channel is not None
-        else channel_title_hint
-    )
     if access_denied:
-        await message.answer(f"Канал «{confirmed_channel_title}»: нет доступа.")
+        await message.answer(f"Канал «{channel_title}»: нет доступа.")
     elif channel_unlinked:
         response = f"Канал «{removed_label}» отключён."
         if active_label:
@@ -892,7 +1068,7 @@ async def confirm_channel_unlink(
         await message.answer(response)
     else:
         await message.answer(
-            f"Канал «{confirmed_channel_title}»: username не совпал. "
+            f"Канал «{channel_title}»: username не совпал. "
             "Попытка не удалась; чтобы попробовать снова, запусти /unlink."
         )
 
@@ -1025,7 +1201,7 @@ async def open_channel_card(
 
     chat = await _fetch_channel_chat(bot, channel)
     await _refresh_channel_identity(channel, chat)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _channel_card_text(
             channel,
             role,
@@ -1366,7 +1542,7 @@ async def toggle_notification(callback: types.CallbackQuery) -> None:
         )
         await session.commit()
 
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         response,
         reply_markup=keyboard,
         parse_mode="HTML",

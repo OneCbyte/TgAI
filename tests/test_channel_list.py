@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.enums import ChatMemberStatus
 
 from bot import handlers_connect
 from bot.keyboards import active_channel_keyboard
@@ -291,6 +292,113 @@ async def test_unlink_command_opens_current_channel_card(
 
 
 @pytest.mark.asyncio
+async def test_owner_unlink_requires_bot_removed(
+    session_factory,
+    make_client,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 990141
+    async with session_factory() as session:
+        client_id = await make_client(
+            session,
+            tg_user_id=tg_user_id,
+            tg_chat_id=tg_user_id,
+        )
+        channel = await make_channel(
+            session,
+            owner_client_id=client_id,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100990001041,
+            title="Owner channel",
+            username="@owner_channel",
+        )
+        await repos.set_active_channel(session, client_id, channel.id)
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_connect,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback(f"channel:unlink:{channel_id}", tg_user_id)
+    state = AsyncMock()
+    bot = SimpleNamespace(
+        id=999,
+        get_chat_member=AsyncMock(
+            return_value=SimpleNamespace(
+                status=ChatMemberStatus.ADMINISTRATOR,
+            )
+        ),
+    )
+
+    await handlers_connect.channel_unlink(callback, state, bot)
+
+    state.set_state.assert_not_awaited()
+    callback.answer.assert_awaited()
+    assert callback.answer.await_args.kwargs["show_alert"] is True
+    assert "Бот всё ещё" in callback.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_admin_unlink_does_not_require_bot_removed(
+    session_factory,
+    make_client,
+    make_channel,
+    make_membership,
+    monkeypatch,
+):
+    owner_id = 990151
+    admin_id = 990152
+    async with session_factory() as session:
+        owner_client_id = await make_client(
+            session,
+            tg_user_id=owner_id,
+            tg_chat_id=owner_id,
+        )
+        channel = await make_channel(
+            session,
+            owner_client_id=owner_client_id,
+            tg_user_id=owner_id,
+            tg_channel_id=-100990001051,
+            title="Admin channel",
+            username="@admin_channel",
+        )
+        admin_client_id = await make_client(
+            session,
+            tg_user_id=admin_id,
+            tg_chat_id=admin_id,
+        )
+        await make_membership(
+            session,
+            channel.id,
+            admin_client_id,
+            role="admin",
+        )
+        await repos.set_active_channel(session, admin_client_id, channel.id)
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_connect,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback(f"channel:unlink:{channel_id}", admin_id)
+    state = AsyncMock()
+    bot = SimpleNamespace(
+        id=999,
+        get_chat_member=AsyncMock(),
+    )
+
+    await handlers_connect.channel_unlink(callback, state, bot)
+
+    state.set_state.assert_awaited_once_with(UnlinkStates.waiting_confirmation)
+    bot.get_chat_member.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_channel_card_unlink_starts_confirmation(
     session_factory,
     make_client,
@@ -323,8 +431,14 @@ async def test_channel_card_unlink_starts_confirmation(
     )
     callback = _callback(f"channel:unlink:{channel_id}", tg_user_id)
     state = AsyncMock()
+    bot = SimpleNamespace(
+        id=999,
+        get_chat_member=AsyncMock(
+            return_value=SimpleNamespace(status=ChatMemberStatus.LEFT)
+        ),
+    )
 
-    await handlers_connect.channel_unlink(callback, state)
+    await handlers_connect.channel_unlink(callback, state, bot)
 
     state.set_state.assert_awaited_once_with(
         UnlinkStates.waiting_confirmation

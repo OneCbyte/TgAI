@@ -9,6 +9,7 @@ from bot.deps import session_factory
 from bot.keyboards import menu_back_keyboard, prompt_blocks_keyboard
 from bot.render import utf16_len
 from bot.states import ContentStates
+from bot.ui import safe_edit_text
 from db import repos
 from gen.generate import resolve_max_chars
 
@@ -97,7 +98,7 @@ async def _refresh(callback: types.CallbackQuery, kind: str) -> None:
         callback.message.chat.id,
         kind,
     )
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         text,
         reply_markup=keyboard,
         parse_mode="HTML",

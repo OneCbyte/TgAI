@@ -844,7 +844,7 @@ async def test_prompt_preview_shows_all_custom_blocks_without_base(
                 kind=kind,
                 title=title,
                 body=body,
-                created_by_client_id=channel.client_id,
+                created_by_client_id=channel.created_by_client_id,
             )
             await repos.set_channel_prompt_block(
                 session,

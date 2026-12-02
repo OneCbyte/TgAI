@@ -431,6 +431,19 @@ def recheck_keyboard(channel_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def retry_publication_keyboard(draft_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔁 Повторить публикацию",
+                    callback_data=f"draft:retry:{draft_id}",
+                )
+            ]
+        ]
+    )
+
+
 def _choice_rows(prefix: str, current: str, options: list[tuple[str, str]]):
     return [
         [

@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import delete, exists, func, literal_column, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from contracts.news import NewsItem, NewsSource
 from db import models as m
@@ -127,6 +128,52 @@ async def get_channel_by_id(
     return await session.get(m.Channel, channel_id)
 
 
+async def get_channel_owner(
+    session: AsyncSession,
+    channel_id: int,
+) -> m.Client | None:
+    result = await session.execute(
+        select(m.Client)
+        .join(m.ChannelMember, m.ChannelMember.client_id == m.Client.id)
+        .where(
+            m.ChannelMember.channel_id == channel_id,
+            m.ChannelMember.role == "owner",
+        )
+        .order_by(m.ChannelMember.id)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_channel_owner_chat_id(
+    session: AsyncSession,
+    channel_id: int,
+) -> int | None:
+    return await session.scalar(
+        select(m.Client.tg_chat_id)
+        .join(m.ChannelMember, m.ChannelMember.client_id == m.Client.id)
+        .where(
+            m.ChannelMember.channel_id == channel_id,
+            m.ChannelMember.role == "owner",
+        )
+        .order_by(m.ChannelMember.id)
+        .limit(1)
+    )
+
+
+def _owner_member_rank_subquery():
+    return (
+        select(
+            m.ChannelMember.channel_id.label("channel_id"),
+            func.min(m.ChannelMember.id).label("member_id"),
+        )
+        .where(m.ChannelMember.role == "owner")
+        .group_by(m.ChannelMember.channel_id)
+        .subquery("owner_member_rank")
+    )
+
+
+
 async def get_channel_by_client_id(
     session: AsyncSession,
     client_id: int,
@@ -228,6 +275,15 @@ async def add_member(
     channel_settings = await get_channel_settings(session, channel_id)
     if channel_settings is not None:
         values["notify_publications"] = int(channel_settings.notify_publications)
+
+    existing_role = await session.scalar(
+        select(m.ChannelMember.role).where(
+            m.ChannelMember.channel_id == channel_id,
+            m.ChannelMember.client_id == client_id,
+        )
+    )
+    if existing_role == "owner":
+        return
 
     statement = mysql_insert(m.ChannelMember).values(**values)
     await session.execute(
@@ -609,16 +665,36 @@ async def bind_channel(
             return channel.id
 
         if channel.status in {"removed", "deleted"}:
+            existing_members = await session.scalar(
+                select(func.count(m.ChannelMember.id)).where(
+                    m.ChannelMember.channel_id == channel.id
+                )
+            )
+            if existing_members:
+                membership = await get_membership(
+                    session,
+                    client_id,
+                    channel.id,
+                )
+                if membership is None or membership.role != "owner":
+                    raise ChannelAlreadyBound(
+                        f"Telegram channel {tg_channel_id} belongs to another client"
+                    )
+            else:
+                # The previous owner unlinked the channel. A verified
+                # Telegram administrator may claim it, but old custom
+                # prompts must not leak to the new owner.
+                await reset_channel_prompt_blocks(session, channel.id)
             await session.execute(
                 update(m.Channel)
                 .where(m.Channel.id == channel.id)
-                .values(client_id=client_id, status="active")
+                .values(status="active")
             )
             await add_member(session, channel.id, client_id, role="owner")
         return channel.id
 
     statement = mysql_insert(m.Channel).values(
-        client_id=client_id,
+        created_by_client_id=client_id,
         tg_channel_id=tg_channel_id,
         username=username,
         title=title,
@@ -857,6 +933,34 @@ async def set_channel_prompt_block(
         update(m.ChannelSetting)
         .where(m.ChannelSetting.channel_id == channel_id)
         .values(**{column: block_id})
+    )
+
+
+async def reset_channel_prompt_blocks(
+    session: AsyncSession,
+    channel_id: int,
+) -> None:
+    """Deactivate channel-owned prompts and restore safe system defaults."""
+    await session.execute(
+        update(m.PromptBlock)
+        .where(
+            m.PromptBlock.channel_id == channel_id,
+            m.PromptBlock.is_system == 0,
+        )
+        .values(
+            is_active=0,
+            version=m.PromptBlock.version + 1,
+        )
+    )
+    default_style = await get_prompt_block_by_code(session, "style", "news")
+    await session.execute(
+        update(m.ChannelSetting)
+        .where(m.ChannelSetting.channel_id == channel_id)
+        .values(
+            style_block_id=default_style.id if default_style is not None else None,
+            persona_block_id=None,
+            emotion_block_id=None,
+        )
     )
 
 
@@ -1858,6 +1962,8 @@ async def get_active_topic_channels(
 ) -> dict[int, list[dict]]:
     if not topic_ids:
         return {}
+    owner_rank = _owner_member_rank_subquery()
+    owner_member = aliased(m.ChannelMember)
     rows = await session.execute(
         select(
             m.ChannelTopic.topic_id,
@@ -1873,7 +1979,9 @@ async def get_active_topic_channels(
             m.ChannelSetting,
             m.ChannelSetting.channel_id == m.Channel.id,
         )
-        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .join(owner_rank, owner_rank.c.channel_id == m.Channel.id)
+        .join(owner_member, owner_member.id == owner_rank.c.member_id)
+        .join(m.Client, m.Client.id == owner_member.client_id)
         .where(
             m.ChannelTopic.topic_id.in_(topic_ids),
             m.Channel.status == "active",
@@ -2160,10 +2268,14 @@ async def get_draft_context(
     session: AsyncSession,
     draft_id: int,
 ) -> dict | None:
+    owner_rank = _owner_member_rank_subquery()
+    owner_member = aliased(m.ChannelMember)
     statement = (
         select(m.Draft, m.Channel, m.Client)
         .join(m.Channel, m.Channel.id == m.Draft.channel_id)
-        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .outerjoin(owner_rank, owner_rank.c.channel_id == m.Channel.id)
+        .outerjoin(owner_member, owner_member.id == owner_rank.c.member_id)
+        .outerjoin(m.Client, m.Client.id == owner_member.client_id)
         .where(m.Draft.id == draft_id)
     )
     row = (await session.execute(statement)).first()
@@ -2174,9 +2286,9 @@ async def get_draft_context(
     return {
         "draft": draft,
         "channel": channel,
-        "owner_client_id": client.id,
-        "owner_tg_user_id": client.tg_user_id,
-        "owner_chat_id": client.tg_chat_id,
+        "owner_client_id": client.id if client is not None else None,
+        "owner_tg_user_id": client.tg_user_id if client is not None else None,
+        "owner_chat_id": client.tg_chat_id if client is not None else None,
     }
 
 
@@ -2216,9 +2328,14 @@ async def upsert_draft_preview(
     )
 
     owner_client_id = await session.scalar(
-        select(m.Channel.client_id)
-        .join(m.Draft, m.Draft.channel_id == m.Channel.id)
-        .where(m.Draft.id == draft_id)
+        select(m.ChannelMember.client_id)
+        .join(m.Draft, m.Draft.channel_id == m.ChannelMember.channel_id)
+        .where(
+            m.Draft.id == draft_id,
+            m.ChannelMember.role == "owner",
+        )
+        .order_by(m.ChannelMember.id)
+        .limit(1)
     )
     if owner_client_id == client_id:
         await session.execute(
@@ -2262,10 +2379,16 @@ async def set_draft_preview_id(
     chat_id: int | None = None,
 ) -> None:
     draft_context = await session.execute(
-        select(m.Draft.channel_id, m.Channel.client_id, m.Client.tg_chat_id)
+        select(m.Draft.channel_id, m.ChannelMember.client_id, m.Client.tg_chat_id)
         .join(m.Channel, m.Channel.id == m.Draft.channel_id)
-        .join(m.Client, m.Client.id == m.Channel.client_id)
-        .where(m.Draft.id == draft_id)
+        .join(m.ChannelMember, m.ChannelMember.channel_id == m.Channel.id)
+        .join(m.Client, m.Client.id == m.ChannelMember.client_id)
+        .where(
+            m.Draft.id == draft_id,
+            m.ChannelMember.role == "owner",
+        )
+        .order_by(m.ChannelMember.id)
+        .limit(1)
     )
     row = draft_context.first()
     if row is None:
@@ -2529,6 +2652,8 @@ async def fail_stale_publications(
     older_than_minutes: int = 15,
 ) -> list[dict]:
     cutoff = utcnow() - timedelta(minutes=older_than_minutes)
+    owner_rank = _owner_member_rank_subquery()
+    owner_member = aliased(m.ChannelMember)
     result = await session.execute(
         select(
             m.Publication.id,
@@ -2538,11 +2663,14 @@ async def fail_stale_publications(
             m.Client.tg_chat_id.label("owner_chat_id"),
         )
         .join(m.Channel, m.Channel.id == m.Publication.channel_id)
-        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .outerjoin(owner_rank, owner_rank.c.channel_id == m.Channel.id)
+        .outerjoin(owner_member, owner_member.id == owner_rank.c.member_id)
+        .outerjoin(m.Client, m.Client.id == owner_member.client_id)
         .where(
             m.Publication.status == "sending",
             m.Publication.created_at < cutoff,
         )
+        .with_for_update()
     )
     rows = [dict(row._mapping) for row in result.all()]
     if not rows:
@@ -2551,7 +2679,10 @@ async def fail_stale_publications(
     publication_ids = [row["id"] for row in rows]
     await session.execute(
         update(m.Publication)
-        .where(m.Publication.id.in_(publication_ids))
+        .where(
+            m.Publication.id.in_(publication_ids),
+            m.Publication.status == "sending",
+        )
         .values(status="failed", error="stale sending")
     )
     return rows
@@ -2626,6 +2757,8 @@ async def get_channel_generation_info(
     session: AsyncSession,
     channel_id: int,
 ) -> dict | None:
+    owner_rank = _owner_member_rank_subquery()
+    owner_member = aliased(m.ChannelMember)
     result = await session.execute(
         select(
             m.Channel.id.label("channel_id"),
@@ -2643,7 +2776,9 @@ async def get_channel_generation_info(
             m.Client.timezone.label("timezone"),
         )
         .select_from(m.Channel)
-        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .join(owner_rank, owner_rank.c.channel_id == m.Channel.id)
+        .join(owner_member, owner_member.id == owner_rank.c.member_id)
+        .join(m.Client, m.Client.id == owner_member.client_id)
         .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
         .where(
             m.Channel.id == channel_id,
@@ -2658,6 +2793,8 @@ async def get_channels_due_for_generation(
     session: AsyncSession,
 ) -> list[dict]:
     now = utcnow()
+    owner_rank = _owner_member_rank_subquery()
+    owner_member = aliased(m.ChannelMember)
     result = await session.execute(
         select(
             m.Channel.id.label("channel_id"),
@@ -2675,7 +2812,9 @@ async def get_channels_due_for_generation(
             m.Client.timezone.label("timezone"),
         )
         .select_from(m.Channel)
-        .join(m.Client, m.Client.id == m.Channel.client_id)
+        .join(owner_rank, owner_rank.c.channel_id == m.Channel.id)
+        .join(owner_member, owner_member.id == owner_rank.c.member_id)
+        .join(m.Client, m.Client.id == owner_member.client_id)
         .join(m.Job, m.Job.channel_id == m.Channel.id)
         .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
         .where(
@@ -2752,6 +2891,8 @@ __all__ = [
     "mark_client_blocked",
     "get_channel_by_tg_id",
     "get_channel_by_id",
+    "get_channel_owner",
+    "get_channel_owner_chat_id",
     "get_channel_by_client_id",
     "get_channels_by_client_id",
     "get_channel_settings",

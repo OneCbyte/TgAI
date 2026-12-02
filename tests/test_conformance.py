@@ -91,7 +91,7 @@ async def test_notify_chat_marks_blocked_on_chat_not_found(
             tg_channel_id=-100970000001,
         )
         await session.commit()
-        client_id = channel.client_id
+        client_id = channel.created_by_client_id
         chat_id = 970001
 
     bot = AsyncMock()

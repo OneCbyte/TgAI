@@ -23,24 +23,28 @@ class DevSplit(Split):
         canonical = repos.resolve_topic_code(topic_code)
         async with self.session_factory() as session:
             mappings = await repos.list_topic_sources(session, canonical)
-            new_count = 0
-            for mapping in mappings:
-                if not mapping["is_active"]:
-                    continue
-                parser = self.parsers.get(mapping["source_code"])
-                if parser is None:
-                    continue
-                items = await parser.get_news(
-                    canonical,
-                    rubric_code=mapping["rubric_code"],
-                    size=20,
-                )
+
+        new_count = 0
+        for mapping in mappings:
+            if not mapping["is_active"]:
+                continue
+            parser = self.parsers.get(mapping["source_code"])
+            if parser is None:
+                continue
+            items = await parser.get_news(
+                canonical,
+                rubric_code=mapping["rubric_code"],
+                size=20,
+            )
+            if not items:
+                continue
+            async with self.session_factory() as session:
                 for item in items:
                     if await repos.upsert_news_item(session, item):
                         new_count += 1
+                await session.commit()
 
-            await session.commit()
-            return new_count
+        return new_count
 
     async def cluster(self, topic_code: str) -> int:
         canonical = repos.resolve_topic_code(topic_code)
