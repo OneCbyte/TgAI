@@ -1308,6 +1308,7 @@ async def cmd_status(message: types.Message) -> None:
             prompt_selection = await repos.get_channel_prompt_selection(
                 session,
                 channel.id,
+                channel_settings,
             )
             style_block = prompt_selection["style"]
             style_label = (
@@ -1389,10 +1390,10 @@ async def cmd_status(message: types.Message) -> None:
                 "<b>Генерация</b>\n"
                 f"{menu_ui.format_bullet('Статус', menu_ui.status_label(channel.status))}\n"
                 f"{menu_ui.format_bullet('Режим', menu_ui.mode_label(mode))}\n"
-                f"{menu_ui.format_bullet('Сбор', collect_label)}\n"
+                f"{menu_ui.format_bullet('Сбор по рубрике (общий)', collect_label)}\n"
                 f"{menu_ui.format_bullet('Генерация', generate_label)}\n"
                 f"{menu_ui.format_bullet('Черновиков за цикл', batch_label)}\n"
-                f"{menu_ui.format_bullet('Последний сбор', last_collected)}\n"
+                f"{menu_ui.format_bullet('Последний сбор по рубрике', last_collected)}\n"
                 f"{menu_ui.format_bullet('Группировка', last_grouped)}\n\n"
                 "<b>Контент</b>\n"
                 f"{menu_ui.format_bullet('Длина', menu_ui.post_length_label(channel_settings))}\n"

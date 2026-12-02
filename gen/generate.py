@@ -1,4 +1,5 @@
 import re
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -16,11 +17,14 @@ MAX_SYSTEM_CHARS = 12000
 class PromptBuildError(ValueError):
     pass
 
+
+@lru_cache(maxsize=4)
 def load_base_prompt() -> str:
     prompt_path = PROMPTS_DIR / "base_prompt.txt"
     return prompt_path.read_text(encoding="utf-8").strip()
 
 
+@lru_cache(maxsize=32)
 def load_prompt(prompt_id: str) -> dict:
     prompt_path = PROMPTS_DIR / f"{prompt_id}.yaml"
     with prompt_path.open(encoding="utf-8") as prompt_file:
@@ -150,35 +154,3 @@ async def generate_post_from_group(
     return trim_utf16(text, max_chars)
 
 
-async def generate_post(
-    cluster,
-    llm_client,
-    prompt_id: str = "generate_post_v0",
-    *,
-    post_length: str = "medium",
-    post_length_custom: int | None = None,
-    style_prompt: str | None = None,
-    persona_prompt: str | None = None,
-    emotion_prompt: str | None = None,
-) -> str:
-    prompt = load_prompt(prompt_id)
-    summary = getattr(cluster, "title", None) or getattr(cluster, "summary", "") or ""
-    facts = getattr(cluster, "facts", None) or []
-    facts_str = "\n".join(f"- {fact}" for fact in facts) if facts else ""
-    user_content = prompt["user"].format(summary=summary, facts=facts_str)
-    max_chars = resolve_max_chars(post_length, post_length_custom)
-    system_content = build_system_prompt(
-        prompt.get("system", ""),
-        style_prompt=style_prompt,
-        persona_prompt=persona_prompt,
-        emotion_prompt=emotion_prompt,
-        max_chars=max_chars,
-    )
-    messages = [
-        {"role": "system", "content": system_content},
-        {"role": "user", "content": user_content},
-    ]
-
-    raw = await llm_client.chat(messages)
-    text = to_plain_text(raw).strip()
-    return trim_utf16(text, max_chars)

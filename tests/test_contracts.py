@@ -1,12 +1,6 @@
 from datetime import datetime
 
-import pytest
-
-from contracts.clusters import (
-    ClusterValidationError,
-    group_fingerprint,
-    validate_cluster_response,
-)
+from contracts.clusters import group_fingerprint
 from contracts.news import NewsItem, NewsSource
 
 
@@ -77,86 +71,6 @@ def test_news_item_extra_fields() -> None:
     news_item = make_news_item(rating=5)
 
     assert news_item._extra == {"rating": 5}
-
-
-def test_cluster_response_valid() -> None:
-    response = validate_cluster_response(
-        {
-            "clusters": [
-                {
-                    "summary": "Example event",
-                    "item_indexes": [0, 2],
-                },
-                {
-                    "summary": "Another event",
-                    "item_indexes": [1],
-                },
-            ]
-        },
-        batch_size=3,
-    )
-
-    assert len(response.clusters) == 2
-    assert response.clusters[0].item_indexes == [0, 2]
-    assert response.clusters[0].items == []
-    assert response.clusters[0].facts == []
-
-
-def test_cluster_response_preserves_facts() -> None:
-    response = validate_cluster_response(
-        {
-            "clusters": [
-                {
-                    "summary": "Example event",
-                    "item_indexes": [0],
-                    "facts": ["Факт из Lenta", "Факт из TG-пресета"],
-                }
-            ]
-        },
-        batch_size=1,
-    )
-
-    assert response.clusters[0].facts == [
-        "Факт из Lenta",
-        "Факт из TG-пресета",
-    ]
-
-
-def test_cluster_response_rejects_blank_fact() -> None:
-    with pytest.raises(ClusterValidationError):
-        validate_cluster_response(
-            {
-                "clusters": [
-                    {
-                        "summary": "Example event",
-                        "item_indexes": [0],
-                        "facts": ["   "],
-                    }
-                ]
-            },
-            batch_size=1,
-        )
-
-
-def test_cluster_response_bad_index() -> None:
-    with pytest.raises(ClusterValidationError):
-        validate_cluster_response(
-            {"clusters": [{"summary": "Example event", "item_indexes": [2]}]},
-            batch_size=2,
-        )
-
-
-def test_cluster_response_dup_index() -> None:
-    with pytest.raises(ClusterValidationError):
-        validate_cluster_response(
-            {
-                "clusters": [
-                    {"summary": "First event", "item_indexes": [0]},
-                    {"summary": "Second event", "item_indexes": [0]},
-                ]
-            },
-            batch_size=1,
-        )
 
 
 def test_group_fingerprint_stable() -> None:

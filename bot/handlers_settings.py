@@ -76,7 +76,7 @@ def _schedule_text(label: str, settings) -> str:
     return (
         "🕒 <b>Расписание</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
-        f"{menu_ui.format_bullet('Сбор новостей', _format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
+        f"{menu_ui.format_bullet('Сбор по рубрике (общий)', _format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
         f"{menu_ui.format_bullet('Генерация постов', _format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
         f"{menu_ui.format_bullet('Тихие часы', menu_ui.quiet_label(settings))}"
     )
@@ -137,12 +137,24 @@ def _quiet_text(label: str, data: dict) -> str:
 
 
 def _interval_text(kind: str, label: str, seconds: int) -> str:
-    title = "Сбор новостей" if kind == "collect" else "Генерация постов"
+    title = (
+        "Сбор по рубрике (общий)"
+        if kind == "collect"
+        else "Генерация постов"
+    )
     text = (
         f"{'🕒' if kind == 'collect' else '✍️'} <b>{title}</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
         f"{menu_ui.format_bullet('Сейчас', _format_interval(seconds))}"
     )
+    if kind == "collect":
+        text += (
+            "\n\n"
+            + menu_ui.format_hint(
+                "Частота сбора общая для рубрики: применяется самый "
+                "короткий интервал среди каналов."
+            )
+        )
     if seconds not in INTERVAL_PRESET_SECONDS:
         text += f"\n\n<blockquote>{_format_interval(seconds)}</blockquote>"
     return text
@@ -558,10 +570,11 @@ async def choose_collect_interval(
         await callback.message.answer(
             menu_ui.wizard_text(
                 label,
-                "<b>Сбор новостей.</b> Пришли интервал сбора в минутах "
+                "<b>Сбор по рубрике.</b> Пришли интервал сбора в минутах "
                 f"({INTERVAL_MIN_MINUTES}–"
                 f"{INTERVAL_MAX_MINUTES}). "
-                "Максимум — 24 часа.",
+                "Максимум — 24 часа. Частота общая для рубрики: "
+                "применяется самый короткий интервал среди каналов.",
             ),
             reply_markup=menu_back_keyboard(SCHEDULE_COLLECT),
             parse_mode="HTML",

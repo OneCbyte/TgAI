@@ -200,7 +200,7 @@ def test_settings_text_has_two_pages():
     assert "Страница 1 из 2" in page_1
     assert "Рубрики" in page_1
     assert "Россия, Мир" in page_1
-    assert "Сбор новостей" in page_1
+    assert "Сбор по рубрике" in page_1
     assert "Режим публикации" not in page_1
     assert "Структура" not in page_1
 

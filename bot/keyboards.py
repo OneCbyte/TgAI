@@ -214,7 +214,7 @@ def schedule_keyboard(
         ],
         [
             InlineKeyboardButton(
-                text="🕒 Сбор новостей",
+                text="🕒 Сбор по рубрике",
                 callback_data=SCHEDULE_COLLECT,
             ),
             InlineKeyboardButton(

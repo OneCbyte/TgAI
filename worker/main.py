@@ -1,6 +1,5 @@
 import logging
 from datetime import timedelta
-from urllib.parse import urlparse
 
 from arq import cron
 from arq.connections import RedisSettings
@@ -10,6 +9,7 @@ from db import models as m
 from db import repos
 from db.session import make_engine, make_session_factory, utcnow
 from notifications import notify_chat
+from redis_config import build_redis_settings
 from redis_keys import topic_lock
 from redis_lock import redis_lock
 from runtime_guard import verify_runtime_identity
@@ -26,14 +26,7 @@ TOPIC_LOCK_TTL_SEC = 600
 
 
 def _redis_settings() -> RedisSettings:
-    parsed = urlparse(settings.redis_url)
-    database = parsed.path.lstrip("/")
-
-    return RedisSettings(
-        host=parsed.hostname or "localhost",
-        port=parsed.port or 6379,
-        database=int(database) if database else 0,
-    )
+    return build_redis_settings(settings.redis_url)
 
 
 async def on_startup(ctx: dict) -> None:

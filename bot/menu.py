@@ -259,7 +259,11 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
 
     membership = await repos.get_membership(session, client_id, channel.id)
     settings = await repos.get_channel_settings(session, channel.id)
-    selection = await repos.get_channel_prompt_selection(session, channel.id)
+    selection = await repos.get_channel_prompt_selection(
+        session,
+        channel.id,
+        settings,
+    )
     topics = await repos.get_channel_topics(session, channel.id)
     pending = await repos.count_pending_drafts(session, channel.id)
     diagnostics = await repos.get_channel_generation_diagnostics(
@@ -358,7 +362,7 @@ def settings_text(ctx: dict, page: int = 1) -> str:
     return (
         header
         + f"{format_bullet('Рубрики', topics_label(ctx))}\n"
-        f"{format_bullet('Сбор новостей', format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
+        f"{format_bullet('Сбор по рубрике (общий)', format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
         f"{format_bullet('Генерация постов', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
         f"{format_bullet('Тихие часы', quiet_label(settings))}\n"
         f"{format_bullet('Ссылки', links_label(settings))}\n"

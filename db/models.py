@@ -59,7 +59,6 @@ class Client(TimestampMixin, Base):
     tg_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     first_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    language_code: Mapped[str] = mapped_column(CHAR(2), default="ru", nullable=False)
     timezone: Mapped[str] = mapped_column(
         String(64), default="Europe/Moscow", nullable=False
     )
@@ -395,7 +394,6 @@ class Topic(Base):
         default="news",
         nullable=False,
     )
-    lenta_rubric: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0, nullable=False)
     is_active: Mapped[int] = mapped_column(
         SMALLINT_AS_TINYINT,
@@ -484,44 +482,6 @@ class SourceTopicRubric(TimestampMixin, Base):
     )
 
 
-class PresetChannel(Base):
-    __tablename__ = "preset_channels"
-
-    id: Mapped[int] = mapped_column(
-        INTEGER_UNSIGNED,
-        primary_key=True,
-        autoincrement=True,
-    )
-    tg_username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
-    tg_channel_id: Mapped[int | None] = mapped_column(
-        BigInteger,
-        unique=True,
-        nullable=True,
-    )
-    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    is_active: Mapped[int] = mapped_column(
-        SMALLINT_AS_TINYINT,
-        default=1,
-        nullable=False,
-    )
-
-
-class PresetChannelTopic(Base):
-    __tablename__ = "preset_channel_topics"
-    __table_args__ = (Index("ix_preset_channel_topics_topic_id", "topic_id"),)
-
-    preset_channel_id: Mapped[int] = mapped_column(
-        INTEGER_UNSIGNED,
-        ForeignKey("preset_channels.id"),
-        primary_key=True,
-    )
-    topic_id: Mapped[int] = mapped_column(
-        INTEGER_UNSIGNED,
-        ForeignKey("topics.id"),
-        primary_key=True,
-    )
-
-
 class Job(TimestampMixin, Base):
     __tablename__ = "jobs"
     __table_args__ = (Index("ix_jobs_status_next_run_at", "status", "next_run_at"),)
@@ -536,11 +496,6 @@ class Job(TimestampMixin, Base):
         ForeignKey("channels.id", ondelete="CASCADE"),
         unique=True,
         nullable=False,
-    )
-    arq_job_id: Mapped[str | None] = mapped_column(
-        String(64),
-        unique=True,
-        nullable=True,
     )
     status: Mapped[str] = mapped_column(
         Enum("scheduled", "running", "paused", "error", name="job_status"),
@@ -603,7 +558,6 @@ class NewsItem(Base):
     body: Mapped[str | None] = mapped_column(MEDIUMTEXT, nullable=True)
     image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
-    tg_file_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
@@ -862,8 +816,6 @@ class Draft(TimestampMixin, Base):
         server_default="generated",
         nullable=False,
     )
-    preview_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    scheduled_for: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
 
 
@@ -953,6 +905,7 @@ class Publication(TimestampMixin, Base):
             name="uq_publications_channel_tg_message_id",
         ),
         Index("ix_publications_channel_published_at", "channel_id", "published_at"),
+        Index("ix_publications_status_created_at", "status", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(

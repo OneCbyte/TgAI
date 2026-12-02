@@ -23,111 +23,86 @@ SOURCES = [
         "kind": "web_api",
         "is_enabled": 1,
     },
-    {
-        "code": "tg_preset",
-        "display_name": "Telegram-пресеты",
-        "kind": "telegram",
-        "is_enabled": 1,
-    },
-    {
-        "code": "news_tbd",
-        "display_name": "Источник TBD",
-        "kind": "tbd",
-        "is_enabled": 0,
-    },
 ]
 
 TOPICS = [
     {
         "code": "all",
-        "name_ru": "Все рубрики",
+        "name_ru": "Р вЂ™РЎРѓР Вµ РЎР‚РЎС“Р В±РЎР‚Р С‘Р С”Р С‘",
         "section": "news",
-        "lenta_rubric": "0",
         "sort_order": 0,
     },
     {
         "code": "russia",
-        "name_ru": "Россия",
+        "name_ru": "Р В Р С•РЎРѓРЎРѓР С‘РЎРЏ",
         "section": "news",
-        "lenta_rubric": "1",
         "sort_order": 1,
     },
     {
         "code": "world",
-        "name_ru": "Мир",
+        "name_ru": "Р СљР С‘РЎР‚",
         "section": "news",
-        "lenta_rubric": "2",
         "sort_order": 2,
     },
     {
         "code": "ussr",
-        "name_ru": "Бывший СССР",
+        "name_ru": "Р вЂРЎвЂ№Р Р†РЎв‚¬Р С‘Р в„– Р РЋР РЋР РЋР В ",
         "section": "news",
-        "lenta_rubric": "3",
         "sort_order": 3,
     },
     {
         "code": "economics",
-        "name_ru": "Экономика",
+        "name_ru": "Р В­Р С”Р С•Р Р…Р С•Р СР С‘Р С”Р В°",
         "section": "news",
-        "lenta_rubric": "4",
         "sort_order": 4,
     },
     {
         "code": "science",
-        "name_ru": "Наука и техника",
+        "name_ru": "Р СњР В°РЎС“Р С”Р В° Р С‘ РЎвЂљР ВµРЎвЂ¦Р Р…Р С‘Р С”Р В°",
         "section": "news",
-        "lenta_rubric": "5",
         "sort_order": 5,
     },
     {
         "code": "culture",
-        "name_ru": "Культура",
+        "name_ru": "Р С™РЎС“Р В»РЎРЉРЎвЂљРЎС“РЎР‚Р В°",
         "section": "news",
-        "lenta_rubric": "6",
         "sort_order": 6,
     },
     {
         "code": "media",
-        "name_ru": "Интернет и СМИ",
+        "name_ru": "Р ВР Р…РЎвЂљР ВµРЎР‚Р Р…Р ВµРЎвЂљ Р С‘ Р РЋР СљР В",
         "section": "news",
-        "lenta_rubric": "7",
         "sort_order": 7,
     },
     {
         "code": "sport",
-        "name_ru": "Спорт",
+        "name_ru": "Р РЋР С—Р С•РЎР‚РЎвЂљ",
         "section": "news",
-        "lenta_rubric": "8",
         "sort_order": 8,
     },
     {
         "code": "life",
-        "name_ru": "Из жизни",
+        "name_ru": "Р ВР В· Р В¶Р С‘Р В·Р Р…Р С‘",
         "section": "news",
-        "lenta_rubric": "9",
         "sort_order": 9,
     },
     # Backward-compatible aliases (see db.repos.TOPIC_ALIASES).
     {
         "code": "security",
-        "name_ru": "Силовые структуры (алиас)",
+        "name_ru": "Р РЋР С‘Р В»Р С•Р Р†РЎвЂ№Р Вµ РЎРѓРЎвЂљРЎР‚РЎС“Р С”РЎвЂљРЎС“РЎР‚РЎвЂ№ (Р В°Р В»Р С‘Р В°РЎРѓ)",
         "section": "news",
-        "lenta_rubric": None,
         "sort_order": 20,
     },
     {
         "code": "economy",
-        "name_ru": "Экономика (алиас)",
+        "name_ru": "Р В­Р С”Р С•Р Р…Р С•Р СР С‘Р С”Р В° (Р В°Р В»Р С‘Р В°РЎРѓ)",
         "section": "news",
-        "lenta_rubric": None,
         "sort_order": 21,
     },
     {
         "code": "tech",
-        "name_ru": "Наука и техника (алиас)",
+        "name_ru": "Р СњР В°РЎС“Р С”Р В° Р С‘ РЎвЂљР ВµРЎвЂ¦Р Р…Р С‘Р С”Р В° (Р В°Р В»Р С‘Р В°РЎРѓ)",
         "section": "news",
-        "lenta_rubric": None,
         "sort_order": 22,
     },
 ]
@@ -200,8 +175,6 @@ async def seed_source_topic_rubrics(session: AsyncSession) -> int:
     return len(LENTA_TOPIC_RUBRICS) + len(RBC_TOPIC_RUBRICS)
 
 
-async def seed_preset_stub(session: AsyncSession) -> int:
-    return 0
 
 
 async def main() -> None:
@@ -218,24 +191,21 @@ async def main() -> None:
                 sources_created = await seed_sources(session)
                 topics_created = await seed_topics(session)
                 mappings_created = await seed_source_topic_rubrics(session)
-                preset_channels_created = await seed_preset_stub(session)
                 prompt_blocks_changed = await seed_prompt_blocks(session)
 
         total_created = (
             sources_created
             + topics_created
             + mappings_created
-            + preset_channels_created
             + prompt_blocks_changed
         )
         print(
-            "Создано записей: "
+            "Р РЋР С•Р В·Р Т‘Р В°Р Р…Р С• Р В·Р В°Р С—Р С‘РЎРѓР ВµР в„–: "
             f"sources={sources_created}, "
             f"topics={topics_created}, "
             f"mappings={mappings_created}, "
-            f"preset_channels={preset_channels_created}, "
             f"prompt_blocks={prompt_blocks_changed}, "
-            f"всего={total_created}"
+            f"Р Р†РЎРѓР ВµР С–Р С•={total_created}"
         )
     finally:
         await engine.dispose()

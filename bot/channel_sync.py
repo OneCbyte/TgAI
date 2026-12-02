@@ -1,12 +1,15 @@
 import logging
+from datetime import timedelta
 
 from aiogram import Bot
 
 from bot.deps import session_factory
 from db import repos
+from db.session import utcnow
 
 
 logger = logging.getLogger(__name__)
+IDENTITY_REFRESH_TTL = timedelta(minutes=10)
 
 
 async def sync_active_channel_identity(
@@ -26,6 +29,11 @@ async def sync_active_channel_identity(
         channel = await repos.resolve_active_channel(session, client_id)
         await session.commit()
         if channel is None:
+            return
+        if (
+            channel.rights_checked_at is not None
+            and utcnow() - channel.rights_checked_at < IDENTITY_REFRESH_TTL
+        ):
             return
         channel_id = channel.id
         tg_channel_id = channel.tg_channel_id

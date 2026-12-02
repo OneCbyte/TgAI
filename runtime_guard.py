@@ -1,9 +1,9 @@
 import logging
-from urllib.parse import urlparse
 
 from sqlalchemy.engine import make_url
 
 from config import settings
+from redis_config import redis_database
 
 
 logger = logging.getLogger(__name__)
@@ -14,9 +14,7 @@ class RuntimeIdentityError(RuntimeError):
 
 
 def _redis_database() -> int:
-    parsed = urlparse(settings.redis_url)
-    raw_database = (parsed.path or "/0").lstrip("/").split("/", 1)[0]
-    return int(raw_database) if raw_database else 0
+    return redis_database(settings.redis_url)
 
 
 async def verify_runtime_identity(bot) -> dict[str, str | int]:

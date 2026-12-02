@@ -32,7 +32,7 @@ from db.repos import (
     upsert_client,
 )
 from db.session import make_engine, make_session_factory
-from llm.mock import MockLLMClient
+from tests.fakes import MockLLMClient
 from scripts.seed_data import seed_source_topic_rubrics, seed_sources, seed_topics
 from scripts.seed_prompt_blocks import seed_prompt_blocks
 

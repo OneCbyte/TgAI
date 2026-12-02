@@ -29,14 +29,12 @@ from db import repos
 from gen.generate import (
     PromptBuildError,
     build_system_prompt,
-    generate_post,
     generate_post_from_group,
     load_base_prompt,
     load_prompt,
     resolve_max_chars,
-    utf16_len,
 )
-from llm.mock import MockLLMClient
+from tests.fakes import MockLLMClient
 
 
 class FakeLLM:
@@ -1095,43 +1093,6 @@ def test_build_system_prompt_rejects_too_large_prompt():
             style_prompt="x" * 13000,
             max_chars=400,
         )
-
-
-@pytest.mark.asyncio
-async def test_generate_post_applies_style_emotion_and_length():
-    llm = FakeLLM("x" * 1000)
-    cluster = SimpleNamespace(summary="Event", facts=["f1"])
-
-    text = await generate_post(
-        cluster,
-        llm,
-        post_length="short",
-        style_prompt="Сделай эмоциональный комментарий.",
-        emotion_prompt="Тон весёлый.",
-    )
-
-    system = llm.messages[0]["content"]
-    assert "эмоциональный комментарий" in system
-    assert "весёлый" in system
-    assert "400" in system
-    assert utf16_len(text) <= 400
-
-
-@pytest.mark.asyncio
-async def test_generate_post_custom_prompts():
-    llm = FakeLLM("post")
-    cluster = SimpleNamespace(summary="Event", facts=[])
-
-    await generate_post(
-        cluster,
-        llm,
-        style_prompt="МОЙ СТИЛЬ",
-        emotion_prompt="МОЙ ТОН",
-    )
-
-    system = llm.messages[0]["content"]
-    assert "МОЙ СТИЛЬ" in system
-    assert "МОЙ ТОН" in system
 
 
 @pytest.mark.asyncio
