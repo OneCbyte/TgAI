@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["python", "-m", "bot.main"]
+    command: ["/app/scripts/run_bot.sh"]
     restart: unless-stopped
     env_file:
       - .env
@@ -20,7 +20,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["arq", "worker.main.WorkerSettings"]
+    command: ["/app/scripts/run_worker.sh"]
     restart: unless-stopped
     env_file:
       - .env

@@ -17,6 +17,7 @@ COPY . .
 COPY config-example.py ./config.py
 
 RUN useradd --create-home --uid 10001 app \
+    && chmod +x scripts/run_bot.sh scripts/run_worker.sh scripts/run_migrate.sh \
     && chown -R app:app /app
 
 USER app
