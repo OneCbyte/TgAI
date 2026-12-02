@@ -816,6 +816,7 @@ class Draft(TimestampMixin, Base):
             name="uq_drafts_channel_grouped_news",
         ),
         Index("ix_drafts_channel_status", "channel_id", "status"),
+        Index("ix_drafts_grouped_news_id", "grouped_news_id"),
     )
 
     id: Mapped[int] = mapped_column(

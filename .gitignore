@@ -3,6 +3,12 @@
 .env.*
 !.env.example
 config.py
+config.py*
+
+# Secrets, keys and local backups
+*.bak
+*.pem
+*.key
 
 # Python bytecode and caches
 __pycache__/
