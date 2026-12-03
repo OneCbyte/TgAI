@@ -28,80 +28,80 @@ SOURCES = [
 TOPICS = [
     {
         "code": "all",
-        "name_ru": "Р вЂ™РЎРѓР Вµ РЎР‚РЎС“Р В±РЎР‚Р С‘Р С”Р С‘",
+        "name_ru": "Все рубрики",
         "section": "news",
         "sort_order": 0,
     },
     {
         "code": "russia",
-        "name_ru": "Р В Р С•РЎРѓРЎРѓР С‘РЎРЏ",
+        "name_ru": "Россия",
         "section": "news",
         "sort_order": 1,
     },
     {
         "code": "world",
-        "name_ru": "Р СљР С‘РЎР‚",
+        "name_ru": "Мир",
         "section": "news",
         "sort_order": 2,
     },
     {
         "code": "ussr",
-        "name_ru": "Р вЂРЎвЂ№Р Р†РЎв‚¬Р С‘Р в„– Р РЋР РЋР РЋР В ",
+        "name_ru": "Бывший СССР",
         "section": "news",
         "sort_order": 3,
     },
     {
         "code": "economics",
-        "name_ru": "Р В­Р С”Р С•Р Р…Р С•Р СР С‘Р С”Р В°",
+        "name_ru": "Экономика",
         "section": "news",
         "sort_order": 4,
     },
     {
         "code": "science",
-        "name_ru": "Р СњР В°РЎС“Р С”Р В° Р С‘ РЎвЂљР ВµРЎвЂ¦Р Р…Р С‘Р С”Р В°",
+        "name_ru": "Наука и техника",
         "section": "news",
         "sort_order": 5,
     },
     {
         "code": "culture",
-        "name_ru": "Р С™РЎС“Р В»РЎРЉРЎвЂљРЎС“РЎР‚Р В°",
+        "name_ru": "Культура",
         "section": "news",
         "sort_order": 6,
     },
     {
         "code": "media",
-        "name_ru": "Р ВР Р…РЎвЂљР ВµРЎР‚Р Р…Р ВµРЎвЂљ Р С‘ Р РЋР СљР В",
+        "name_ru": "Интернет и СМИ",
         "section": "news",
         "sort_order": 7,
     },
     {
         "code": "sport",
-        "name_ru": "Р РЋР С—Р С•РЎР‚РЎвЂљ",
+        "name_ru": "Спорт",
         "section": "news",
         "sort_order": 8,
     },
     {
         "code": "life",
-        "name_ru": "Р ВР В· Р В¶Р С‘Р В·Р Р…Р С‘",
+        "name_ru": "Из жизни",
         "section": "news",
         "sort_order": 9,
     },
     # Backward-compatible aliases (see db.repos.TOPIC_ALIASES).
     {
         "code": "security",
-        "name_ru": "Р РЋР С‘Р В»Р С•Р Р†РЎвЂ№Р Вµ РЎРѓРЎвЂљРЎР‚РЎС“Р С”РЎвЂљРЎС“РЎР‚РЎвЂ№ (Р В°Р В»Р С‘Р В°РЎРѓ)",
+        "name_ru": "Силовые структуры (алиас)",
         "section": "news",
         "sort_order": 20,
     },
     {
         "code": "economy",
-        "name_ru": "Р В­Р С”Р С•Р Р…Р С•Р СР С‘Р С”Р В° (Р В°Р В»Р С‘Р В°РЎРѓ)",
+        "name_ru": "Экономика (алиас)",
         "section": "news",
         "sort_order": 21,
     },
     {
         "code": "tech",
-        "name_ru": "Р СњР В°РЎС“Р С”Р В° Р С‘ РЎвЂљР ВµРЎвЂ¦Р Р…Р С‘Р С”Р В° (Р В°Р В»Р С‘Р В°РЎРѓ)",
+        "name_ru": "Наука и техника (алиас)",
         "section": "news",
         "sort_order": 22,
     },
@@ -175,8 +175,6 @@ async def seed_source_topic_rubrics(session: AsyncSession) -> int:
     return len(LENTA_TOPIC_RUBRICS) + len(RBC_TOPIC_RUBRICS)
 
 
-
-
 async def main() -> None:
     engine = create_async_engine(settings.mysql_dsn)
     session_factory = async_sessionmaker(
@@ -200,12 +198,12 @@ async def main() -> None:
             + prompt_blocks_changed
         )
         print(
-            "Р РЋР С•Р В·Р Т‘Р В°Р Р…Р С• Р В·Р В°Р С—Р С‘РЎРѓР ВµР в„–: "
+            "Создано записей: "
             f"sources={sources_created}, "
             f"topics={topics_created}, "
             f"mappings={mappings_created}, "
             f"prompt_blocks={prompt_blocks_changed}, "
-            f"Р Р†РЎРѓР ВµР С–Р С•={total_created}"
+            f"всего={total_created}"
         )
     finally:
         await engine.dispose()
