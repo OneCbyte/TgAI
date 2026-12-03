@@ -1,0 +1,69 @@
+@startuml
+title NewsShifter — настройки: доступ, рубрики, расписание и публикация
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+actor "Владелец" as U
+participant "TG-бот" as B
+database "MySQL" as DB
+
+U -> B : /settings или кнопка "Настройки"
+B -> DB : UPSERT clients; resolve_active_channel;\nget_membership
+alt роль не owner
+  B --> U : "Изменять настройки может только владелец"
+  note right : admin видит карточку канала,\n/notifications, /new_post и согласование.
+else owner
+  B -> DB : channel_settings, channel_topics,\nprompt_selection, job
+  B --> U : страница 1: рубрики, расписание,\nссылки, режим публикации, сон
+end
+
+== Рубрики ==
+U -> B : "Рубрики"
+B -> DB : get_active_topics()
+B --> U : список тем (можно несколько)
+U -> B : переключить темы
+B --> U : обновлённая клавиатура
+U -> B : "Готово"
+B -> DB : set_channel_topics()
+alt "Все рубрики" + конкретная тема
+  B --> U : TopicSelectionError
+else корректно
+  B -> DB : DELETE channel_topics; INSERT выбранные
+  B -> DB : job.status='scheduled', next_run_at=now
+  B --> U : "Рубрики сохранены"
+end
+
+== Расписание ==
+U -> B : "Расписание"
+B --> U : интервалы сбора/генерации, тихие часы
+U -> B : интервал сбора 120..86400 сек
+B -> DB : save_settings(collect_interval_sec)
+note right : Сбор общий на рубрику:\ncollector берёт минимальный интервал\nсреди активных каналов рубрики.
+U -> B : интервал генерации 120..86400 сек
+B -> DB : save_settings(generate_interval_sec)
+note right : Применится после текущего цикла:\nworker пересчитает next_run_at.\nНемедленного запуска нет.
+U -> B : тихие часы: выкл / пресет / ЧЧ:ММ–ЧЧ:ММ
+B -> DB : save_settings(quiet_enabled,\nquiet_from, quiet_to)
+note right : Оба времени NULL или оба заданы.\nПроверка идёт в timezone владельца.
+B --> U : обновлённый экран расписания
+
+== Ссылки на источники ==
+U -> B : "Ссылки"
+B --> U : текущее значение show_source_links
+U -> B : включить / выключить
+B -> DB : save_settings(show_source_links)
+B --> U : "Ссылки включены / выключены"
+note right : Влияет только на новые черновики.\nВ drafts.source_links сохраняется снимок.
+
+== Режим публикации ==
+U -> B : "Режим публикации"
+B --> U : manual / auto, размер пачки
+U -> B : manual или auto
+B -> DB : save_settings(mode)
+U -> B : "Черновиков за цикл" 1..5
+B -> DB : save_settings(generate_batch_size)
+B --> U : обновлённый экран
+note right : В auto worker всё равно создаёт 1 черновик за цикл.\nВ manual — до batch_size, но не больше свободного места\nв drafts_limit.
+
+@enduml

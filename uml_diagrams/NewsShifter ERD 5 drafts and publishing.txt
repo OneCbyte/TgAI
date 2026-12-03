@@ -1,0 +1,134 @@
+@startuml
+!pragma layout smetana
+title NewsShifter — ERD 5/5: черновики, превью, публикации и уведомления
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 8
+skinparam nodesep 55
+skinparam ranksep 75
+
+entity "drafts\nЧерновики постов" as drafts {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  grouped_news_id : BIGINT UNSIGNED NULL <<FK grouped_news, SET NULL>>
+  * version : INT UNSIGNED = 1
+  * text : MEDIUMTEXT
+  source_links : JSON NULL
+  generation_meta : JSON NULL
+  image_url : VARCHAR(2048) NULL
+  image_urls : JSON NULL
+  image_file_id : VARCHAR(128) NULL
+  image_file_ids : JSON NULL
+  * status : ENUM('pending','approved','rejected','published','expired')
+  created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  decided_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * source : ENUM('generated','manual') = 'generated'
+  decided_at : DATETIME(3) NULL
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+  ..
+  UK(channel_id, grouped_news_id)
+  IX(channel_id, status)
+  IX(grouped_news_id)
+}
+
+entity "draft_previews\nСообщения-превью" as previews {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * draft_id : BIGINT UNSIGNED <<FK drafts, CASCADE>>
+  * client_id : BIGINT UNSIGNED <<FK clients, CASCADE>>
+  * chat_id : BIGINT
+  * message_id : BIGINT
+  * is_current : TINYINT(1) = 1
+  ..
+  UK(draft_id, client_id)
+}
+
+entity "publications\nФакт публикации" as publications {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  draft_id : BIGINT UNSIGNED NULL <<UK, FK drafts, SET NULL>>
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * status : ENUM('sending','sent','failed') = 'sending'
+  tg_message_id : BIGINT NULL
+  published_at : DATETIME(3) NULL
+  error : VARCHAR(512) NULL
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+  ..
+  UK(channel_id, tg_message_id)
+  IX(channel_id, published_at)
+  IX(status, created_at)
+}
+
+entity "notification_log\nЖурнал уведомлений" as notifications {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * client_id : BIGINT UNSIGNED <<FK clients>>
+  channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
+  * kind : ENUM('rights_lost','bot_removed','channel_deleted',
+                'gen_failed','reactivated','published',
+                'publish_stale','system_notice')
+  payload : JSON NULL
+  * created_at : DATETIME(3)
+  ..
+  IX(client_id, created_at)
+}
+
+entity "channels\n(контекст, ERD 1)" as channels {
+  * id : BIGINT UNSIGNED <<PK>>
+}
+
+entity "clients\n(контекст, ERD 1)" as clients {
+  * id : BIGINT UNSIGNED <<PK>>
+}
+
+entity "grouped_news\n(контекст, ERD 4)" as grouped {
+  * id : BIGINT UNSIGNED <<PK>>
+}
+
+channels ||--o{ drafts : "черновики"
+grouped |o--o{ drafts : "событие"
+clients |o--o{ drafts : "created_by"
+clients |o--o{ drafts : "decided_by"
+drafts ||--o{ previews : "превью участникам"
+clients ||--o{ previews : "получатель"
+drafts ||--o| publications : "0..1 публикация"
+channels ||--o{ publications : "канал"
+clients ||--o{ notifications : "получатель"
+channels |o--o{ notifications : "канал"
+
+note bottom of drafts
+  pending → approved / rejected → published / expired.
+  Переходы Approve/Reject/Edit идут через CAS по status='pending',
+  поэтому два админа не смогут обработать один черновик дважды.
+  UK(channel_id, grouped_news_id) не даёт создать
+  второй черновик по тому же событию.
+  pending на канал ограничен drafts_limit (по умолчанию 50).
+end note
+
+note bottom of previews
+  Одна строка на участника канала с notify_approvals=1.
+  При редактировании/стилизации старые превью помечаются
+  is_current=0, закрываются и заменяются новыми.
+  При Approve/Reject превью удаляются.
+end note
+
+note bottom of publications
+  status='sending' создаётся до вызова Telegram.
+  После успеха: sent + tg_message_id, drafts.status='published',
+  channels.posts_count += 1, notification_log(kind='published').
+  sending старше 15 минут переводится в failed
+  задачей recover_stale_publications.
+end note
+
+note bottom of notifications
+  kind покрывает потерю прав, удаление бота/канала,
+  ошибки генерации, реактивацию, публикацию,
+  зависшую публикацию и системные рассылки.
+  TTL журнала — 5 дней.
+end note
+
+@enduml

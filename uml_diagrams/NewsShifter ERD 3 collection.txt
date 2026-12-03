@@ -1,0 +1,148 @@
+@startuml
+!pragma layout smetana
+title NewsShifter — ERD 3/5: источники, рубрики, сбор и дедупликация
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 8
+skinparam nodesep 55
+skinparam ranksep 75
+
+entity "sources\nНовостные источники" as sources {
+  * id : TINYINT UNSIGNED <<PK>>
+  --
+  * code : VARCHAR(32) <<UK>>
+  display_name : VARCHAR(128) NULL
+  * kind : ENUM('web_api','telegram','tbd')
+  * is_enabled : TINYINT(1) = 1
+}
+
+entity "topics\nВнутренние рубрики" as topics {
+  * id : INT UNSIGNED <<PK>>
+  --
+  * code : VARCHAR(64) <<UK>>
+  * name_ru : VARCHAR(128)
+  * section : ENUM('news') = 'news'
+  * sort_order : SMALLINT = 0
+  * is_active : TINYINT(1) = 1
+  last_collected_at : DATETIME(3) NULL
+  last_grouped_at : DATETIME(3) NULL
+}
+
+entity "source_topic_rubrics\nМаппинг источник → рубрика" as mappings {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * source_id : TINYINT UNSIGNED <<FK sources, CASCADE>>
+  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  * rubric_code : VARCHAR(64)
+  * is_active : TINYINT(1) = 1
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+  ..
+  UK(source_id, rubric_code)
+  IX(topic_id)
+}
+
+entity "channel_topics\nПодписка канала на рубрики" as channel_topics {
+  * channel_id : BIGINT UNSIGNED <<PK, FK channels, CASCADE>>
+  * topic_id : INT UNSIGNED <<PK, FK topics>>
+  ..
+  IX(topic_id)
+}
+
+entity "news_items\nСырые новости" as news {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * source_id : TINYINT UNSIGNED <<FK sources>>
+  * topic_id : INT UNSIGNED <<FK topics>>
+  * external_id : VARCHAR(191)
+  dedup_hash : CHAR(64) ascii_bin NULL
+  url : VARCHAR(2048) NULL
+  * title : VARCHAR(512)
+  snippet : VARCHAR(1000) NULL
+  body : MEDIUMTEXT NULL
+  image_url : VARCHAR(2048) NULL
+  image_urls : JSON NULL
+  published_at : DATETIME(3) NULL
+  * fetched_at : DATETIME(3)
+  * expires_at : DATETIME(3)
+  * status : ENUM('new','grouped','expired')
+  grouped_news_id : BIGINT UNSIGNED NULL <<FK grouped_news, SET NULL>>
+  ..
+  UK(source_id, external_id, topic_id)
+  IX(topic_id, status, published_at)
+  IX(grouped_news_id)
+  IX(expires_at)
+  IX(dedup_hash)
+}
+
+entity "news_seen\nОкно дедупликации 72 ч" as seen {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * source_id : TINYINT UNSIGNED <<FK sources>>
+  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  * external_id : VARCHAR(191)
+  dedup_hash : CHAR(64) ascii_bin NULL
+  * first_seen_at : DATETIME(3)
+  * last_seen_at : DATETIME(3)
+  * expires_at : DATETIME(3)
+  ..
+  UK(source_id, external_id, topic_id)
+  IX(expires_at)
+}
+
+entity "image_cache\nTelegram file_id по URL" as image_cache {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * url_hash : CHAR(64) ascii_bin <<UK>>
+  * url : VARCHAR(2048)
+  * tg_file_id : VARCHAR(128)
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+}
+
+entity "grouped_news\n(контекст, ERD 4)" as grouped {
+  * id : BIGINT UNSIGNED <<PK>>
+  * title : VARCHAR(1024)
+}
+
+entity "channels\n(контекст, ERD 1)" as channels {
+  * id : BIGINT UNSIGNED <<PK>>
+}
+
+sources ||--o{ mappings : "рубрики"
+topics ||--o{ mappings : "источники"
+channels ||--o{ channel_topics : "выбрал"
+topics ||--o{ channel_topics : "подписки"
+sources ||--o{ news : "новости"
+topics ||--o{ news : "рубрика"
+news }o--o| grouped : "grouped_news_id"
+news ||..o{ seen : "логическая дедупликация"
+news ||..o{ image_cache : "URL → file_id (без FK)"
+
+note bottom of mappings
+  Сбор идёт только по активным маппингам.
+  Lenta: rubric_code — bloc; РБК: локальная группа категорий.
+  Один topic может собираться из нескольких источников.
+end note
+
+note bottom of news
+  TTL 72 часа. После успешной группировки
+  title/body/url/image_urls/published_at копируются
+  в grouped_news_sources, а исходные news_items удаляются.
+  Поэтому status='grouped' — переходное/историческое состояние.
+end note
+
+note bottom of seen
+  Первое появление (source_id, external_id, topic_id)
+  вставляет news_items; повторные в пределах 72 часов
+  обновляют last_seen_at и не создают дубль.
+end note
+
+note bottom of image_cache
+  Кэш Telegram file_id по SHA-256 URL.
+  Живёт 7 дней; используется при повторной публикации
+  той же картинки, чтобы не загружать её заново.
+end note
+
+@enduml

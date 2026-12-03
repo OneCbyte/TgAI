@@ -1,0 +1,86 @@
+@startuml
+title NewsShifter — группировка новостей (полная и инкрементальная)
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+participant "Worker" as W
+database "MySQL" as DB
+participant "GroupingSplitter" as S
+participant "DeepSeek" as DS
+
+W -> S : cluster(topic_code)
+S -> DB : resolve_topic_code(topic_code)
+S -> DB : get_new_items(topic, limit=60)
+DB --> S : news_items status='new'\n(published_at DESC, fetched_at DESC)
+alt новых новостей нет
+  S -> DB : update_topic_last_grouped()
+  S --> W : 0
+end
+
+S -> DB : get_recent_grouped_news(topic, 2 ч, limit=20)
+DB --> S : fresh grouped_news (id, title)
+S -> DB : list_source_names()
+S -> S : собрать payload:\nexisting_groups[] + items[]\n(id, source_name, title, snippet,\npublished_at)
+note right
+  В LLM НЕ передаются body, url, source_id,
+  external_id, изображения и fingerprint.
+  snippet = news_items.snippet или body[:300].
+  Существующие группы: только grouped_news_id + title.
+end note
+
+S -> DS : chat(messages, json_mode=True, timeout=60)
+note right : До 3 попыток при 429/5xx/сети.\n402 — ошибка баланса без retry.
+DS --> S : JSON {"groups":[...]}
+
+S -> S : validate_group_response()
+note right
+  Проверки:
+  • groups — непустой список;
+  • каждая новость ровно в одной группе;
+  • все news_item_ids существуют и не дублируются;
+  • existing_grouped_news_id только из existing_groups
+    и не повторяется;
+  • title новой группы ≤ 150 символов;
+  • запрещённые поля (facts, opinions, summary, url,
+    body, source_name, item_indexes, clusters) → ошибка.
+end note
+
+alt ошибка валидации / LLM / запись
+  S -> DB : ROLLBACK
+  S --> W : GroupingValidationError / исключение
+  note right
+    news_items остаются status='new',
+    last_grouped_at не обновляется,
+    топик повторится в следующем цикле.
+  end note
+else ответ валиден
+  S -> DB : BEGIN
+  loop каждая группа
+    alt existing_grouped_news_id != NULL
+      S -> S : grouped_news_id = existing_id;\ntitle = исторический title из БД
+    else новая группа
+      S -> S : fingerprint = sha256(\n topic_code + "|" + sorted(news_item_ids))
+      S -> DB : INSERT IGNORE grouped_news\n(fingerprint, title, status='fresh',\n expires_at = created_at + 2 ч)
+      alt fingerprint уже существует
+        S -> DB : SELECT grouped_news by fingerprint
+        S -> S : переиспользовать существующий id
+      end
+    end
+    S -> DB : count_grouped_news_sources(grouped_news_id)
+    S -> DB : INSERT grouped_news_sources\n(source_name, title, body, url,\n image_urls, published_at, position)\nдля каждого news_item
+  end
+  S -> DB : DELETE news_items по обработанным id
+  S -> DB : UPDATE topics.last_grouped_at = now
+  S -> DB : COMMIT
+  S --> W : число обработанных групп
+end
+
+note over S, DB
+  grouped_news_sources — снимок: body/url/image_urls/published_at
+  копируются и переживают удаление news_items.
+  Одна группа = одно событие; заголовок существующей
+  группы при инкременте не меняется.
+end note
+
+@enduml

@@ -1,0 +1,82 @@
+@startuml
+title NewsShifter — публикация 1/2: успешный путь
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+queue "Redis / ARQ" as R
+participant "Worker" as W
+database "MySQL" as DB
+participant "Telegram Bot API" as TG
+actor "Владелец / участники" as U
+
+R -> W : publish_draft(draft_id)
+W -> DB : get_draft_context(draft_id)
+note right : draft + channel + owner\n(owner ищется через channel_members.role='owner').
+alt черновик не найден
+  W -> W : выход
+else draft.status='published'
+  W -> W : выход (идемпотентность)
+else draft.status != 'approved'
+  W -> W : выход (не одобрен)
+else channel.status != 'active'
+  W -> W : выход (канал неактивен)
+else можно публиковать
+  W -> DB : get_publication_by_draft(draft_id)
+  alt publication.status='sent'
+    W -> W : выход
+  else publication.status='sending'
+    W -> W : выход (уже в процессе)
+  else нет публикации или failed
+    W -> DB : create_publication_sending()\n(или перевести failed → sending)
+    W -> DB : COMMIT
+    W -> W : render_post_html(text, source_links,\nlimit=4096)
+    note right
+      source_links — снимок из drafts.
+      Один источник: "Источник: <a>Name</a>".
+      Несколько: первый URL + "и ещё N".
+      Если URL нет — имя без ссылки.
+      Link preview отключён.
+    end note
+    alt есть изображения
+      W -> W : images = image_file_ids + image_urls
+      W -> DB : get_cached_file_ids(urls)
+      W -> DB : COMMIT (перед сетевыми вызовами)
+      alt HTML ≤ 1024 UTF-16
+        W -> TG : sendPhoto / sendMediaGroup\nс caption
+      else текст длиннее
+        W -> TG : sendMessage(text)
+        W -> TG : sendPhoto / sendMediaGroup\nбез caption (пачки до 10)
+      end
+      note right
+        При ошибке отправки фото и непустом тексте
+        Worker повторяет отправку только текстом.
+        При ошибке доступа к каналу fallback не делается.
+      end note
+    else без изображений
+      W -> TG : sendMessage(html, parse_mode='HTML')
+    end
+  end
+end
+
+== Успех ==
+TG --> W : message_id
+W -> DB : mark_publication_sent(publication_id,\nmessage_id): status='sent', published_at
+W -> DB : UPDATE channels.posts_count += 1
+W -> DB : drafts.status='published', decided_at=now
+W -> DB : notification_log(owner, kind='published')
+W -> DB : list_publication_notification_chats(\nnotify_publications=1; manual — ещё автор)
+W -> DB : COMMIT
+loop получатели уведомлений
+  W -> TG : "✅ Опубликовано в канале «...»\nhttps://t.me/..."
+end
+W -> W : ссылка: t.me/<username>/<msg>\nили t.me/c/<internal_id>/<msg>
+
+note right
+  429/5xx/сеть — до 3 повторов
+  с backoff 30 / 120 / 600 сек.
+  TelegramRetryAfter уважает retry_after.
+  Ошибки и recovery — seq 11b.
+end note
+
+@enduml

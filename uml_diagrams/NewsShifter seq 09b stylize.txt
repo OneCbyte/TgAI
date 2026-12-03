@@ -1,0 +1,67 @@
+@startuml
+title NewsShifter — стилизация ручного черновика через DeepSeek
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+actor "Владелец / админ" as U
+participant "TG-бот" as B
+participant "Telegram" as TG
+database "MySQL" as DB
+participant "DeepSeek" as DS
+
+U -> B : draft:stylize:{draft_id}
+B -> DB : get_draft_context + require_role(owner/admin)
+alt draft.source != 'manual'
+  B --> U : "Только для ручных черновиков"
+else draft.status != 'pending'
+  B --> U : "Черновик уже обработан"
+else текст пустой
+  B --> U : "Добавь текст"
+else можно стилизовать
+  B -> DB : draft.grouped_news_id
+  alt grouped_news_id = NULL
+    B -> DB : get_channel_primary_topic()
+    B -> B : fingerprint = sha256(\n topic_code + "|manual-draft-{draft_id}")
+    B -> DB : INSERT grouped_news(fingerprint, title)
+    alt fingerprint уже есть
+      B -> DB : SELECT grouped_news by fingerprint
+    end
+    B -> DB : link_draft_to_grouped_news(draft_id, group_id)
+    note right : Связь ставится до вызова LLM,\nпоэтому worker не создаст второй черновик.
+  else группа уже есть
+    B -> B : переиспользовать grouped_news
+  end
+  B -> DB : group.title = первая строка текста (≤200)
+  B -> DB : upsert_manual_grouped_news_source(\nsource_name='Ручной черновик',\nnews_item_id=NULL, source_id=NULL,\ntitle, body=полный текст)
+  B -> DB : get_grouped_news_sources + topic + prompt_selection
+  B -> DB : COMMIT (освободить транзакцию)
+  B -> DS : generate_post_from_group(...)
+  note right
+    Ручная стилизация всегда создаёт DeepSeek-клиент.
+    MockLLMClient здесь не используется.
+    Если DEEPSEEK_GENERATOR_API_KEY пуст — ошибка.
+  end note
+  alt LLM вернул пустой текст / ошибка
+    B --> U : "Не удалось применить стилизацию"
+    note right : Текст и версия черновика не меняются.
+  else текст получен
+    B -> DB : update_draft_cas(text=styled,\ngeneration_meta.mode='manual_stylize')
+    B -> DB : COMMIT; version = draft.version
+    B -> DB : mark_previews_stale(draft_id)
+    B -> TG : закрыть старые превью\n("Версия устарела")
+    loop участники с notify_approvals=1
+      B -> TG : новое превью версии N
+      B -> DB : upsert draft_previews
+    end
+    B --> U : обновлённое превью
+  end
+end
+
+note over B, DB
+  Повторная стилизация переиспользует ту же grouped_news,
+  обновляет body источника и снова меняет тот же draft.
+  Отдельный черновик не создаётся.
+end note
+
+@enduml

@@ -1,0 +1,58 @@
+@startuml
+title NewsShifter — потеря прав бота и восстановление доступа
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+participant "Telegram" as TG
+participant "TG-бот" as B
+participant "Worker" as W
+database "MySQL" as DB
+actor "Владелец" as U
+
+== my_chat_member ==
+TG -> B : my_chat_member (channel)
+B -> DB : get_channel_by_tg_id(chat.id)
+alt канал не найден
+  B -> B : событие игнорируется
+else restricted без can_post_messages
+  B -> DB : channels.status='paused_no_rights';\njobs.status='paused';\nnotification_log(rights_lost)
+  B -> DB : COMMIT
+  B -> TG : владельцу "Право публикации отозвано"\n+ кнопка "Перепроверить"
+else left / kicked
+  B -> DB : channels.status='removed';\njobs.status='paused';\nnotification_log(bot_removed)
+  B -> DB : COMMIT
+  B -> TG : владельцу "Бот удалён из канала"\n+ кнопка "Перепроверить"
+else administrator с can_post_messages
+  B -> B : событие игнорируется
+end
+
+== Ошибка публикации 400/403 ==
+W -> TG : sendMessage/sendPhoto
+TG --> W : 400/403
+W -> DB : publication.status='failed'
+W -> DB : channels.status='deleted' (chat not found)\nили 'paused_no_rights' (forbidden/rights)
+W -> DB : jobs.status='paused';\nnotification_log(rights_lost/channel_deleted)
+W -> TG : владельцу "Потерян доступ к каналу"
+note right : Это второй путь потери доступа,\nпомимо my_chat_member.\nПодробно — seq 11b.
+
+== Перепроверка доступа ==
+U -> B : "Перепроверить"
+B -> DB : require_role(owner)
+B -> TG : getChatMember(channel, bot)
+alt нет administrator + can_post_messages
+  B --> U : "Прав по-прежнему нет"
+else права есть
+  B -> DB : channels.status='active';\njob.status='scheduled', next_run_at=now;\nnotification_log(reactivated)
+  B -> DB : COMMIT
+  B --> U : "Доступ к каналу восстановлен"
+end
+
+note over B, DB
+  paused_no_rights можно восстановить кнопкой
+  "Перепроверить" без повторного /connect.
+  removed/deleted требуют нового /connect
+  (бот должен быть снова добавлен админом).
+end note
+
+@enduml

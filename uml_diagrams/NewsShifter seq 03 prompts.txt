@@ -1,0 +1,75 @@
+@startuml
+title NewsShifter — стиль, персона, эмоции и системный промпт
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+actor "Владелец" as U
+participant "TG-бот" as B
+database "MySQL" as DB
+
+== Открытие раздела ==
+U -> B : /structure (/style), /persona, /emotions
+B -> DB : UPSERT clients; resolve_active_channel;\nrequire_role(owner)
+alt нет канала или роль не owner
+  B --> U : "Сначала подключи канал" /\n"изменять может только владелец"
+else доступ есть
+  B -> DB : get_channel_prompt_selection(kind)\nlist_prompt_blocks(kind, channel_id)
+  B --> U : текущий блок + системные и свои блоки
+end
+
+== Выбор готового блока ==
+U -> B : нажать блок id
+B -> DB : set_channel_prompt_block(channel_id, kind, block_id)
+alt блок неактивен / не тот kind /\nчужой кастомный блок
+  B --> U : "Этот блок недоступен для канала"
+else блок доступен
+  B -> DB : UPDATE channel_settings.*_block_id
+  B --> U : "Сохранено" + обновлённое меню
+end
+
+== Создание своего блока ==
+U -> B : "Создать свой"
+B --> U : запросить название
+U -> B : название
+alt слишком длинное
+  B --> U : лимит: style/emotion 64,\npersona 32 символа
+else корректно
+  B --> U : запросить текст (до 2000 символов)
+  U -> B : текст
+  B -> DB : create_custom_prompt_block(\nkind, title, body, channel_id, author)
+  note right : code = custom_{kind}_{random},\nis_system=0, is_active=1, version=1,\nsort_order = max+1.
+  B -> DB : set_channel_prompt_block(new_block_id)
+  B --> U : "Свой блок сохранён и выбран"
+end
+
+== Удаление своего блока ==
+U -> B : "Удалить свой"
+B -> DB : get_channel_prompt_selection(kind)
+alt выбран системный блок
+  B --> U : "Удалять можно только свой блок"
+else выбран кастомный
+  B -> DB : deactivate_prompt_block(id)\n(is_active=0, version+1)
+  alt kind='style'
+    B -> DB : set_channel_prompt_block(style='news')
+  else persona/emotion
+    B -> DB : set_channel_prompt_block(NULL)
+  end
+  B --> U : "Свой блок удалён"
+end
+
+== Предпросмотр ==
+U -> B : "Показать свои промпты"
+B -> DB : get_channel_prompt_selection()
+B --> U : только несистемные выбранные блоки\n(цитаты, с ограничением длины)
+U -> B : "Системный промпт"
+B -> DB : get_channel_prompt_selection + settings
+B --> U : выбранные style/persona/emotion\nи итоговый лимит max_chars
+note right
+  В предпросмотре нет base prompt.
+  Реальная сборка: base → style → persona → emotion
+  → "Уложись в N символов".
+  System prompt ограничен 12 000 UTF-16 units.
+end note
+
+@enduml

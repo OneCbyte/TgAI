@@ -1,27 +1,12 @@
 @startuml
-title NewsShifter v4.0 — инкрементальная группировка
-autonumber
-skinparam responseMessageBelowArrow true
-participant "Worker" as W
-database "MySQL" as DB
-participant "Grouping Splitter" as S
-participant "DeepSeek API" as DS
-W -> DB : новые news_items по топику
-W -> DB : свежие grouped_news за 24 ч\n(id, title)
-DB --> W : existing groups
-W -> S : match(existing_groups, new_items)
-S -> DS : заголовки существующих групп\n+ новые title/snippet/source/time
-DS --> S : groups[] с existing_grouped_news_id
-S --> W : validated groups
-loop каждая группа
-  alt existing_grouped_news_id != null
-    W -> DB : INSERT grouped_news_sources\nдля существующей группы
-    W -> DB : UPDATE news_items.grouped_news_id
-    note right : title группы не меняется
-  else новая группа
-    W -> DB : INSERT grouped_news + sources
-  end
-end
-W -> DB : UPDATE topics.last_grouped_at
-note right : Инкремент не создаёт дубль события,\nесли splitter нашёл совпадение по смыслу заголовка.
+title NewsShifter — инкрементальная группировка перенесена
+
+note as N
+  Актуальная схема:
+  • NewsShifter seq 07 grouping.txt
+
+  Ветка existing_grouped_news_id показана
+  в том же сценарии, что и создание новой группы.
+end note
+
 @enduml

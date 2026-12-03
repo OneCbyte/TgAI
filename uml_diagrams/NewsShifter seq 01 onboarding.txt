@@ -1,0 +1,75 @@
+@startuml
+title NewsShifter — подключение канала и первичная настройка
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+actor "Владелец" as U
+participant "Telegram" as TG
+participant "TG-бот" as B
+database "MySQL" as DB
+
+== /start ==
+U -> B : /start
+B -> DB : UPSERT clients (tg_user_id, tg_chat_id,\nusername, first_name)
+B -> DB : resolve_active_channel(client_id)
+B --> U : главное меню\n(канал, роль, режим, черновики, очередь)
+note right : При запуске процесса runtime guard уже проверил\nBOT_TOKEN, MySQL-базу и номер Redis DB.
+
+== /connect: проверка Telegram ==
+U -> B : /connect
+B -> DB : UPSERT clients
+B --> U : "Добавь бота админом канала\nс правом публикации"
+U -> B : @username или t.me/username
+B -> TG : getChat("@" + username)
+TG --> B : chat (должен быть channel)
+B -> TG : getChatMember(chat.id, bot.id)
+alt бот не админ / нет can_post_messages
+  TG --> B : статус без права публикации
+  B --> U : "Добавь меня админом с правом публикации"
+  note right : Сценарий завершается, в БД ничего не пишется.
+else бот админ
+  B -> TG : getChatMember(chat.id, user.id)
+  alt пользователь не creator/administrator
+    TG --> B : участник без прав
+    B --> U : "Привязывать канал может только владелец\nили администратор"
+  else пользователь владелец/админ
+    B -> DB : bind_channel(...)
+    note right
+      getChat должен вернуть type='channel', иначе отказ.
+      Если канал active/paused_no_rights и owner другой —
+      ChannelAlreadyBound.
+      Если removed/deleted с участниками и owner другой —
+      тоже ChannelAlreadyBound.
+      Если removed/deleted и участников нет:
+      канал реактивируется, кастомные промпты сбрасываются.
+    end note
+    B -> DB : INSERT channels\n(created_by_client_id = аудит)
+    B -> DB : add_member(role='owner')
+    B -> DB : save_settings(mode='manual',\ncollect=120, generate=900)
+    B -> DB : set_active_channel(client_id, channel_id)
+    B -> DB : set_job_status(scheduled, next_run_at=now)
+    B --> U : "Канал подключён"
+  end
+end
+
+== Первичный выбор рубрик ==
+B -> DB : get_active_topics()
+B --> U : клавиатура рубрик
+U -> B : выбрать темы + "Готово"
+B -> DB : set_channel_topics(channel_id, codes)
+alt выбран "Все рубрики" вместе с конкретными
+  B --> U : ошибка выбора
+else корректный набор
+  B -> DB : DELETE + INSERT channel_topics
+  B -> DB : set_job_status(scheduled, next_run_at=now)
+  B --> U : "Рубрики сохранены"
+end
+
+note over B, DB
+  Владелец определяется только по channel_members.role='owner'.
+  channels.created_by_client_id — историческое поле,
+  права на канал оно не даёт.
+end note
+
+@enduml

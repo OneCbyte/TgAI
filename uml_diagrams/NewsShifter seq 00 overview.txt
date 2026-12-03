@@ -1,0 +1,65 @@
+@startuml
+title NewsShifter — обзор потока (детали в seq 01–14)
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 220
+
+actor "Пользователь" as U
+participant "Telegram" as TG
+participant "TG-бот" as B
+queue "Redis / ARQ" as R
+participant "Worker" as W
+database "MySQL" as DB
+participant "Lenta / РБК" as P
+participant "DeepSeek" as DS
+
+== 1. Подключение и настройка ==
+U -> B : /start, /connect, /list
+B -> TG : getChat / getChatMember
+B -> DB : clients, channels, channel_members,\nchannel_settings, channel_topics
+B -> U : меню и карточка канала
+U -> B : /settings, /structure, /persona, /emotions
+B -> DB : настройки и prompt_blocks
+note over B, DB : Подробно: seq 01–04
+
+== 2. Сбор и группировка ==
+loop каждые 30 секунд
+  R -> W : tick_collector
+  W -> DB : созревшие topics
+  W -> P : get_news(rubric)
+  P --> W : NewsItem[]
+  W -> DB : news_seen + news_items (TTL 72 ч)
+  W -> DS : группировка заголовков (JSON)
+  DS --> W : groups[]
+  W -> DB : grouped_news + grouped_news_sources\n(снимок источников, TTL 2 ч)
+end
+note over W, DB : Подробно: seq 06–07
+
+== 3. Генерация и публикация ==
+loop каждые 30 секунд
+  R -> W : tick_generator
+  W -> DB : каналы, у которых next_run_at <= now
+  W -> DS : генерация поста по группе
+  DS --> W : текст
+  W -> DB : drafts (pending/approved)\n+ grouped_news_consumption
+end
+alt ручной режим
+  W -> U : превью + Approve / Reject / Edit
+  U -> B : решение
+  B -> DB : CAS-переход статуса
+  B -> R : publish_draft
+else авторежим
+  W -> R : publish_draft
+end
+R -> W : publish_draft
+W -> TG : sendMessage / sendPhoto / media group
+W -> DB : publications(sent), drafts(published),\nposts_count += 1, notification_log
+note over W, DB : Подробно: seq 08–11
+
+== 4. Служебные сценарии ==
+R -> W : cleanup_ttl, cleanup_drafts,\nrecover_stale_publications
+W -> DB : TTL, удаление старых черновиков,\nfailed для зависших публикаций
+U -> B : /sleep, /unlink, /status, /notifications
+note over W, DB : Подробно: seq 12–14
+
+@enduml

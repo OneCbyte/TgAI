@@ -1,0 +1,137 @@
+@startuml
+!pragma layout smetana
+title NewsShifter — ERD 4/5: группировка, снимки источников и потребление
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 8
+skinparam nodesep 55
+skinparam ranksep 75
+
+entity "grouped_news\nОдно событие" as grouped {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * topic_id : INT UNSIGNED <<FK topics>>
+  * fingerprint : CHAR(64) ascii_bin <<UK>>
+  * title : VARCHAR(1024)
+  * status : ENUM('fresh','expired') = 'fresh'
+  * created_at : DATETIME(3)
+  * expires_at : DATETIME(3)
+  ..
+  IX(topic_id, status, created_at)
+  IX(expires_at)
+}
+
+entity "grouped_news_sources\nСнимок источников группы" as group_sources {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
+  news_item_id : BIGINT UNSIGNED NULL <<FK news_items, SET NULL>>
+  source_id : TINYINT UNSIGNED NULL <<FK sources, SET NULL>>
+  * source_name : VARCHAR(255)
+  * title : VARCHAR(512)
+  body : MEDIUMTEXT NULL
+  image_urls : JSON NULL
+  url : VARCHAR(2048) NULL
+  published_at : DATETIME(3) NULL
+  * position : TINYINT UNSIGNED
+  * created_at : DATETIME(3)
+  ..
+  UK(grouped_news_id, news_item_id)
+  IX(grouped_news_id)
+  IX(news_item_id)
+  IX(source_id)
+}
+
+entity "grouped_news_buffer\nАрхив просроченных групп" as buffer {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  origin_grouped_news_id : BIGINT UNSIGNED NULL <<UK, без FK>>
+  * topic_id : INT UNSIGNED <<FK topics>>
+  * title : VARCHAR(1024)
+  * sources : JSON
+  image_urls : JSON NULL
+  * channel_ids : JSON
+  channel_reasons : JSON NULL
+  * reason : ENUM('sleep','quiet_hours','unprocessed','mixed')
+  * status : ENUM('buffered','consumed','expired') = 'buffered'
+  * created_at : DATETIME(3)
+  * buffered_at : DATETIME(3)
+  * expires_at : DATETIME(3)
+  consumed_at : DATETIME(3) NULL
+  ..
+  IX(status, expires_at)
+  IX(topic_id, created_at)
+}
+
+entity "grouped_news_consumption\nКому группа уже предложена" as consumption {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
+  draft_id : BIGINT UNSIGNED NULL <<FK drafts, SET NULL>>
+  * kind : ENUM('draft','digest','skipped') = 'draft'
+  * consumed_at : DATETIME(3)
+  ..
+  UK(channel_id, grouped_news_id)
+  IX(grouped_news_id)
+  IX(channel_id)
+  IX(draft_id)
+}
+
+entity "topics\n(контекст, ERD 3)" as topics {
+  * id : INT UNSIGNED <<PK>>
+  * code : VARCHAR(64)
+}
+
+entity "news_items\n(контекст, ERD 3)" as news {
+  * id : BIGINT UNSIGNED <<PK>>
+}
+
+entity "channels\n(контекст, ERD 1)" as channels {
+  * id : BIGINT UNSIGNED <<PK>>
+}
+
+entity "drafts\n(контекст, ERD 5)" as drafts {
+  * id : BIGINT UNSIGNED <<PK>>
+}
+
+topics ||--o{ grouped : "рубрика"
+grouped ||--o{ group_sources : "все источники"
+news |o--o{ group_sources : "исходная новость"
+topics ||--o{ buffer : "рубрика"
+grouped |o..o{ buffer : "origin (логически)"
+channels ||--o{ consumption : "канал"
+grouped ||--o{ consumption : "событие"
+drafts |o--o{ consumption : "черновик"
+
+note bottom of grouped
+  fingerprint = sha256(topic_code + "|" + sorted news_item_ids).
+  TTL 2 часа. Одна группа — одно событие,
+  одна новость попадает ровно в одну группу.
+  Заголовок существующей группы при инкременте не меняется.
+end note
+
+note bottom of group_sources
+  Это снимок, а не ссылка на живой news_items.
+  body, url, image_urls и published_at копируются при группировке.
+  Для ручной стилизации news_item_id и source_id = NULL,
+  source_name = 'Ручной черновик'.
+end note
+
+note bottom of buffer
+  Создаётся при TTL-очистке, если у просроченной группы
+  остались активные каналы без consumption/draft.
+  reason показывает, почему канал не получил пост.
+  TTL 6 часов. В текущем коде буфер только архивируется:
+  потребителя, который возвращает его в генерацию, нет.
+end note
+
+note bottom of consumption
+  Не даёт предложить одно событие одному каналу повторно.
+  kind='draft' при создании черновика,
+  kind='skipped' при ручной очистке очереди
+  или если у группы не осталось источников.
+end note
+
+@enduml

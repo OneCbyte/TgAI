@@ -1,0 +1,60 @@
+@startuml
+title NewsShifter — публикация 2/2: ошибки доступа и зависшие отправки
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+queue "Redis / ARQ" as R
+participant "Worker" as W
+participant "TG-бот" as B
+database "MySQL" as DB
+participant "Telegram" as TG
+actor "Владелец" as U
+
+note over W
+  Начало — seq 11: publication создана в status='sending',
+  Worker отправил сообщение в Telegram.
+end note
+
+== Ошибка Telegram ==
+alt TelegramForbidden / TelegramBadRequest
+  W -> DB : publication.status='failed', error
+  W -> W : определить channel_status:\n"chat not found" → deleted,\nforbidden/not enough rights → paused_no_rights
+  W -> DB : channels.status = channel_status
+  W -> DB : jobs.status='paused'
+  W -> DB : notification_log(owner,\nrights_lost или channel_deleted)
+  W -> DB : COMMIT
+  W -> TG : владельцу "Потерян доступ к каналу"
+  W -> W : публикация остановлена
+else прочие ошибки
+  W -> DB : publication.status='failed', error
+  W -> DB : COMMIT
+  W -> W : ошибка логируется
+end
+note right : Если отправка фото упала, а текст непустой\nи доступ к каналу не потерян,\nWorker отправляет текст и сюда не попадает.
+
+== Зависшая публикация ==
+R -> W : recover_stale_publications()\nкаждые 5 минут
+W -> DB : fail_stale_publications(older_than=15 мин)
+note right : Только status='sending' старше 15 минут.
+DB --> W : publication + owner_chat_id
+W -> DB : notification_log(owner, 'publish_stale')
+W -> TG : владельцу "Публикация зависла,\nпомечена failed" + кнопка повтора
+
+== Повтор ==
+U -> B : draft:retry:{draft_id}
+B -> DB : require_role; draft.status='approved';\nchannel.status='active';\npublication.status='failed'
+alt проверки не прошли
+  B --> U : "Не готово к повтору"
+else можно повторить
+  B -> R : enqueue publish_draft(draft_id)
+  B --> U : "Публикую повторно…"
+end
+
+note over W, DB
+  Если публикация уже sent, повтор невозможен.
+  Если status='sending', повтор не ставится:
+  сначала recover_stale_publications переведёт её в failed.
+end note
+
+@enduml

@@ -1,0 +1,91 @@
+@startuml
+title NewsShifter — режим сна и тихие часы
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+actor "Владелец / админ" as U
+participant "TG-бот" as B
+database "MySQL" as DB
+queue "ARQ" as ARQ
+participant "Worker" as W
+
+== /sleep ==
+U -> B : /sleep
+B -> DB : resolve_active_channel;\nrequire_role(owner или admin)
+alt нет канала / нет доступа
+  B --> U : ошибка
+else доступ есть
+  B -> DB : get_channel_settings()
+  B -> B : sleep_enabled = 1 - текущее
+  B -> DB : save_settings(sleep_enabled)
+  alt включаем сон
+    B --> U : "😴 Сон включён.\nСбор продолжается, /new_post доступен"
+  else выключаем сон
+    alt channel.status='active'
+      B -> DB : job.status='scheduled',\nnext_run_at=now
+    end
+    B --> U : "☀️ Сон выключен.\nГенерация возобновлена"
+  end
+end
+note right : То же переключение доступно в /settings\n(только owner) и в карточке канала\n(owner или admin).
+
+== Сбор и группировка ==
+ARQ -> W : tick_collector
+W -> DB : get_ripe_topics()
+note right : Сбор идёт по active-каналам,\nнезависимо от sleep_enabled.
+W -> DB : news_items (status='new')
+alt у topic есть active non-sleeping канал
+  W -> W : split.cluster(topic) выполняется
+else все каналы topic спят
+  alt last_grouped_at < 1 час назад
+    W -> W : sleep throttle:\nгруппировку пропустить
+    W -> DB : update_topic_last_collected()
+  else прошёл час
+    W -> W : split.cluster(topic) всё равно выполняется
+    note right : Чтобы новости не копились бесконечно\nи не упирались в TTL 72 часа.
+  end
+end
+
+== Генерация ==
+ARQ -> W : tick_generator
+W -> DB : get_channels_due_for_generation()
+note right : Каналы со sleep_enabled=1 сюда не попадают.
+loop каждый due-канал
+  W -> DB : get_channel_generation_info()
+  alt sleep_enabled=1 и force=false
+    W -> DB : reschedule(next_run_at += interval)
+    W -> W : генерация пропущена
+  else тихие часы и force=false
+    W -> DB : reschedule(next_run_at += interval)
+    W -> W : генерация пропущена
+  else можно генерировать
+    W -> W : обычная генерация (seq 08)
+  end
+end
+note right
+  Тихие часы считаются в timezone владельца канала.
+  quiet_from <= quiet_to: интервал внутри дня;
+  иначе интервал переходит через полночь.
+  Сбор и группировка тихими часами не останавливаются.
+end note
+
+== Ручные действия ==
+U -> B : /new_post
+B -> DB : создать manual draft
+note right : Ручной пост доступен и при сне,\nи в тихие часы.
+U -> B : "Сгенерировать сейчас"
+B -> ARQ : generate_now(force=1)
+ARQ -> W : генерация
+note right : force обходит sleep и тихие часы,\nно не отменяет проверки waiting,\npending и drafts_limit.
+
+== Просроченные группы ==
+ARQ -> W : cleanup_ttl (раз в час)
+W -> DB : expired grouped_news
+alt у группы есть каналы без consumption/draft
+  W -> DB : grouped_news_buffer\n(reason='sleep' | 'quiet_hours' | 'unprocessed' | 'mixed')
+  note right : Это архивная копия на 6 часов.\nПотребителя, возвращающего буфер\nв генерацию, в текущем коде нет.
+end
+W -> DB : удалить news_items и grouped_news
+
+@enduml
