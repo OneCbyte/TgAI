@@ -6,6 +6,7 @@ from aiogram.filters import Command
 from bot.deps import get_arq, session_factory
 from db import repos
 from redis_keys import channel_lock
+from redis_lock import redis_lock
 
 
 logger = logging.getLogger(__name__)
@@ -19,29 +20,30 @@ async def clear_queue_for_channel(
 ) -> tuple[bool, int, str]:
     try:
         arq = await get_arq()
-        lock_key = channel_lock(channel_id)
-        acquired = bool(
-            await arq.set(lock_key, "1", nx=True, ex=LOCK_TTL_SEC)
-        )
     except Exception:
-        logger.exception("clear_queue redis lock failed channel=%s", channel_id)
+        logger.exception("clear_queue redis connection failed channel=%s", channel_id)
         return (
             False,
             0,
             "Не удалось получить блокировку канала. Попробуйте позже.",
         )
 
-    if not acquired:
-        return (
-            False,
-            0,
-            "Генерация уже выполняется. Повторите очистку позже.",
-        )
-
+    cleared = 0
     try:
-        async with session_factory() as session:
-            cleared = await repos.clear_generation_queue(session, channel_id)
-            await session.commit()
+        async with redis_lock(
+            arq,
+            channel_lock(channel_id),
+            LOCK_TTL_SEC,
+        ) as acquired:
+            if not acquired:
+                return (
+                    False,
+                    0,
+                    "Генерация уже выполняется. Повторите очистку позже.",
+                )
+            async with session_factory() as session:
+                cleared = await repos.clear_generation_queue(session, channel_id)
+                await session.commit()
     except Exception:
         logger.exception("clear_queue failed channel=%s", channel_id)
         return (
@@ -49,14 +51,6 @@ async def clear_queue_for_channel(
             0,
             "Не удалось очистить очередь. Попробуйте позже.",
         )
-    finally:
-        try:
-            await arq.delete(lock_key)
-        except Exception:
-            logger.exception(
-                "clear_queue lock release failed channel=%s",
-                channel_id,
-            )
 
     if cleared:
         text = (

@@ -12,7 +12,16 @@ RETRY_BACKOFF_SEC = (1, 3, 5)
 
 
 class DeepSeekError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
 
 
 class DeepSeekBalanceError(DeepSeekError):
@@ -54,7 +63,7 @@ class DeepSeekClient:
         messages: list[dict],
         *,
         json_mode: bool = False,
-        timeout: float = 30,
+        timeout: float | None = None,
     ) -> str:
         if not self.api_key:
             raise DeepSeekError(f"{self.key_name} не задан")
@@ -87,9 +96,11 @@ class DeepSeekClient:
                     break
                 status = getattr(exc, "status", None)
                 if status == 429:
-                    delay = getattr(exc, "retry_after", None) or RETRY_BACKOFF_SEC[
-                        attempt
-                    ]
+                    delay = min(
+                        getattr(exc, "retry_after", None)
+                        or RETRY_BACKOFF_SEC[attempt],
+                        60,
+                    )
                 elif status is not None and status < 500:
                     break
                 else:
@@ -114,22 +125,31 @@ class DeepSeekClient:
         async with aiohttp.ClientSession(timeout=client_timeout) as session:
             async with session.post(url, json=payload, headers=headers) as response:
                 if response.status == 402:
-                    raise DeepSeekBalanceError("DeepSeek: недостаточно средств (402)")
+                    raise DeepSeekBalanceError(
+                        "DeepSeek: недостаточно средств (402)",
+                        status=402,
+                    )
                 if response.status == 429:
-                    error = DeepSeekError("DeepSeek rate limit (429)")
-                    error.status = 429  # type: ignore[attr-defined]
                     retry_after = response.headers.get("Retry-After")
-                    if retry_after and retry_after.isdigit():
-                        error.retry_after = int(retry_after)  # type: ignore[attr-defined]
-                    raise error
+                    raise DeepSeekError(
+                        "DeepSeek rate limit (429)",
+                        status=429,
+                        retry_after=(
+                            int(retry_after)
+                            if retry_after and retry_after.isdigit()
+                            else None
+                        ),
+                    )
                 if response.status >= 500:
-                    error = DeepSeekError(f"DeepSeek server error ({response.status})")
-                    error.status = response.status  # type: ignore[attr-defined]
-                    raise error
+                    raise DeepSeekError(
+                        f"DeepSeek server error ({response.status})",
+                        status=response.status,
+                    )
                 if response.status >= 400:
                     body = await response.text()
                     raise DeepSeekError(
-                        f"DeepSeek HTTP {response.status}: {body[:500]}"
+                        f"DeepSeek HTTP {response.status}: {body[:500]}",
+                        status=response.status,
                     )
                 return await response.json()
 

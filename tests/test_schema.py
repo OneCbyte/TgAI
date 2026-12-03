@@ -13,8 +13,6 @@ EXPECTED_TABLES = {
     "channel_topics",
     "sources",
     "source_topic_rubrics",
-    "preset_channels",
-    "preset_channel_topics",
     "jobs",
     "news_items",
     "news_seen",

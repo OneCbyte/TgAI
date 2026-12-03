@@ -461,11 +461,11 @@ async def test_detach_channel_soft_deletes_and_keeps_history(
         invite_token = await repos.create_invite(
             session,
             channel.id,
-            channel.client_id,
+            channel.created_by_client_id,
         )
         await repos.set_active_channel(
             session,
-            channel.client_id,
+            channel.created_by_client_id,
             channel.id,
         )
         await repos.save_settings(session, channel.id, sleep_enabled=1)
@@ -489,12 +489,12 @@ async def test_detach_channel_soft_deletes_and_keeps_history(
 
         assert await repos.list_client_channels(
             session,
-            channel.client_id,
+            channel.created_by_client_id,
         ) == []
 
         preference = await session.get(
             m.ClientPreference,
-            channel.client_id,
+            channel.created_by_client_id,
         )
         assert preference is not None
         assert preference.active_channel_id is None

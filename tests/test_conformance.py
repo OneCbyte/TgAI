@@ -8,7 +8,7 @@ import redis_keys
 from config import settings
 from db import models as m
 from contracts.interfaces import LLMClient, NewsParser, Split
-from llm.mock import MockLLMClient
+from tests.fakes import MockLLMClient
 from notifications import notify_chat, notify_operator
 from parsers.lenta import LentaParser
 from parsers.rbc import RbcParser
@@ -42,9 +42,7 @@ def test_parser_registry_contains_rbc():
 
 def test_redis_key_helpers():
     assert redis_keys.channel_lock(5) == "lock:channel:5"
-    assert redis_keys.source_fetch_floor("lenta", "russia") == "fetch:lenta:russia"
-    assert redis_keys.fsm_key(10, 20) == "fsm:10:20"
-    assert redis_keys.DEEPSEEK_BREAKER == "ds:breaker"
+    assert redis_keys.topic_lock("russia") == "lock:topic:russia"
 
 
 @pytest.mark.asyncio
@@ -91,7 +89,7 @@ async def test_notify_chat_marks_blocked_on_chat_not_found(
             tg_channel_id=-100970000001,
         )
         await session.commit()
-        client_id = channel.client_id
+        client_id = channel.created_by_client_id
         chat_id = 970001
 
     bot = AsyncMock()

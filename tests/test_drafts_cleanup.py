@@ -162,7 +162,7 @@ async def test_cleanup_deletes_preview_messages(
         session.add(
             m.DraftPreview(
                 draft_id=draft_id,
-                client_id=channel.client_id,
+                client_id=channel.created_by_client_id,
                 chat_id=940005,
                 message_id=555,
             )

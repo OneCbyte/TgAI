@@ -1,4 +1,4 @@
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,6 +12,7 @@ from bot import handlers_chat_member
 from config import settings
 from db import models as m
 from db import repos
+from db.session import utcnow
 from worker.generation import (
     _record_generation_failure,
     generate_for_channel,
@@ -100,7 +101,8 @@ async def test_generate_for_channel_releases_lock(
 
     await generate_for_channel(ctx, info)
 
-    redis.delete.assert_awaited_once()
+    redis.eval.assert_awaited_once()
+    assert redis.eval.await_args.args[2] == f"lock:channel:{channel_id}"
 
 
 @pytest.mark.asyncio
@@ -134,6 +136,32 @@ async def test_generation_failure_notified_once_at_threshold(
 
 
 @pytest.mark.asyncio
+async def test_generation_failure_sets_backoff(
+    session_factory, make_channel
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=940008, tg_channel_id=-100940000008
+        )
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        await session.commit()
+        channel_id = channel.id
+
+    ctx = {"session_factory": session_factory, "bot": AsyncMock()}
+    before = utcnow()
+    await _record_generation_failure(ctx, channel_id, RuntimeError("boom"))
+
+    async with session_factory() as session:
+        job = await session.scalar(
+            select(m.Job).where(m.Job.channel_id == channel_id)
+        )
+    assert job.status == "scheduled"
+    assert job.consecutive_failures == 1
+    assert job.next_run_at is not None
+    assert job.next_run_at >= before + timedelta(seconds=30)
+
+
+@pytest.mark.asyncio
 async def test_publication_notifications_skip_blocked(
     session_factory, make_channel
 ):
@@ -147,7 +175,7 @@ async def test_publication_notifications_skip_blocked(
         chats = await repos.list_publication_notification_chats(
             session,
             channel.id,
-            author_client_id=channel.client_id,
+            author_client_id=channel.created_by_client_id,
             include_author=True,
         )
 
@@ -161,7 +189,7 @@ async def test_notify_chat_marks_blocked(session_factory, make_channel):
             session, tg_user_id=940004, tg_channel_id=-100940000004
         )
         await session.commit()
-        owner_client_id = channel.client_id
+        owner_client_id = channel.created_by_client_id
 
     bot = AsyncMock()
     bot.send_message = AsyncMock(

@@ -11,12 +11,19 @@ from db.session import utcnow
 from gen.generate import generate_post_from_group, resolve_max_chars
 from notifications import notify_chat, notify_operator
 from redis_keys import channel_lock
+from redis_lock import redis_lock
 
 
 logger = logging.getLogger(__name__)
 
-CHANNEL_LOCK_TTL_SEC = 120
+CHANNEL_LOCK_TTL_SEC = 300
 INCIDENT_THRESHOLD = 3
+FAILURE_BACKOFF_SEC = (60, 300, 900, 3600)
+
+
+def _failure_backoff_seconds(consecutive_failures: int) -> int:
+    index = min(max(consecutive_failures - 1, 0), len(FAILURE_BACKOFF_SEC) - 1)
+    return FAILURE_BACKOFF_SEC[index]
 
 
 def _block_meta(block) -> dict | None:
@@ -51,14 +58,20 @@ def is_quiet_now(info: dict, now: datetime | None = None) -> bool:
     return current >= quiet_from or current < quiet_to
 
 
-async def _reschedule(session, channel_id: int, interval_sec: int) -> None:
+async def _reschedule(
+    session,
+    channel_id: int,
+    interval_sec: int,
+    *,
+    reset_incident: bool = True,
+) -> None:
     await repos.set_job_status(
         session,
         channel_id,
         status="scheduled",
         next_run_at=utcnow() + timedelta(seconds=interval_sec),
         last_run_at=utcnow(),
-        reset_incident=True,
+        reset_incident=reset_incident,
     )
 
 
@@ -78,9 +91,16 @@ async def _record_generation_failure(
         )
         if job is None:
             return
+        if job.status == "paused":
+            return
 
         job.consecutive_failures = (job.consecutive_failures or 0) + 1
         job.last_error = str(error)[:512]
+        job.status = "scheduled"
+        job.next_run_at = utcnow() + timedelta(
+            seconds=_failure_backoff_seconds(job.consecutive_failures)
+        )
+        job.last_run_at = utcnow()
         consecutive = job.consecutive_failures
         if consecutive >= INCIDENT_THRESHOLD and job.error_notified_at is None:
             job.error_notified_at = utcnow()
@@ -100,20 +120,17 @@ async def generate_for_channel(ctx: dict, info: dict) -> int | None:
     channel_id = info["channel_id"]
     redis = ctx.get("redis")
     lock_key = channel_lock(channel_id)
-    lock_acquired = True
-    if redis is not None:
-        lock_acquired = bool(
-            await redis.set(lock_key, "1", nx=True, ex=CHANNEL_LOCK_TTL_SEC)
-        )
-    if not lock_acquired:
-        logger.info("цикл генерации уже выполняется channel=%s", channel_id)
-        return None
-
-    try:
+    if redis is None:
         return await _generate_for_channel_locked(ctx, info)
-    finally:
-        if redis is not None:
-            await redis.delete(lock_key)
+
+    async with redis_lock(redis, lock_key, CHANNEL_LOCK_TTL_SEC) as acquired:
+        if not acquired:
+            logger.info(
+                "цикл генерации уже выполняется channel=%s",
+                channel_id,
+            )
+            return None
+        return await _generate_for_channel_locked(ctx, info)
 
 
 async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
@@ -178,14 +195,23 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
             info.get("post_length_custom"),
         )
 
-        for group in groups:
+    for group in groups:
+        async with session_factory() as session:
             sources = await repos.get_grouped_news_sources(session, group.id)
             if not sources:
-                logger.info(
-                    "у группы нет источников group=%s channel=%s",
+                logger.warning(
+                    "у группы нет источников group=%s channel=%s; пропускаю",
                     group.id,
                     channel_id,
                 )
+                await repos.mark_group_consumed(
+                    session,
+                    channel_id,
+                    group.id,
+                    draft_id=None,
+                    kind="skipped",
+                )
+                await session.commit()
                 continue
 
             topic = await session.get(m.Topic, group.topic_id)
@@ -194,60 +220,62 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                 if topic is not None
                 else str(group.topic_id)
             )
+            image_urls = await repos.get_grouped_news_image_urls(
+                session,
+                group.id,
+            )
 
-            try:
-                text = await generate_post_from_group(
-                    group,
-                    sources,
-                    topic_name,
-                    llm_client,
-                    post_length=info.get("post_length", "medium"),
-                    post_length_custom=info.get("post_length_custom"),
-                    style_prompt=(
-                        style_block.body if style_block is not None else None
-                    ),
-                    persona_prompt=(
-                        persona_block.body
-                        if persona_block is not None
-                        else None
-                    ),
-                    emotion_prompt=(
-                        emotion_block.body
-                        if emotion_block is not None
-                        else None
-                    ),
-                )
-            except Exception as exc:
-                last_error = exc
-                logger.exception(
-                    "generation failed channel=%s group=%s",
-                    channel_id,
-                    group.id,
-                )
-                continue
+        try:
+            text = await generate_post_from_group(
+                group,
+                sources,
+                topic_name,
+                llm_client,
+                post_length=info.get("post_length", "medium"),
+                post_length_custom=info.get("post_length_custom"),
+                style_prompt=(
+                    style_block.body if style_block is not None else None
+                ),
+                persona_prompt=(
+                    persona_block.body
+                    if persona_block is not None
+                    else None
+                ),
+                emotion_prompt=(
+                    emotion_block.body
+                    if emotion_block is not None
+                    else None
+                ),
+            )
+        except Exception as exc:
+            last_error = exc
+            logger.exception(
+                "generation failed channel=%s group=%s",
+                channel_id,
+                group.id,
+            )
+            continue
 
-            try:
-                image_urls = await repos.get_grouped_news_image_urls(
-                    session,
-                    group.id,
-                )
-                source_links = None
-                if info.get("show_source_links"):
-                    source_links = [
-                        {"source_name": source.source_name, "url": source.url}
-                        for source in sources
-                    ]
-                model = getattr(llm_client, "model", None)
-                if not isinstance(model, str):
-                    model = None
-                generation_meta = {
-                    "style": _block_meta(style_block),
-                    "persona": _block_meta(persona_block),
-                    "emotion": _block_meta(emotion_block),
-                    "max_chars": max_chars,
-                    "model": model,
-                    "source_count": len(sources),
-                }
+        source_links = None
+        if info.get("show_source_links"):
+            source_links = [
+                {"source_name": source.source_name, "url": source.url}
+                for source in sources
+            ]
+        model = getattr(llm_client, "model", None)
+        if not isinstance(model, str):
+            model = None
+        generation_meta = {
+            "style": _block_meta(style_block),
+            "persona": _block_meta(persona_block),
+            "emotion": _block_meta(emotion_block),
+            "max_chars": max_chars,
+            "model": model,
+            "source_count": len(sources),
+        }
+
+        try:
+            async with session_factory() as session:
                 draft_id = await repos.create_draft(
                     session,
                     channel_id,
@@ -257,27 +285,34 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                     source_links=source_links,
                     generation_meta=generation_meta,
                 )
-            except repos.DraftLimitExceeded:
-                logger.info("очередь черновиков полна channel=%s", channel_id)
-                break
+                if mode == "auto":
+                    await repos.set_draft_status(session, draft_id, "approved")
+                await session.commit()
+        except repos.DraftLimitExceeded:
+            logger.info("очередь черновиков полна channel=%s", channel_id)
+            break
 
-            if mode == "auto":
-                await repos.set_draft_status(session, draft_id, "approved")
-            created.append((draft_id, text))
-            logger.info(
-                "создан черновик %s из группы %s channel=%s",
-                draft_id,
-                group.id,
-                channel_id,
-            )
+        created.append((draft_id, text))
+        logger.info(
+            "создан черновик %s из группы %s channel=%s",
+            draft_id,
+            group.id,
+            channel_id,
+        )
 
+    async with session_factory() as session:
         channel = await repos.get_channel_by_id(session, channel_id)
         channel_label = (
             channel.title or channel.username or str(channel.id)
             if channel is not None
             else str(channel_id)
         )
-        await _reschedule(session, channel_id, interval_sec)
+        await _reschedule(
+            session,
+            channel_id,
+            interval_sec,
+            reset_incident=last_error is None,
+        )
         await session.commit()
 
     if not created:

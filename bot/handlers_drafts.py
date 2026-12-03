@@ -12,6 +12,7 @@ from bot.previews import (
     refresh_draft_previews,
 )
 from bot.states import EditDraft
+from bot.ui import callback_int
 from config import settings
 from contracts.clusters import group_fingerprint
 from db import models as m
@@ -92,6 +93,10 @@ def _draft_title(text: str) -> str:
     return "Ручной пост"
 
 
+def _draft_id_from_callback(callback: types.CallbackQuery) -> int | None:
+    return callback_int(callback.data, 2)
+
+
 def _block_meta(block) -> dict | None:
     if block is None:
         return None
@@ -152,7 +157,10 @@ async def handle_noop(callback: types.CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("draft:approve:"))
 async def approve_draft(callback: types.CallbackQuery, bot: Bot) -> None:
-    draft_id = int(callback.data.split(":")[2])
+    draft_id = _draft_id_from_callback(callback)
+    if draft_id is None:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
     status_after_cas = None
     channel_title = None
     async with session_factory() as session:
@@ -211,7 +219,10 @@ async def approve_draft(callback: types.CallbackQuery, bot: Bot) -> None:
 
 @router.callback_query(F.data.startswith("draft:reject:"))
 async def reject_draft(callback: types.CallbackQuery, bot: Bot) -> None:
-    draft_id = int(callback.data.split(":")[2])
+    draft_id = _draft_id_from_callback(callback)
+    if draft_id is None:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
     status_after_cas = None
     channel_title = None
     async with session_factory() as session:
@@ -473,12 +484,82 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
         await session.commit()
 
 
+@router.callback_query(F.data.startswith("draft:retry:"))
+async def retry_publication(
+    callback: types.CallbackQuery,
+    bot: Bot,
+) -> None:
+    draft_id = _draft_id_from_callback(callback)
+    if draft_id is None:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+
+    channel_title = "канал"
+    async with session_factory() as session:
+        ctx = await _load_accessible(
+            session,
+            draft_id,
+            callback.from_user.id,
+            callback.message.chat.id,
+            callback.from_user.username,
+            callback.from_user.first_name,
+        )
+        if ctx is None:
+            await callback.answer("Черновик не найден", show_alert=True)
+            return
+        if ctx.get("access_denied"):
+            await callback.answer(
+                f"Канал «{_channel_title(ctx)}»: нет доступа",
+                show_alert=True,
+            )
+            return
+        draft = ctx["draft"]
+        channel = ctx["channel"]
+        channel_title = _channel_title(ctx)
+        if draft.status != "approved":
+            await callback.answer(
+                f"Канал «{channel_title}»: черновик не готов к публикации",
+                show_alert=True,
+            )
+            return
+        if channel.status != "active":
+            await callback.answer(
+                f"Канал «{channel_title}»: канал неактивен",
+                show_alert=True,
+            )
+            return
+        publication = await repos.get_publication_by_draft(session, draft_id)
+        if publication is not None and publication.status != "failed":
+            await callback.answer(
+                f"Канал «{channel_title}»: публикация уже {publication.status}",
+                show_alert=True,
+            )
+            return
+        await session.commit()
+
+    try:
+        arq = await get_arq()
+        await arq.enqueue_job("publish_draft", draft_id)
+    except Exception:
+        logger.exception("retry publication enqueue failed draft=%s", draft_id)
+        await callback.answer(
+            f"Канал «{channel_title}»: не удалось запустить повтор",
+            show_alert=True,
+        )
+        return
+
+    await callback.answer(f"Канал «{channel_title}»: публикую повторно…")
+
+
 @router.callback_query(F.data.startswith("draft:edit:"))
 async def edit_draft(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    draft_id = int(callback.data.split(":")[2])
+    draft_id = _draft_id_from_callback(callback)
+    if draft_id is None:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
     async with session_factory() as session:
         ctx = await _load_accessible(
             session,

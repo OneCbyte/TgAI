@@ -31,6 +31,7 @@ from bot.keyboards import (
     topics_keyboard,
 )
 from bot.states import SettingsStates
+from bot.ui import safe_edit_text
 from db import repos
 from db.session import utcnow
 
@@ -75,7 +76,7 @@ def _schedule_text(label: str, settings) -> str:
     return (
         "🕒 <b>Расписание</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
-        f"{menu_ui.format_bullet('Сбор новостей', _format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
+        f"{menu_ui.format_bullet('Сбор по рубрике (общий)', _format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
         f"{menu_ui.format_bullet('Генерация постов', _format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
         f"{menu_ui.format_bullet('Тихие часы', menu_ui.quiet_label(settings))}"
     )
@@ -136,12 +137,24 @@ def _quiet_text(label: str, data: dict) -> str:
 
 
 def _interval_text(kind: str, label: str, seconds: int) -> str:
-    title = "Сбор новостей" if kind == "collect" else "Генерация постов"
+    title = (
+        "Сбор по рубрике (общий)"
+        if kind == "collect"
+        else "Генерация постов"
+    )
     text = (
         f"{'🕒' if kind == 'collect' else '✍️'} <b>{title}</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
         f"{menu_ui.format_bullet('Сейчас', _format_interval(seconds))}"
     )
+    if kind == "collect":
+        text += (
+            "\n\n"
+            + menu_ui.format_hint(
+                "Частота сбора общая для рубрики: применяется самый "
+                "короткий интервал среди каналов."
+            )
+        )
     if seconds not in INTERVAL_PRESET_SECONDS:
         text += f"\n\n<blockquote>{_format_interval(seconds)}</blockquote>"
     return text
@@ -262,7 +275,7 @@ async def _edit_settings_page(
             callback.message.chat.id,
         )
         await session.commit()
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         menu_ui.settings_text(context, page),
         reply_markup=menu_ui.settings_keyboard(context, page),
         parse_mode="HTML",
@@ -417,7 +430,7 @@ async def finish_topic_selection(
                 next_run_at=utcnow(),
             )
             await session.commit()
-        except repos.TopicSelectionError as exc:
+        except (repos.TopicSelectionError, ValueError) as exc:
             await session.rollback()
             await callback.answer(str(exc), show_alert=True)
             return
@@ -446,7 +459,7 @@ async def schedule_back(
         return
     settings = await _load_settings(channel_id)
     await state.set_state(SettingsStates.schedule_menu)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _schedule_text(label, settings),
         reply_markup=schedule_keyboard(back_callback="menu:settings"),
         parse_mode="HTML",
@@ -478,7 +491,7 @@ async def schedule_quiet(
         "quiet_to": quiet_to.isoformat() if quiet_to else None,
     }
     await state.set_state(SettingsStates.choosing_quiet)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _quiet_text(label, view),
         reply_markup=quiet_keyboard(
             _quiet_choice(view),
@@ -506,7 +519,7 @@ async def schedule_collect(
     settings = await _load_settings(channel_id)
     seconds = int(getattr(settings, "collect_interval_sec", 120) or 120)
     await state.set_state(SettingsStates.choosing_collect_interval)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _interval_text("collect", label, seconds),
         reply_markup=_interval_keyboard("collect", seconds),
         parse_mode="HTML",
@@ -531,7 +544,7 @@ async def schedule_generate(
     settings = await _load_settings(channel_id)
     seconds = int(getattr(settings, "generate_interval_sec", 900) or 900)
     await state.set_state(SettingsStates.choosing_generate_interval)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _interval_text("generate", label, seconds),
         reply_markup=_interval_keyboard("generate", seconds),
         parse_mode="HTML",
@@ -557,15 +570,20 @@ async def choose_collect_interval(
         await callback.message.answer(
             menu_ui.wizard_text(
                 label,
-                "<b>Сбор новостей.</b> Пришли интервал сбора в минутах "
+                "<b>Сбор по рубрике.</b> Пришли интервал сбора в минутах "
                 f"({INTERVAL_MIN_MINUTES}–"
                 f"{INTERVAL_MAX_MINUTES}). "
-                "Максимум — 24 часа.",
+                "Максимум — 24 часа. Частота общая для рубрики: "
+                "применяется самый короткий интервал среди каналов.",
             ),
             reply_markup=menu_back_keyboard(SCHEDULE_COLLECT),
             parse_mode="HTML",
         )
         await callback.answer()
+        return
+
+    if not action.isdigit():
+        await callback.answer("Некорректный интервал", show_alert=True)
         return
 
     seconds = int(action)
@@ -580,7 +598,7 @@ async def choose_collect_interval(
     if saved_label is None:
         return
     await state.set_state(SettingsStates.choosing_collect_interval)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _interval_text("collect", saved_label, seconds),
         reply_markup=_interval_keyboard("collect", seconds),
         parse_mode="HTML",
@@ -672,6 +690,10 @@ async def choose_generate_interval(
         await callback.answer()
         return
 
+    if not action.isdigit():
+        await callback.answer("Некорректный интервал", show_alert=True)
+        return
+
     seconds = int(action)
     if not INTERVAL_MIN_SECONDS <= seconds <= INTERVAL_MAX_SECONDS:
         await callback.answer("Некорректный интервал", show_alert=True)
@@ -684,7 +706,7 @@ async def choose_generate_interval(
     if saved_label is None:
         return
     await state.set_state(SettingsStates.choosing_generate_interval)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _interval_text("generate", saved_label, seconds),
         reply_markup=_interval_keyboard("generate", seconds),
         parse_mode="HTML",
@@ -775,6 +797,9 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
     quiet_enabled = 0
     quiet_from = None
     quiet_to = None
+    if option != "off" and option not in QUIET_PRESETS:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
     preset = QUIET_PRESETS.get(option)
     if preset is not None:
         quiet_enabled = 1
@@ -795,7 +820,7 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
         quiet_to=quiet_to.isoformat() if quiet_to else None,
     )
     updated = await state.get_data()
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _quiet_text(saved_label, updated),
         reply_markup=quiet_keyboard(
             _quiet_choice(updated),
@@ -921,7 +946,7 @@ async def choose_publication_mode(
     data = await state.get_data()
     channel_id = data.get("channel_id")
     settings = await _load_settings(channel_id) if channel_id else None
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _publication_text(saved_label, settings),
         reply_markup=publication_keyboard(
             mode,
@@ -952,7 +977,7 @@ async def publication_batch(
     settings = await _load_settings(channel_id)
     batch_size = int(getattr(settings, "generate_batch_size", 5) or 5)
     await state.set_state(SettingsStates.choosing_publication_batch)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         "📦 <b>Черновиков за цикл</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
         f"{menu_ui.format_bullet('Сейчас', str(batch_size))}\n"
@@ -987,7 +1012,7 @@ async def choose_publication_batch(
     channel_id = data.get("channel_id")
     settings = await _load_settings(channel_id) if channel_id else None
     await state.set_state(SettingsStates.choosing_publication)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _publication_text(saved_label, settings),
         reply_markup=publication_keyboard(
             getattr(settings, "mode", None) or "manual",
@@ -1014,7 +1039,7 @@ async def publication_back(
         return
     settings = await _load_settings(channel_id)
     await state.set_state(SettingsStates.choosing_publication)
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         _publication_text(label, settings),
         reply_markup=publication_keyboard(
             getattr(settings, "mode", None) or "manual",

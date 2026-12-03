@@ -10,7 +10,15 @@ class Settings(BaseSettings):
     bot_token: str
     proxy_url: str | None = None
     mysql_dsn: str = "mysql+aiomysql://tgai:tgai@localhost:3306/tgai"
+    mysql_ssl: bool = False
+    mysql_ssl_ca: str = ""
+    mysql_ssl_verify_cert: bool = True
+    mysql_ssl_verify_identity: bool = True
     redis_url: str = "redis://localhost:6379/0"
+    app_env: str = "local"
+    expected_bot_username: str = ""
+    expected_mysql_database: str = ""
+    expected_redis_db: int | None = None
     # Role-specific DeepSeek settings. Each role falls back to the legacy
     # single-key settings below when its own values are empty.
     deepseek_grouper_api_key: str = ""

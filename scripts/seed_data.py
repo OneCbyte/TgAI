@@ -23,18 +23,6 @@ SOURCES = [
         "kind": "web_api",
         "is_enabled": 1,
     },
-    {
-        "code": "tg_preset",
-        "display_name": "Telegram-пресеты",
-        "kind": "telegram",
-        "is_enabled": 1,
-    },
-    {
-        "code": "news_tbd",
-        "display_name": "Источник TBD",
-        "kind": "tbd",
-        "is_enabled": 0,
-    },
 ]
 
 TOPICS = [
@@ -42,70 +30,60 @@ TOPICS = [
         "code": "all",
         "name_ru": "Все рубрики",
         "section": "news",
-        "lenta_rubric": "0",
         "sort_order": 0,
     },
     {
         "code": "russia",
         "name_ru": "Россия",
         "section": "news",
-        "lenta_rubric": "1",
         "sort_order": 1,
     },
     {
         "code": "world",
         "name_ru": "Мир",
         "section": "news",
-        "lenta_rubric": "2",
         "sort_order": 2,
     },
     {
         "code": "ussr",
         "name_ru": "Бывший СССР",
         "section": "news",
-        "lenta_rubric": "3",
         "sort_order": 3,
     },
     {
         "code": "economics",
         "name_ru": "Экономика",
         "section": "news",
-        "lenta_rubric": "4",
         "sort_order": 4,
     },
     {
         "code": "science",
         "name_ru": "Наука и техника",
         "section": "news",
-        "lenta_rubric": "5",
         "sort_order": 5,
     },
     {
         "code": "culture",
         "name_ru": "Культура",
         "section": "news",
-        "lenta_rubric": "6",
         "sort_order": 6,
     },
     {
         "code": "media",
         "name_ru": "Интернет и СМИ",
         "section": "news",
-        "lenta_rubric": "7",
         "sort_order": 7,
     },
     {
         "code": "sport",
         "name_ru": "Спорт",
         "section": "news",
-        "lenta_rubric": "8",
         "sort_order": 8,
     },
     {
         "code": "life",
         "name_ru": "Из жизни",
         "section": "news",
-        "lenta_rubric": "9",
         "sort_order": 9,
     },
     # Backward-compatible aliases (see db.repos.TOPIC_ALIASES).
@@ -113,21 +91,18 @@ TOPICS = [
         "code": "security",
         "name_ru": "Силовые структуры (алиас)",
         "section": "news",
-        "lenta_rubric": None,
         "sort_order": 20,
     },
     {
         "code": "economy",
         "name_ru": "Экономика (алиас)",
         "section": "news",
-        "lenta_rubric": None,
         "sort_order": 21,
     },
     {
         "code": "tech",
         "name_ru": "Наука и техника (алиас)",
         "section": "news",
-        "lenta_rubric": None,
         "sort_order": 22,
     },
 ]
@@ -200,10 +175,6 @@ async def seed_source_topic_rubrics(session: AsyncSession) -> int:
     return len(LENTA_TOPIC_RUBRICS) + len(RBC_TOPIC_RUBRICS)
 
 
-async def seed_preset_stub(session: AsyncSession) -> int:
-    return 0
-
-
 async def main() -> None:
     engine = create_async_engine(settings.mysql_dsn)
     session_factory = async_sessionmaker(
@@ -218,14 +189,12 @@ async def main() -> None:
                 sources_created = await seed_sources(session)
                 topics_created = await seed_topics(session)
                 mappings_created = await seed_source_topic_rubrics(session)
-                preset_channels_created = await seed_preset_stub(session)
                 prompt_blocks_changed = await seed_prompt_blocks(session)
 
         total_created = (
             sources_created
             + topics_created
             + mappings_created
-            + preset_channels_created
             + prompt_blocks_changed
         )
         print(
@@ -233,7 +202,6 @@ async def main() -> None:
             f"sources={sources_created}, "
             f"topics={topics_created}, "
             f"mappings={mappings_created}, "
-            f"preset_channels={preset_channels_created}, "
             f"prompt_blocks={prompt_blocks_changed}, "
             f"всего={total_created}"
         )

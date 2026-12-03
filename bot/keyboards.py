@@ -214,7 +214,7 @@ def schedule_keyboard(
         ],
         [
             InlineKeyboardButton(
-                text="🕒 Сбор новостей",
+                text="🕒 Сбор по рубрике",
                 callback_data=SCHEDULE_COLLECT,
             ),
             InlineKeyboardButton(
@@ -425,6 +425,19 @@ def recheck_keyboard(channel_id: int) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text="🔄 Перепроверить",
                     callback_data=f"recheck:{channel_id}",
+                )
+            ]
+        ]
+    )
+
+
+def retry_publication_keyboard(draft_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔁 Повторить публикацию",
+                    callback_data=f"draft:retry:{draft_id}",
                 )
             ]
         ]

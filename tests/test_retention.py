@@ -208,13 +208,13 @@ async def test_cleanup_removes_old_notifications_and_image_cache(
             tg_channel_id=-100930000004,
         )
         old_notification = m.NotificationLog(
-            client_id=channel.client_id,
+            client_id=channel.created_by_client_id,
             channel_id=channel.id,
             kind="published",
             created_at=utcnow() - timedelta(days=6),
         )
         fresh_notification = m.NotificationLog(
-            client_id=channel.client_id,
+            client_id=channel.created_by_client_id,
             channel_id=channel.id,
             kind="published",
             created_at=utcnow(),

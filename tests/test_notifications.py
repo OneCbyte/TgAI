@@ -14,18 +14,18 @@ async def _setup(session_factory, make_channel, make_client, *, notify):
         channel = await make_channel(session, tg_user_id=991001, tg_channel_id=-100991000001)
         # Owner is the author; mute its publication notifications to isolate the matrix.
         await repos.set_member_flags(
-            session, channel.id, channel.client_id, notify_publications=0
+            session, channel.id, channel.created_by_client_id, notify_publications=0
         )
         await session.execute(
             update(m.Client)
-            .where(m.Client.id == channel.client_id)
+            .where(m.Client.id == channel.created_by_client_id)
             .values(tg_chat_id=AUTHOR_CHAT)
         )
         member = await make_client(session, tg_user_id=991002, tg_chat_id=MEMBER_CHAT)
         await repos.add_member(session, channel.id, member, role="admin")
         await repos.set_member_flags(session, channel.id, member, notify_publications=notify)
         await session.commit()
-        return channel.id, channel.client_id
+        return channel.id, channel.created_by_client_id
 
 
 @pytest.mark.asyncio
@@ -74,7 +74,7 @@ async def test_author_and_members_deduplicated(session_factory, make_channel, ma
         # author also has notify_publications=1 -> must appear once, not twice
         await session.execute(
             update(m.Client)
-            .where(m.Client.id == channel.client_id)
+            .where(m.Client.id == channel.created_by_client_id)
             .values(tg_chat_id=AUTHOR_CHAT)
         )
         member = await make_client(session, tg_user_id=991012, tg_chat_id=MEMBER_CHAT)
@@ -82,7 +82,7 @@ async def test_author_and_members_deduplicated(session_factory, make_channel, ma
         await repos.set_member_flags(session, channel.id, member, notify_publications=1)
         await session.commit()
         channel_id = channel.id
-        author_id = channel.client_id
+        author_id = channel.created_by_client_id
 
     async with session_factory() as session:
         chats = await repos.list_publication_notification_chats(

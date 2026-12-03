@@ -24,6 +24,7 @@ from aiogram.exceptions import (
 from config import settings
 from db import repos
 from db.session import make_engine, make_session_factory
+from runtime_guard import verify_runtime_identity
 
 
 logger = logging.getLogger(__name__)
@@ -164,6 +165,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Только посчитать получателей, ничего не отправлять.",
     )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Подтвердить реальную отправку всем пользователям.",
+    )
     return parser.parse_args(argv)
 
 
@@ -177,6 +183,7 @@ async def _run(args: argparse.Namespace) -> DeliveryStats:
     )
     bot = Bot(token=settings.bot_token, session=session)
     try:
+        await verify_runtime_identity(bot)
         return await deliver(
             bot,
             session_factory,
@@ -195,6 +202,15 @@ def main(argv: list[str] | None = None) -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     args = _parse_args(argv)
+    if not args.dry_run and not args.yes:
+        print(
+            "Отправка всем пользователям требует явного --yes. "
+            "Для проверки используйте --dry-run."
+        )
+        raise SystemExit(2)
+    if len(args.text) > 4096:
+        print("Текст длиннее 4096 символов; отправка невозможна.")
+        raise SystemExit(2)
     stats = asyncio.run(_run(args))
     print(
         f"sent={stats.sent}, failed={stats.failed}, "
