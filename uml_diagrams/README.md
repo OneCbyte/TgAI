@@ -2,7 +2,9 @@
 
 Набор актуализирован по текущему коду (`dev_bot`, 03.12.2026):
 aiogram-бот, ARQ-worker, MySQL 8.0, Redis, Lenta.ru, РБК и DeepSeek.
-Каждый `.txt` — самостоятельный PlantUML-файл.
+Каждый `.txt` — самостоятельный PlantUML-файл. Сводные Mermaid-версии размещены
+в [`mermaid/`](mermaid/README.md): по одной диаграмме C4 (`c4.mmd`), ERD (`erd.mmd`)
+и sequence (`sequence.mmd`).
 
 ## Как смотреть
 

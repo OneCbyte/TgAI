@@ -1,0 +1,49 @@
+flowchart LR
+  owner["Владелец канала<br/>Подключает канал, настройки, приглашения,<br/>согласование и публикация"]
+  admin["Администратор канала<br/>Ручные посты и согласование"]
+  operator["Оператор<br/>Запуск, диагностика, миграции,<br/>инциденты и системные рассылки"]
+
+  subgraph ns["NewsShifter — Python 3.11"]
+    bot["TG-бот · aiogram 3<br/>Long polling, FSM, роли, меню,<br/>настройки, prompts, ручной пост,<br/>согласование и ручная стилизация"]
+    worker["Worker · ARQ<br/>Сбор, группировка, генерация,<br/>публикация, TTL cleanup,<br/>stale recovery"]
+    mysql[("MySQL 8.0 · InnoDB<br/>23 таблицы<br/>Каналы, пользователи, настройки,<br/>новости, группы, drafts, публикации")]
+    redis[("Redis 7<br/>ARQ queue + FSM + locks<br/>polling, topic, channel")]
+    cli["CLI / эксплуатация<br/>notify.py, Alembic, seeds, smoke"]
+  end
+
+  tg["Telegram Bot API + каналы<br/>Updates, сообщения, previews,<br/>публикация, my_chat_member"]
+  lenta["Lenta.ru Search API<br/>Поиск и тексты статей"]
+  rbc["РБК Search API<br/>Поиск и тексты статей"]
+  ds["DeepSeek API<br/>Группировка JSON + генерация текста"]
+
+  owner -->|"Команды, настройки, инвайты"| tg
+  admin -->|"Ручные посты, согласование"| tg
+  owner -->|"Добавляет бота админом"| tg
+  tg -->|"Updates / long polling"| bot
+  bot -->|"Ответы, previews, getChat/getChatMember"| tg
+  bot -->|"Каналы, роли, settings, prompts, drafts · SQL"| mysql
+  bot -->|"FSM, enqueue ARQ, polling lock · RESP"| redis
+  worker -->|"ARQ consume и locks · RESP"| redis
+  worker -->|"Новости, группы, drafts, публикации, TTL · SQL"| mysql
+  worker -->|"Публикация постов и уведомления · Bot API"| tg
+  worker -->|"Сбор новостей · HTTPS/JSON"| lenta
+  worker -->|"Сбор новостей · HTTPS/JSON"| rbc
+  worker -->|"Группировка и генерация · HTTPS"| ds
+  cli -->|"Миграции, seeds, получатели рассылки · SQL"| mysql
+  cli -->|"Системные рассылки · Bot API"| tg
+  bot -->|"Уведомление о запуске"| operator
+  worker -->|"Инциденты генерации / stale"| operator
+  operator -->|"CLI / shell"| cli
+
+  classDef person fill:#0b4f87,color:#fff,stroke:#083b63,stroke-width:2px
+  classDef runtime fill:#2478bd,color:#fff,stroke:#155483,stroke-width:2px
+  classDef external fill:#999,color:#fff,stroke:#666
+  class owner,admin,operator person
+  class bot,worker,mysql,redis,cli runtime
+  class tg,lenta,rbc,ds external
+
+  noteSources["Подключены только Lenta.ru и РБК.<br/>t.me/s и TBD не реализованы."] -.-> worker
+  noteRuntime["Runtime guard проверяет bot username,<br/>MySQL DB и Redis DB; Redis DB prod/test разделены.<br/>В production DB и Redis не публикуются наружу."] -.-> redis
+  noteJobs["Collector работает, даже если каналы спят.<br/>Генерация учитывает sleep, quiet hours и drafts_limit."] -.-> worker
+  noteLLM["Отдельные DeepSeek-клиенты для группировки и генерации.<br/>Ручная стилизация — в процессе бота, всегда DeepSeek."] -.-> ds
+  noteCLI["notify.py не запускает polling и не берёт polling lock.<br/>Рассылка требует --yes; dry-run только считает получателей."] -.-> cli

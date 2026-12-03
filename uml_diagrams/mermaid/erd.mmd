@@ -1,0 +1,331 @@
+erDiagram
+  clients {
+    bigint id PK
+    bigint tg_user_id UK
+    bigint tg_chat_id
+    varchar username
+    varchar first_name
+    varchar timezone
+    boolean is_bot_blocked
+    datetime created_at
+    datetime updated_at
+  }
+  channels {
+    bigint id PK
+    bigint created_by_client_id FK
+    bigint tg_channel_id UK
+    varchar username
+    varchar title
+    enum status
+    datetime rights_checked_at
+    int posts_count
+    datetime created_at
+    datetime updated_at
+  }
+  client_preferences {
+    bigint client_id PK, FK
+    bigint active_channel_id FK
+  }
+  channel_members {
+    bigint id PK
+    bigint channel_id FK
+    bigint client_id FK
+    enum role
+    boolean notify_approvals
+    boolean notify_publications
+    bigint invited_by FK
+    datetime created_at
+  }
+  channel_invites {
+    bigint id PK
+    bigint channel_id FK
+    varchar token UK
+    bigint created_by FK
+    datetime expires_at
+    smallint max_uses
+    smallint used_count
+    datetime revoked_at
+  }
+  channel_settings {
+    bigint channel_id PK, FK
+    enum mode
+    int collect_interval_sec
+    int generate_interval_sec
+    tinyint generate_batch_size
+    boolean quiet_enabled
+    time quiet_from
+    time quiet_to
+    boolean sleep_enabled
+    boolean show_source_links
+    bigint style_block_id FK
+    bigint persona_block_id FK
+    bigint emotion_block_id FK
+    tinyint drafts_limit
+    boolean notify_publications
+    enum post_length
+    smallint post_length_custom
+    datetime created_at
+    datetime updated_at
+  }
+  prompt_blocks {
+    bigint id PK
+    enum kind
+    varchar code UK
+    varchar title
+    text body
+    boolean is_system
+    bigint channel_id FK
+    bigint created_by_client_id FK
+    smallint sort_order
+    int version
+    boolean is_active
+    datetime created_at
+    datetime updated_at
+  }
+  topics {
+    int id PK
+    varchar code UK
+    varchar name_ru
+    enum section
+    smallint sort_order
+    boolean is_active
+    datetime last_collected_at
+    datetime last_grouped_at
+  }
+  channel_topics {
+    bigint channel_id PK, FK
+    int topic_id PK, FK
+  }
+  sources {
+    tinyint id PK
+    varchar code UK
+    varchar display_name
+    enum kind
+    boolean is_enabled
+  }
+  source_topic_rubrics {
+    bigint id PK
+    tinyint source_id FK
+    int topic_id FK
+    varchar rubric_code
+    boolean is_active
+    datetime created_at
+    datetime updated_at
+  }
+  jobs {
+    bigint id PK
+    bigint channel_id FK, UK
+    enum status
+    datetime next_run_at
+    datetime last_run_at
+    tinyint consecutive_failures
+    varchar last_error
+    datetime error_notified_at
+    datetime created_at
+    datetime updated_at
+  }
+  news_items {
+    bigint id PK
+    tinyint source_id FK
+    int topic_id FK
+    varchar external_id
+    char dedup_hash
+    varchar url
+    varchar title
+    varchar snippet
+    text body
+    varchar image_url
+    json image_urls
+    datetime published_at
+    datetime fetched_at
+    datetime expires_at
+    enum status
+    bigint grouped_news_id FK
+  }
+  news_seen {
+    bigint id PK
+    tinyint source_id FK
+    int topic_id FK
+    varchar external_id
+    char dedup_hash
+    datetime first_seen_at
+    datetime last_seen_at
+    datetime expires_at
+  }
+  image_cache {
+    bigint id PK
+    char url_hash UK
+    varchar url
+    varchar tg_file_id
+    datetime created_at
+    datetime updated_at
+  }
+  grouped_news {
+    bigint id PK
+    int topic_id FK
+    char fingerprint UK
+    varchar title
+    enum status
+    datetime created_at
+    datetime expires_at
+  }
+  grouped_news_sources {
+    bigint id PK
+    bigint grouped_news_id FK
+    bigint news_item_id FK
+    tinyint source_id FK
+    varchar source_name
+    varchar title
+    text body
+    json image_urls
+    varchar url
+    datetime published_at
+    tinyint position
+    datetime created_at
+  }
+  grouped_news_buffer {
+    bigint id PK
+    bigint origin_grouped_news_id UK
+    int topic_id FK
+    varchar title
+    json sources
+    json image_urls
+    json channel_ids
+    json channel_reasons
+    enum reason
+    enum status
+    datetime created_at
+    datetime buffered_at
+    datetime expires_at
+    datetime consumed_at
+  }
+  drafts {
+    bigint id PK
+    bigint channel_id FK
+    bigint grouped_news_id FK
+    int version
+    text text
+    json source_links
+    json generation_meta
+    varchar image_url
+    json image_urls
+    varchar image_file_id
+    json image_file_ids
+    enum status
+    bigint created_by_client_id FK
+    bigint decided_by_client_id FK
+    enum source
+    datetime decided_at
+    datetime created_at
+    datetime updated_at
+  }
+  grouped_news_consumption {
+    bigint id PK
+    bigint channel_id FK
+    bigint grouped_news_id FK
+    bigint draft_id FK
+    enum kind
+    datetime consumed_at
+  }
+  draft_previews {
+    bigint id PK
+    bigint draft_id FK
+    bigint client_id FK
+    bigint chat_id
+    bigint message_id
+    boolean is_current
+  }
+  publications {
+    bigint id PK
+    bigint draft_id FK, UK
+    bigint channel_id FK
+    enum status
+    bigint tg_message_id
+    datetime published_at
+    varchar error
+    datetime created_at
+    datetime updated_at
+  }
+  notification_log {
+    bigint id PK
+    bigint client_id FK
+    bigint channel_id FK
+    enum kind
+    json payload
+    datetime created_at
+  }
+
+  clients o|--o{ channels : created_by_audit_only
+  clients ||--o| client_preferences : preferences
+  channels o|--o{ client_preferences : active_channel
+  clients ||--o{ channel_members : member
+  channels ||--o{ channel_members : members
+  clients o|--o{ channel_members : invited_by
+  channels ||--o{ channel_invites : invites
+  clients ||--o{ channel_invites : created_by
+  channels ||--|| channel_settings : settings
+  channels o|--o{ prompt_blocks : custom_blocks
+  clients o|--o{ prompt_blocks : prompt_author
+  prompt_blocks o|--o{ channel_settings : style_block
+  prompt_blocks o|--o{ channel_settings : persona_block
+  prompt_blocks o|--o{ channel_settings : emotion_block
+  channels ||--o| jobs : generation_job
+  channels ||--o{ channel_topics : selected_topics
+  topics ||--o{ channel_topics : subscriptions
+  sources ||--o{ source_topic_rubrics : source_mappings
+  topics ||--o{ source_topic_rubrics : topic_mappings
+  sources ||--o{ news_items : provides
+  topics ||--o{ news_items : topic
+  sources ||--o{ news_seen : dedup_source
+  topics ||--o{ news_seen : dedup_topic
+  topics ||--o{ grouped_news : grouped_topic
+  grouped_news o|--o{ news_items : grouped_news_id
+  grouped_news ||--o{ grouped_news_sources : source_snapshots
+  news_items o|--o{ grouped_news_sources : source_item
+  sources o|--o{ grouped_news_sources : source
+  topics ||--o{ grouped_news_buffer : buffer_topic
+  channels ||--o{ drafts : channel_drafts
+  grouped_news o|--o{ drafts : event
+  clients o|--o{ drafts : created_by
+  clients o|--o{ drafts : decided_by
+  channels ||--o{ grouped_news_consumption : consumed_for_channel
+  grouped_news ||--o{ grouped_news_consumption : consumed_event
+  drafts o|--o{ grouped_news_consumption : resulting_draft
+  drafts ||--o{ draft_previews : preview_messages
+  clients ||--o{ draft_previews : preview_recipient
+  drafts o|--o| publications : publication
+  channels ||--o{ publications : channel_publications
+  clients ||--o{ notification_log : notification_recipient
+  channels o|--o{ notification_log : notification_channel
+
+%% OWNER AND ACCESS
+%% The owner is channel_members.role='owner'. created_by_client_id is audit only.
+%% A removed/deleted channel has no channel_members; an active channel has one owner.
+%% One invite defaults to max_uses=1 and expires after 24 hours.
+
+%% SETTINGS AND GENERATION
+%% collect/generate intervals: 120..86400 seconds; batch: 1..10.
+%% quiet_from and quiet_to are both NULL or both set. Quiet hours use owner timezone.
+%% post_length presets: short=400, medium=800, long=1000; custom is 200..4000 in UI.
+%% notify_publications in channel_settings is the default for new members.
+%% Personal notification flags are in channel_members.
+%% One jobs row per channel; Worker selects scheduled jobs due now.
+
+%% NEWS AND GROUPING
+%% news_items and news_seen use unique (source_id, external_id, topic_id).
+%% news_seen TTL=72h; news_items TTL=72h. image_cache URL hash TTL=7 days.
+%% After grouping, source snapshots are copied then original news_items are deleted.
+%% grouped_news TTL=2h; fingerprint is SHA-256(topic + sorted item IDs).
+%% grouped_news_sources is a snapshot and survives deletion of source news_items.
+%% grouped_news_buffer.origin_grouped_news_id intentionally has no FK.
+%% Buffer is an archive (TTL=6h), not a replay queue; no current consumer reads it.
+%% grouped_news_consumption prevents offering one event to one channel more than once.
+
+%% DRAFTS AND PUBLICATIONS
+%% Draft states: pending -> approved/rejected -> published/expired.
+%% Approve/Reject/Edit use CAS on status='pending'. Unique (channel_id, grouped_news_id)
+%% prevents a second draft for the same event/channel; pending count is limited by drafts_limit.
+%% At most one preview per draft/client. Edits/stylize close old previews and send replacements.
+%% publications.status='sending' is persisted before Telegram send; stale sending >15m becomes failed.
+%% notification_log covers access loss, channel removal, generation errors, reactivation,
+%% successful and stale publication, and system notices; retention=5 days.

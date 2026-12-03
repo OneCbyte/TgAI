@@ -1,0 +1,191 @@
+sequenceDiagram
+autonumber
+actor U as Пользователь
+actor O as Оператор
+participant TG as Telegram Bot API
+participant B as TG-бот
+participant R as Redis / ARQ
+participant W as Worker
+participant DB as MySQL
+participant P as Lenta / РБК
+participant DS as DeepSeek
+participant CLI as notify.py / CLI
+
+rect rgb(235,245,255)
+  Note over O,DB: 1. Запуск и защита runtime
+  O->>B: запуск run_bot.sh
+  B->>TG: getMe + runtime identity (bot, DB, Redis DB)
+  B->>R: получить lock:bot:polling
+  alt lock не получен или identity неверна
+    B-->>O: отказ стартовать polling
+  else lock получен
+    B->>TG: deleteWebhook, list_owner_chat_ids, start_polling
+    B->>TG: уведомления о запуске оператору и владельцам
+  end
+  O->>W: запуск run_worker.sh
+  W->>TG: getMe + runtime identity
+  W->>DB: backfill_jobs для active каналов
+  W->>R: ARQ worker start
+end
+
+rect rgb(245,240,255)
+  Note over U,DB: 2. Канал, роли и настройки
+  U->>B: /start
+  B->>DB: UPSERT client, resolve_active_channel
+  B-->>U: главное меню
+  U->>B: /connect + username
+  B->>TG: getChat + getChatMember(bot и user)
+  alt бот без can_post_messages или пользователь не admin
+    B-->>U: отказ подключать канал
+  else проверки Telegram пройдены
+    B->>DB: bind_channel, add_member(owner), settings, active channel, job
+    B-->>U: канал подключён, выбрать рубрики
+    U->>B: темы + Готово
+    B->>DB: channel_topics, reschedule job
+  end
+  U->>B: /settings, /style, /persona, /emotions
+  B->>DB: проверка owner, сохранение расписания, quiet, mode, длины, links и prompts
+  Note right of DB: Owner только из channel_members.role=owner.<br/>created_by_client_id — аудит, не права.
+  U->>B: /invite
+  B->>DB: owner-only invite (24h, max_uses=1)
+  B-->>U: deep-link /start inv_TOKEN
+  U->>B: админ открывает deep-link
+  B->>DB: consume_invite, add_member(admin, invited_by)
+  B-->>U: админ подключён
+end
+
+rect rgb(235,255,235)
+  Note over R,DB: 3. Сбор, дедупликация и группировка
+  loop Collector cron каждые 30 сек
+    R->>W: tick_collector
+    W->>DB: get_ripe_topics по min collect interval active channels
+    loop каждый topic под Redis topic lock
+      W->>DB: list active source/rubric mappings
+      W->>P: запрос новостей (Lenta или РБК)
+      P-->>W: новости и тексты статей
+      W->>DB: upsert news_seen + news_items
+      Note right of DB: Дедуп (source_id, external_id, topic_id), TTL 72h.
+      W->>DB: проверить awake active channels и last_grouped_at
+      alt есть awake channel или прошло 1ч
+        W->>DB: получить до 60 new items и до 20 свежих групп
+        W->>DS: JSON-группировка по заголовкам
+        DS-->>W: groups[]
+        W->>W: валидировать IDs, покрытие, повторения и поля
+        alt ответ невалидный или LLM/DB error
+          W->>DB: rollback, news_items остаются new
+        else ответ валиден
+          W->>DB: insert/reuse grouped_news (TTL 2h)
+          W->>DB: copy source snapshots to grouped_news_sources
+          W->>DB: delete grouped news_items, update last_grouped_at
+        end
+      else все каналы спят и группировка была <1h назад
+        W->>W: sleep throttle, пропустить группировку
+      end
+    end
+  end
+end
+
+rect rgb(255,248,225)
+  Note over R,DB: 4. Генерация, черновик и согласование
+  loop Generator cron каждые 30 сек
+    R->>W: tick_generator
+    W->>DB: получить active due channels без sleep
+    loop канал под channel lock
+      W->>DB: проверить quiet hours, pending limit, settings, fresh groups FIFO
+      alt sleep/quiet/pending limit/no groups
+        W->>DB: reschedule или пропустить
+      else выбраны группы
+        W->>DB: все grouped_news_sources + prompt selection
+        W->>DS: сгенерировать текст по группе и всем источникам
+        DS-->>W: plain text
+        W->>W: очистить и trim по max_chars, source_links snapshot
+        W->>DB: create_draft(pending) + consumption(kind=draft)
+        alt mode=auto
+          W->>DB: draft.status=approved
+          W->>R: enqueue publish_draft
+        else mode=manual
+          W->>TG: превью участникам notify_approvals=1
+          TG-->>W: message_id
+          W->>DB: upsert draft_previews
+          TG-->>U: кнопки Approve / Reject / Edit
+          U->>B: выбрать решение
+          B->>DB: require_role(owner/admin), CAS по status=pending
+          alt Approve
+            B->>R: enqueue publish_draft
+            B->>TG: удалить превью
+          else Reject
+            B->>TG: удалить превью
+          else Edit
+            B->>DB: update_draft_cas, version += 1
+            B->>TG: закрыть старые, отправить новые previews
+          end
+        end
+      end
+    end
+  end
+end
+
+rect rgb(255,240,235)
+  Note over U,DB: 5. Ручной пост и стилизация
+  U->>B: /new_post
+  B->>DB: require_role(owner/admin), channel active, pending limit
+  B-->>U: FSM собирает текст/фото
+  U->>B: контент + Готово
+  B->>DB: create_draft(source=manual, pending)
+  B->>TG: fanout previews, сохранять draft_previews
+  opt нажата кнопка Stylize у manual pending draft
+    U->>B: draft:stylize
+    B->>DB: связать тот же draft с manual grouped_news/source
+    B->>DS: generate_post_from_group (всегда DeepSeek)
+    DS-->>B: новый текст
+    B->>DB: update_draft_cas, version += 1, сохранить meta
+    B->>TG: закрыть старые previews и разослать новые
+  end
+end
+
+rect rgb(255,235,235)
+  Note over R,DB: 6. Публикация и восстановление
+  R->>W: publish_draft(draft_id)
+  W->>DB: проверить approved, active channel, идемпотентность
+  W->>DB: создать publication(status=sending)
+  W->>W: render HTML + source_links, image cache lookup
+  W->>TG: sendMessage / sendPhoto / sendMediaGroup
+  alt успех
+    TG-->>W: message_id
+    W->>DB: publication=sent, draft=published, posts_count++, log
+    W->>TG: уведомить участников notify_publications=1
+  else ошибка доступа 400/403
+    W->>DB: publication=failed, channel=deleted/paused_no_rights, job=paused
+    W->>TG: владельцу уведомление о потере доступа
+  else прочая ошибка
+    W->>DB: publication=failed, сохранить error
+  end
+  loop stale recovery каждые 5 минут
+    R->>W: recover_stale_publications
+    W->>DB: sending старше 15 минут → failed, log publish_stale
+    W->>TG: владельцу сообщение + retry button
+  end
+end
+
+rect rgb(240,245,255)
+  Note over U,DB: 7. Сон, потеря прав, отвязка, retention и рассылка
+  U->>B: /sleep
+  B->>DB: toggle sleep_enabled, при пробуждении job.next_run_at=now
+  Note right of W: Сбор продолжается, генерация в sleep/quiet пропускается.<br/>Ручной /new_post и force generate_now доступны.
+  TG->>B: my_chat_member restricted / left / kicked
+  B->>DB: paused_no_rights / removed, job paused, log
+  B->>TG: owner уведомление + recheck
+  U->>B: Перепроверить
+  B->>TG: getChatMember(bot)
+  B->>DB: при успехе active, job scheduled now, log reactivated
+  U->>B: /unlink + подтвердить username
+  B->>DB: owner detach → removed, expire drafts, revoke invites, delete members<br/>admin unlink → remove only own membership
+  loop cleanup_ttl ежечасно и cleanup_drafts каждые 15 мин
+    R->>W: очистка TTL
+    W->>DB: expired groups → archive buffer if channels missing, cleanup old items/drafts/log/cache
+  end
+  O->>B: notify.py --dry-run, затем --yes для рассылки
+  B->>DB: найти reachable clients, отправить и логировать system_notice
+end
+
+Note over W,DB: Buffer TTL=6h и только архивируется, replay consumer отсутствует.<br/>news_items/news_seen TTL=72h, grouped_news=2h, drafts: 3h, published drafts: 1h.
