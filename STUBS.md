@@ -2,12 +2,13 @@
 
 | Файл | Роль | Чем заменяет | Кто |
 |---|---|---|---|
-| `parsers/lenta.py` | production-парсер Lenta (async aiohttp, `type=1`, ретраи, пагинация) | — | Роман |
+| `parsers/lenta.py` | production-парсер Lenta.ru (async aiohttp, `type=1`, ретраи, пагинация) | — | Роман |
+| `parsers/rbc.py` | production-парсер РБК (поиск и обогащение текстом статьи) | — | Роман |
 | `parsers/fallback_lenta_legacy.py` | fallback-заглушка (бывший `lenta_dev.py`) | `parsers/lenta.py` | Миша |
 | `parsers/legacy_LentaRu.py` | исходный legacy-парсер (requests/pandas, не подключается) | — | Роман |
-| `split/dev.py` | `DevSplit`: fallback «одна новость — одна `grouped_news`» | `split/grouping.py` | Роман |
+| `split/dev.py` | Базовый сборщик; упрощённый cluster «одна новость — одна группа» не используется production Worker | `split/grouping.py` переопределяет cluster | Роман |
 | `split/grouping.py` | production-группировка по заголовку/snippet, полная и инкрементальная | — | Роман |
-| `llm/mock.py` | `MockLLMClient` для `USE_STUBS=1` | `llm/deepseek.py` | Роман |
+| `tests/fakes.py` | `MockLLMClient` для тестов; runtime-переключателя на mock нет | `llm/deepseek.py` в production | Роман |
 | `llm/deepseek.py` | клиент DeepSeek: JSON mode, ретраи 429/5xx, 402 | circuit breaker — следующий этап | Роман |
 | `prompts/generate_post_v1.yaml` | боевой промпт генерации по группе и источникам | — | Александр |
 | `prompts/generate_post_v0.yaml` | старый промпт для обратной совместимости | v1 | Александр |

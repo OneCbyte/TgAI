@@ -1,17 +1,22 @@
-# Реестр ключей Redis
+# Реестр Redis-ключей
 
-Единый источник имён — `redis_keys.py` (константы и функции). Ключи, которых нет
-в этом модуле, использовать нельзя.
+Здесь перечислены ключи, которыми приложение управляет напрямую. Имена
+`lock:channel` и `lock:topic` объявлены в `redis_keys.py`. Polling lock
+объявлен отдельно в `bot/polling_lock.py`.
 
-| Ключ | Тип | Назначение | Владелец | Статус |
+| Ключ | Тип | TTL / обновление | Назначение | Реализация |
 |---|---|---|---|---|
-| `lock:channel:{channel_id}` | string, TTL 120s | redis-lock цикла генерации на канал | Роман | планируется (Фаза 2) |
-| `fetch:{source}:{topic}` | string, TTL = floor источника | пол частоты парсинга | Миша | планируется (парсеры) |
-| `ds:breaker` | string, TTL 900s | circuit breaker DeepSeek (402) | Миша | планируется (LLM-транспорт) |
-| `fsm:*` | hash | aiogram FSM (черновики) | Роман | используется ботом |
+| `lock:channel:{channel_id}` | string | 300 сек у Worker; 60 сек при `/clear_queue`, lease продлевается во время выполнения | Не допустить параллельной генерации/очистки очереди одного канала | `redis_keys.py`, `redis_lock.py`, `worker/generation.py`, `bot/handlers_queue.py` |
+| `lock:topic:{topic_code}` | string | 600 сек, lease продлевается во время выполнения | Не допустить параллельного сбора и группировки одного топика | `redis_keys.py`, `redis_lock.py`, `worker/main.py` |
+| `lock:bot:polling` | string | 60 сек, продление каждые 20 сек | Не допустить одновременный polling нескольких экземпляров бота | `bot/polling_lock.py` |
 
-Формат ключей:
+ARQ управляет собственными ключами очереди и расписания; aiogram `RedisStorage`
+управляет ключами FSM. Эти пространства имён принадлежат библиотекам и не
+являются ключами прикладного реестра `redis_keys.py`.
 
-- `channel_lock(123)` → `lock:channel:123`
-- `source_fetch_floor("lenta", "russia")` → `fetch:lenta:russia`
-- `fsm_key(chat_id, user_id)` → `fsm:<chat_id>:<user_id>`
+В текущем runtime нет прикладных ключей `fetch:{source}:{topic}` или
+`ds:breaker`; circuit breaker для DeepSeek не реализован.
+
+Dev и production используют отдельные Redis DB: проверяйте `REDIS_URL` и
+`EXPECTED_REDIS_DB` по шаблону `.env.example`. Production guard завершает запуск,
+если номер базы не совпадает с ожидаемым.

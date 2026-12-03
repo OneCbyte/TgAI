@@ -1,25 +1,32 @@
 # NewsShifter
 
-NewsShifter — прототип Telegram-ассистента для новостных каналов. Он собирает новости Lenta.ru по внутренним топикам, группирует одинаковые события, готовит посты с учётом настроек канала и публикует их вручную после согласования или автоматически.
+NewsShifter — Telegram-ассистент для новостных каналов. Он собирает новости Lenta.ru и РБК по внутренним темам, группирует одинаковые события, готовит посты с учётом настроек канала и публикует их вручную после согласования или автоматически.
 
-> **Текущее состояние:** реализованы мультиканальность (`owner`/`admin`, инвайты), настройки каналов, персональные уведомления, ручное согласование, контент-настройки (`/length`, `/style`, `/emotions`), публикация с ретраями и кэшем `tg_file_id`, Redis-lock, тихие часы, инциденты и уведомление о запуске. Схема переведена на `grouped_news` + `grouped_news_sources`; Lenta-парсер сохраняет `body` и `snippet`. Реализованы группировка по заголовку (`split/grouping.py`), DeepSeek-клиент, генератор по одной группе со всеми источниками, ссылки на источники, режим сна `/sleep` и пакетная генерация до 5 черновиков за цикл в manual-режиме (FIFO, интервал генерации — от 2 минут до 24 часов). System prompt собирается из блоков `prompt_blocks`: стиль, персона и эмоции; есть `/persona`, кастомные блоки и предпросмотр промпта. При `USE_STUBS=1` используются `DevSplit` и `MockLLMClient`.
+> **Текущее состояние:** реализованы роли `owner`/`admin`, приглашения, настройки каналов, персональные уведомления, ручное согласование, контент-настройки, ручные посты и стилизация, автоматическая публикация, retries и image cache. Подключены парсеры Lenta.ru и РБК; production Worker использует `GroupingSplitter` и отдельные DeepSeek-клиенты для группировки и генерации. После группировки исходные `news_items` удаляются, снимки источников остаются в `grouped_news_sources`. Worker работает через ARQ, bot и worker имеют runtime guard; polling защищён Redis-lock. Локальный dev-stack поднимает только MySQL/Redis, а `docker-compose.prod.yml` — bot, worker и инфраструктуру в контейнерах. Подробные схемы: Mermaid-сводки в [`uml_diagrams/mermaid/`](uml_diagrams/mermaid/README.md), PlantUML-исходники и технический стек — в [`uml_diagrams/`](uml_diagrams/README.md).
 
-Целевой процесс, схема БД и сценарии — в `uml_diagrams/`. Руководство пользователя — [`user_readme.md`](user_readme.md). Следующие задачи — [`TASKS.md`](TASKS.md).
+Архитектура и сценарии:
+- Сводные Mermaid-диаграммы — [`uml_diagrams/mermaid/`](uml_diagrams/mermaid/README.md): единые C4, ERD и sequence.
+- PlantUML-исходники и технические схемы — [`uml_diagrams/`](uml_diagrams/README.md).
+- Руководство пользователя — [`user_readme.md`](user_readme.md); локальный и production-запуск — [`deploy_readme.md`](deploy_readme.md).
+- Следующие задачи — [`TASKS.md`](TASKS.md).
 
 ## Архитектура
 
 ```text
-Telegram ──> bot/ (aiogram) ──> MySQL
-                                 ▲
-Lenta.ru ──> parsers/lenta.py ──> split/dev.py (fallback)
-                                      ▲
-                         worker/ (ARQ) ── Redis
+Telegram ──> bot/ (aiogram) ───────────────> MySQL
+                  │                               ▲
+                  └── Redis (FSM / ARQ enqueue)   │
+                                                  │
+Lenta.ru + РБК ──> parsers/registry.py ──> worker/ (ARQ)
+DeepSeek ────────────────────────────────────────┘
+
+worker/ ── Redis (ARQ / locks) ──> Telegram Bot API
 ```
 
-- **Бот** и **ARQ-воркер** запускаются локально в conda-окружении.
-- `docker-compose.yml` поднимает только MySQL 8 и Redis 7; бот и воркер в контейнеры не упакованы.
+- Dev-режим: `docker-compose.yml` поднимает MySQL 8 и Redis 7; bot и worker запускаются из conda.
+- Containerized production stack: `docker-compose.prod.yml` поднимает bot, worker, MySQL и Redis. На текущем этапе его можно запускать на ПК; перенос на VPS отложен. Команды — в [`deploy_readme.md`](deploy_readme.md).
 - MySQL хранит клиентов, каналы, настройки, темы, источники, сырые новости, сгруппированные новости, источники групп, черновики, публикации и задания.
-- Redis используется ARQ (очередь/расписание), aiogram FSM и redis-lock. Имена ключей — `redis_keys.py`, реестр — `docs/REDIS_KEYS.md`.
+- Redis используется ARQ (очередь задач), aiogram FSM, topic/channel locks и отдельный polling lock. Реестр прикладных ключей — `redis_keys.py` и `docs/REDIS_KEYS.md`.
 - `contracts/` содержит общие модели данных и протоколы для бота, парсеров, Split и LLM.
 
 ### Модель новостей
@@ -37,7 +44,7 @@ publications            — результат публикации
 ```
 
 - `news_items.body` — полный текст источника.
-- `news_items.snippet` — короткий лид/подзаголовок из Lenta, до 1000 символов.
+- `news_items.snippet` — короткий лид/подзаголовок от источника, до 1000 символов.
 - `grouped_news.title` — общий заголовок группы.
 - `grouped_news_sources` содержит копии `title`/`body`/`url` источников, чтобы группа была самодостаточной для генератора.
 - Отдельный список фактов и таблица мнений в MVP не используются: splitter только группирует новости.
@@ -66,18 +73,17 @@ publications            — результат публикации
 
 ### Новости и топики
 
-- `parsers/lenta.py`: production-парсер Lenta (`LentaParser`): async `aiohttp`, `type=1` (только новости), таймаут 15 с, 3 ретрая с backoff, пагинация. В `news_items` сохраняются `title`, `snippet`, `body`, `url`, изображения и дата публикации. Если поисковый API не отдал `text`, парсер дозагружает страницу статьи и извлекает абзацы `topic-body__content-text`.
-- `parsers/legacy_LentaRu.py` — исходный legacy-парсер, не импортируется; `parsers/fallback_lenta_legacy.py` — fallback-заглушка.
-- Топики кросс-источниковые: `topics` (канонические) + `source_topic_rubrics` (`source_id`, `topic_id`, `rubric_code`). Управление — функции `db.repos.create_topic`/`upsert_source_topic`/`remove_source_topic`/`list_topic_sources`/`list_source_topics`/`get_topic_rubrics`; алиасы `economy→economics`, `tech→science`, `security→forces`.
-- `split/dev.py`: fallback-сбор через `LentaParser` по маппингам `source_topic_rubrics` и **наивная группировка — одна новость на одну `grouped_news`**. При создании группы копирует источник в `grouped_news_sources`.
-- `split/grouping.py`: production-группировка по заголовку и `snippet` через DeepSeek; полная и инкрементальная (заголовки свежих групп за 2 часа, `existing_grouped_news_id`). System prompt — `prompts/grouping_v1.yaml`. Факты и мнения не выделяются. После успешной группировки исходные `news_items` удаляются, а `news_seen` хранит 72-часовую защиту от повторной вставки.
+- `parsers/registry.py` подключает `LentaParser` и `RbcParser`. Оба парсера собирают новости по активным маппингам `source_topic_rubrics`; статьи обогащаются текстом, ссылкой и изображениями, когда источник это предоставляет.
+- Топики кросс-источниковые: `topics` + `source_topic_rubrics` (`source_id`, `topic_id`, `rubric_code`). Seed содержит 10 маппингов Lenta и 5 RBC; алиасы `economy→economics`, `tech→science`, `security→forces`.
+- `split/grouping.py`: production Worker всегда использует `GroupingSplitter`, который наследует общий сбор из `DevSplit` и реализует группировку по заголовкам через DeepSeek. Вход — до 60 новых новостей и до 20 недавних групп; после успешной группировки снимки источников сохраняются в `grouped_news_sources`, затем исходные `news_items` удаляются. `news_seen` предотвращает повторный сбор в течение 72 часов.
+- `split/dev.py` также содержит упрощённый алгоритм «одна новость — одна группа»; production Worker его не выбирает как режим переключаемого флага.
 - `llm/deepseek.py`: клиент DeepSeek с JSON mode, ретраями 429/5xx и отдельной обработкой 402.
 
 ### Генерация
 
-- `worker/generation.py` выбирает `grouped_news` для канала в порядке FIFO, загружает все её `grouped_news_sources` и передаёт в генератор `topic`, `grouped_news.title`, `source_title` и полный `source_text` с лимитами 8 000/32 000 символов. Имя издания и URL в промпт не передаются — они нужны только для ссылки-подписи. В manual-режиме за цикл обрабатывается до `generate_batch_size` групп (по умолчанию 5), в auto — одна.
+- `worker/generation.py` выбирает `grouped_news` для канала в порядке FIFO, загружает все её `grouped_news_sources` и передаёт в генератор `topic`, `grouped_news.title`, заголовки и тексты источников с лимитами 8 000 на один источник и 32 000 UTF-16 units суммарно. Имя издания и URL в промпт не передаются — они нужны только для ссылки-подписи. В manual-режиме за цикл обрабатывается до `generate_batch_size` групп (по умолчанию 5), в auto — одна.
 - `gen/generate.py`: `generate_post_from_group()` собирает промпт по всем источникам группы; `prompts/base_prompt.txt` задаёт system-текст, `prompts/generate_post_v1.yaml` — user-шаблон, а `prompts/Style|Persona|Emotion` — системные блоки.
-- Генерация использует настройки `/length`, `/style`, `/emotions`; при `USE_STUBS=1` работает `MockLLMClient`, при `USE_STUBS=0` — DeepSeek.
+- Генерация использует настройки `/length`, `/style`, `/persona`, `/emotions` и DeepSeek. Для генерации доступны отдельные `DEEPSEEK_GENERATOR_*` и `DEEPSEEK_GROUPER_*` параметры; общий legacy `DEEPSEEK_API_KEY` остаётся fallback. `MockLLMClient` используется тестами, не runtime-переключателем.
 
 ### Ссылки на источники и режим сна
 
@@ -85,12 +91,12 @@ publications            — результат публикации
 - Внизу поста и в превью: один источник — кликабельная ссылка, несколько — первый источник + `и ещё N`. Сырой URL и разделитель `— URL` не выводятся.
 - Автоматический link preview Telegram для постов и превью отключён: ссылка остаётся кликабельной, но карточка источника под постом не появляется.
 - `drafts.source_links` хранит снимок источников; выключение настройки не убирает ссылки из уже созданных черновиков.
-- `/sleep` ставит канал на паузу автогенерации; сбор новостей продолжается, а группировка во сне выполняется не чаще раза в час, чтобы наполнять буфер для summarize.
+- `/sleep` ставит канал на паузу автогенерации; сбор новостей продолжается. Если все каналы темы спят, группировка ограничивается одним циклом в час. Просроченные необработанные группы могут попасть в `grouped_news_buffer` как архив; в текущем коде этот архив не возвращается в генерацию.
 - `/new_post` и ручное согласование работают в режиме сна.
 
 ### Схема БД
 
-- `db/models.py`, `db/repos.py`: SQLAlchemy-модели **ERD v4.0 + prompt_blocks (25 таблиц)**.
+- `db/models.py`, `db/repos*.py`: SQLAlchemy-модели текущей схемы из 23 таблиц; единая Mermaid ERD — `uml_diagrams/mermaid/erd.mmd`.
 - Ключевые таблицы: `news_items`, `news_seen`, `grouped_news`, `grouped_news_sources`, `grouped_news_buffer`, `grouped_news_consumption`, `drafts`, `publications`.
 - `grouped_news` содержит `title`, `fingerprint`, `status`, TTL 2 часа.
 - `grouped_news_sources` содержит копии `title`/`body`/`url`/`image_urls` источников.
@@ -100,7 +106,7 @@ publications            — результат публикации
 - `notification_log` удаляется через 5 дней, `image_cache` — через 7 дней.
 - `channel_settings` содержит `sleep_enabled`, `show_source_links`, `collect_interval_sec`/`generate_interval_sec` (120–86400 секунд), `generate_batch_size` и выбранные `style_block_id`/`persona_block_id`/`emotion_block_id`.
 - `prompt_blocks` хранит системные и кастомные блоки промпта; `drafts.source_links` — JSON-снимок ссылок, `drafts.generation_meta` — коды/версии блоков, модель и `max_chars`.
-- Текущая миграция: `b8d4e6f2a1c3`.
+- Текущая голова Alembic: `c4d5e6f7a8b9`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
 ### Надёжность и сервисные события
@@ -117,8 +123,8 @@ publications            — результат публикации
 
 ## Ограничения прототипа
 
-- `USE_STUBS=1` включает fallback `DevSplit` (одна новость = одна группа) и `MockLLMClient`.
-- Для `USE_STUBS=0` нужен `DEEPSEEK_API_KEY`; без ключа запросы к DeepSeek завершатся ошибкой.
+- Production Worker использует DeepSeek; задайте `DEEPSEEK_GROUPER_API_KEY` и `DEEPSEEK_GENERATOR_API_KEY` (либо общий legacy `DEEPSEEK_API_KEY`). Без ключей группировка и генерация завершатся ошибкой.
+- `MockLLMClient` — тестовая подмена; `DevSplit.cluster()` — упрощённая реализация группировки, не выбираемая production Worker.
 - «Силовые структуры» (`forces`) пока без источника: в Lenta `bloc` 1–9 его нет, поэтому топик скрыт из picker'а (алиас `security` сохранён для совместимости подписок).
 - У пользователя может быть несколько доступных каналов. Активный канал хранится в `client_preferences.active_channel_id`; если доступ к нему потерян, бот выбирает другой доступный канал. `/list` позволяет переключить активный канал, остальные команды канального управления работают с ним.
 - Членство и роль хранятся в `channel_members` (`owner`/`admin`). Ссылки-приглашения одноразовые и ограничены по времени. `notify_approvals` и `notify_publications` — личные флаги каждого участника; `channel_settings.notify_publications` задаёт только начальное значение для новых участников.
@@ -130,10 +136,10 @@ publications            — результат публикации
 | `bot/` | Точка входа Telegram-бота (`python -m bot.main`) и уведомление о запуске. |
 | `worker/` | ARQ-воркер и cron-задачи. |
 | `db/` | Declarative base, модели, async engine/session factory и репозитории. |
-| `redis_keys.py` | Реестр имён Redis-ключей (lock, fetch, breaker, fsm). |
+| `redis_keys.py` | Имена topic/channel locks; polling lock задан в `bot/polling_lock.py`. |
 | `notifications.py` | Уведомления чата и оператора. |
 | `contracts/` | Контракт новости, ответ Split и протоколы `LLMClient`/`Split`/`NewsParser`. |
-| `parsers/` | `lenta.py` — production Lenta; `legacy_LentaRu.py`/`fallback_lenta_legacy.py` — legacy/fallback; `registry.py` — реестр парсеров. |
+| `parsers/` | `lenta.py` и `rbc.py` — подключённые парсеры; `registry.py` — реестр источников. |
 | `split/` | `DevSplit` (fallback), `grouping.py` (production-группировка) и `SplitStub`. |
 | `gen/`, `llm/` | Генерация постов, `MockLLMClient` и `DeepSeekClient`. |
 | `alembic/` | Миграции схемы MySQL. |
@@ -141,9 +147,9 @@ publications            — результат публикации
 | `tests/` | Контрактные и интеграционные тесты; guard на `_test`-БД. |
 | `prompts/` | Шаблоны промптов; реестр заглушек — `STUBS.md`. |
 | `docs/` | Реестр Redis-ключей и правила контрактов. |
-| `uml_diagrams/` | C4, sequence-диаграммы, ERD v4.0 и технический стек. |
+| `uml_diagrams/` | PlantUML-исходники, Mermaid-сводки C4/ERD/sequence и таблица технического стека. |
 
-`db/models.py` описывает 25 таблиц: ERD v4.0 + `prompt_blocks` + retention-таблицы. Основные правила и владельцы временных заглушек перечислены в `STUBS.md`.
+`db/models.py` описывает 23 актуальные таблицы. Mermaid ERD объединена в `uml_diagrams/mermaid/erd.mmd`; C4-обзор и общая sequence-схема — `uml_diagrams/mermaid/c4.mmd` и `sequence.mmd`. Реестр тестовых/legacy заглушек — `STUBS.md`.
 
 ## Требования
 
@@ -184,21 +190,21 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Задайте настоящий токен и при необходимости прокси. Для локальной разработки оставьте `USE_STUBS=1`:
+Задайте настоящий токен и при необходимости прокси. Для локальной разработки используйте `tgai` и Redis DB 0:
 
 ```dotenv
 BOT_TOKEN=ваш_токен
 PROXY_URL=
 MYSQL_DSN=mysql+aiomysql://tgai:tgai@localhost:3306/tgai
 REDIS_URL=redis://localhost:6379/0
-DEEPSEEK_API_KEY=
-USE_STUBS=1
+DEEPSEEK_GROUPER_API_KEY=
+DEEPSEEK_GENERATOR_API_KEY=
 OPERATOR_CHAT_ID=
 ```
 
-`config.py` читает `.env` при создании `settings`. Поэтому `BOT_TOKEN` обязателен не только для бота: команды Alembic и DB-скрипты тоже импортируют настройки. Не коммитьте `.env`; `.env.example` предназначен только для шаблона. `OPERATOR_CHAT_ID` (необязательно) — chat_id оператора для инцидентов и уведомления о запуске. `USE_STUBS=0` включает `DeepSeekClient` и `GroupingSplitter`; для этого нужен `DEEPSEEK_API_KEY`.
+Это только пример переменных, не копируйте реальные секреты в документацию. `BOT_TOKEN` обязателен и для Alembic/DB-скриптов, поскольку они загружают `config.settings`. Не коммитьте `.env`. В актуальном production-пути нет флага `USE_STUBS`: Worker всегда создаёт DeepSeek-клиенты. Общий legacy `DEEPSEEK_API_KEY` остаётся fallback, если role-specific ключи не заданы.
 
-### 3. Запустить MySQL и Redis
+### 3. Запустить dev-инфраструктуру
 
 ```powershell
 docker compose up -d
@@ -207,7 +213,7 @@ docker compose ps
 
 Убедитесь, что оба сервиса healthy. Если `docker` не подключается к `desktop-linux`, сначала запустите Docker Desktop и дождитесь запуска Engine.
 
-`docker-compose.yml` публикует MySQL на `localhost:3306` и Redis на `localhost:6379`. Bot и worker запускаются отдельно в активном conda-окружении.
+`docker-compose.yml` публикует dev MySQL на `127.0.0.1:3306` и Redis на `127.0.0.1:6379`. В этом режиме bot и worker запускаются отдельно в conda. Для запуска всего production Compose stack (bot, worker, MySQL, Redis) см. [`deploy_readme.md`](deploy_readme.md).
 
 ### 4. Применить миграции и заполнить справочники
 
@@ -216,7 +222,7 @@ alembic upgrade head
 python -m scripts.seed_data
 ```
 
-`seed_data` безопасно запускается повторно: источники и темы вставляются через `INSERT IGNORE`, а маппинги `source_topic_rubrics` — через `upsert_source_topic`. После миграций `seed_data` заполняет 9 рубрик Lenta + `all`, алиасы и display_name источников.
+`seed_data` безопасно запускается повторно: создаёт 2 источника (Lenta.ru и РБК), 13 тем и 15 маппингов `source_topic_rubrics` (10 Lenta и 5 РБК), а также системные блоки `prompt_blocks`.
 
 Для тестового активного канала, подписанного на темы `russia` и `economics`:
 
@@ -252,7 +258,7 @@ arq worker.main.WorkerSettings
 - `/connect` — подключить канал и настроить его.
 - `/list` — список каналов и выбор активного.
 - `/settings` — хаб настроек активного канала (доступно владельцу).
-- `/length` — длина поста: короткий (<400), средний (<800), длинный (<1600) или свой размер.
+- `/length` — длина поста: короткий (до 400), средний (до 800), длинный (до 1000) или свой размер.
 - `/style` — оформление: системные блоки, свой блок или предпросмотр своих промптов.
 - `/persona` — стиль речи: системные блоки, свой блок или предпросмотр своих промптов.
 - `/emotions` — эмоциональный тон: системные блоки, свой блок или предпросмотр своих промптов.
@@ -297,7 +303,7 @@ python -m scripts.collect_once russia
 - `python -m scripts.seed_test_channel` — тестовый клиент, канал, настройки и подписки.
 - `python -m scripts.smoke_db` — проверяет upsert клиента, дедупликацию новости и подсчёт по темам; записывает данные в БД.
 - `python -m scripts.dump_fixture` — делает реальный запрос к Lenta и сохраняет JSON в `tests/fixtures/lenta.json`.
-- `parsers/legacy_LentaRu.py` — исходный legacy-парсер (бывший `LentaRu.py`), не импортируется; `parsers/fallback_lenta_legacy.py` — fallback-заглушка.
+- `parsers/registry.py` — активные источники Lenta и РБК; legacy-парсер Lenta не импортируется.
 
 ## Тесты
 
@@ -322,22 +328,14 @@ python -m pytest tests -q
 ## Документация и диаграммы
 
 - Руководство пользователя — [`user_readme.md`](user_readme.md).
+- Локальный dev-запуск и production Compose — [`deploy_readme.md`](deploy_readme.md).
 - Следующие задачи — [`TASKS.md`](TASKS.md).
-- ERD v4.0 — `uml_diagrams/NewsShifter ERD.txt`.
-- C4 context/container — `uml_diagrams/NewsShifter uml c4 context level.txt` и `...container level.txt`.
-- Happy path — `uml_diagrams/NewsShifter Happy path sequence.txt`.
-- Сервисные события — `uml_diagrams/NewsShifter Other cases sequence.txt`.
-- Новые сценарии:
-  - `NewsShifter Grouping full sequence.txt`;
-  - `NewsShifter Grouping incremental sequence.txt`;
-  - `NewsShifter Generator data flow.txt`;
-  - `NewsShifter Source links sequence.txt`;
-  - `NewsShifter Sleep lifecycle.txt`.
+- Mermaid-сводки — [`uml_diagrams/mermaid/README.md`](uml_diagrams/mermaid/README.md): одна C4, одна ERD всех 23 таблиц и одна высокоуровневая sequence-схема.
+- PlantUML-исходники и технический стек — [`uml_diagrams/README.md`](uml_diagrams/README.md).
 - Контракты — `contracts/`, правила — `docs/CONTRACTS.md`.
-- Контракт сплиттера/группировщика — `docs/SPLITTER_CONTRACT.md`, примеры — `docs/examples/grouping/`.
-- Контракт генератора постов — `docs/GENERATOR_CONTRACT.md`, примеры — `docs/examples/generator/`.
-- Заглушки и владельцы — `STUBS.md`.
-- Redis-ключи — `docs/REDIS_KEYS.md`.
+- Контракт группировщика — `docs/SPLITTER_CONTRACT.md`, примеры — `docs/examples/grouping/`.
+- Контракт генератора — `docs/GENERATOR_CONTRACT.md`, примеры — `docs/examples/generator/`.
+- Реестр Redis-ключей — `docs/REDIS_KEYS.md`.
 
 ## Лицензия и статус
 

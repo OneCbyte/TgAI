@@ -88,9 +88,10 @@ created_or_updated = await splitter.cluster("russia")
 Повторно уже обработанная новость не вставляется: её `(source_id, external_id)`
 остаётся в `news_seen` до 72 часов.
 
-При `USE_STUBS=1` `GroupingSplitter` **не используется**: работает `DevSplit`
-по схеме «одна новость = одна группа», без LLM. Этот контракт относится к
-production-режиму `USE_STUBS=0`.
+Production Worker всегда создаёт `GroupingSplitter` и использует DeepSeek для группировки.
+`GroupingSplitter` наследует сбор новостей у `DevSplit` и переопределяет `cluster()`.
+Упрощённый `DevSplit.cluster()` («одна новость = одна группа») остаётся fallback/test
+реализацией, но в production runtime-переключателя на неё нет.
 
 ### LLM-клиент
 
