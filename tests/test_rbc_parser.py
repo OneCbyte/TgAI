@@ -3,7 +3,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from contracts.news import NewsSource
 from parsers.rbc import RbcParser, _parse_article_html
 
 
@@ -134,7 +133,7 @@ async def test_rbc_maps_feed_item_to_news_item(monkeypatch):
 
     assert len(items) == 1
     item = items[0]
-    assert item.source_code is NewsSource.RBC
+    assert item.source_code == "rbc"
     assert item.external_id == "rbc-1"
     assert item.topic_code == "economics"
     assert item.url == "https://www.rbc.ru/finances/2026/12/01/rbc-1"

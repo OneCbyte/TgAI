@@ -7,6 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 
 class NewsSource(str, Enum):
+    """Legacy source codes kept for backward compatibility.
+
+    ``NewsItem.source_code`` is now a free-form string, so new sources do not
+    need to be added to this enum.
+    """
+
     LENTA = "lenta"
     RBC = "rbc"
     TG_PRESET = "tg_preset"
@@ -14,9 +20,9 @@ class NewsSource(str, Enum):
 
 
 class NewsItem(BaseModel):
-    source_code: NewsSource
+    source_code: str
     external_id: str
-    topic_code: str
+    topic_code: str | None = None
     url: str | None = None
     title: str
     snippet: str | None = None
@@ -106,7 +112,7 @@ class NewsItem(BaseModel):
         return self
 
     def dedup_hash(self) -> str:
-        value = f"{self.source_code.value}|{self.external_id}"
+        value = f"{self.source_code}|{self.external_id}"
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 

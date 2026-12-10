@@ -79,12 +79,15 @@ async def _touch_news_seen(
 
 
 async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
-    source_code = item.source_code.value
+    source_code = item.source_code
     source_id = await session.scalar(
         select(m.Source.id).where(m.Source.code == source_code)
     )
     if source_id is None:
         raise ValueError(f"Unknown source code: {source_code}")
+
+    if item.topic_code is None:
+        raise ValueError("topic_code is required until global pool migration")
 
     topic_id = await session.scalar(
         select(m.Topic.id).where(m.Topic.code == item.topic_code)

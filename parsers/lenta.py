@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db.session import utcnow
 
 
@@ -232,7 +232,7 @@ class LentaParser:
         if snippet:
             snippet = snippet[:1000]
         return NewsItem(
-            source_code=NewsSource.LENTA,
+            source_code="lenta",
             external_id=str(docid or url),
             topic_code=topic_code,
             url=url,

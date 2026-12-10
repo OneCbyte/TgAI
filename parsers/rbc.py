@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import aiohttp
 from bs4 import BeautifulSoup
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db.session import utcnow
 
 
@@ -562,7 +562,7 @@ class RbcParser:
         image_urls = [image_url] if image_url else []
 
         return NewsItem(
-            source_code=NewsSource.RBC,
+            source_code="rbc",
             external_id=external_id,
             topic_code=topic_code,
             url=url,

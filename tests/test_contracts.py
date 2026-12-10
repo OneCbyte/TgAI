@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime
 
 from contracts.clusters import group_fingerprint
@@ -6,7 +7,7 @@ from contracts.news import NewsItem, NewsSource
 
 def make_news_item(
     *,
-    source_code: NewsSource = NewsSource.LENTA,
+    source_code: str = "lenta",
     external_id: str = "article-1",
     **extra_fields: object,
 ) -> NewsItem:
@@ -23,7 +24,7 @@ def make_news_item(
 def test_news_item_minimal() -> None:
     news_item = make_news_item()
 
-    assert news_item.source_code is NewsSource.LENTA
+    assert news_item.source_code == "lenta"
     assert news_item.external_id == "article-1"
     assert news_item.topic_code == "russia"
     assert news_item.title == "Example article"
@@ -34,9 +35,31 @@ def test_news_item_minimal() -> None:
     assert news_item._extra == {}
 
 
+def test_news_item_allows_arbitrary_source_and_optional_topic() -> None:
+    news_item = NewsItem(
+        source_code="tg_123456",
+        external_id="42",
+        title="Telegram post",
+        fetched_at=datetime(2026, 1, 1, 12, 0, 0),
+    )
+
+    assert news_item.source_code == "tg_123456"
+    assert news_item.topic_code is None
+
+
+def test_news_item_accepts_legacy_news_source_enum() -> None:
+    news_item = make_news_item(source_code=NewsSource.LENTA)
+
+    assert news_item.source_code == "lenta"
+    assert isinstance(news_item.source_code, str)
+
+
 def test_news_item_normalizes_multiple_image_urls() -> None:
     news_item = make_news_item(
-        image_urls=["https://example.test/one.jpg", {"url": "https://example.test/two.jpg"}],
+        image_urls=[
+            "https://example.test/one.jpg",
+            {"url": "https://example.test/two.jpg"},
+        ],
     )
 
     assert news_item.image_url == "https://example.test/one.jpg"
@@ -63,7 +86,10 @@ def test_news_item_dedup_hash_stable() -> None:
     same = make_news_item()
     different = make_news_item(external_id="article-2")
 
+    expected = hashlib.sha256(b"lenta|article-1").hexdigest()
+
     assert first.dedup_hash() == same.dedup_hash()
+    assert first.dedup_hash() == expected
     assert first.dedup_hash() != different.dedup_hash()
 
 

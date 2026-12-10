@@ -134,7 +134,7 @@ async def test_news_dedup(session: AsyncSession) -> None:
         select(func.count(m.NewsItem.id))
         .join(m.Source, m.Source.id == m.NewsItem.source_id)
         .where(
-            m.Source.code == item.source_code.value,
+            m.Source.code == item.source_code,
             m.NewsItem.external_id == item.external_id,
         )
     )
