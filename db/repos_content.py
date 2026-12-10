@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, literal_column, or_, select, update
+from sqlalchemy import delete, exists, false, func, literal_column, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 from contracts.news import NewsItem
 from db import models as m
 from db.repos_core import (
+    CONSUMPTION_JOURNAL_TTL_DAYS,
     EVENT_HISTORY_TTL_DAYS,
     GROUPED_NEWS_CANDIDATE_HOURS,
     GROUPED_NEWS_TTL_HOURS,
@@ -270,22 +271,24 @@ async def list_source_names(session: AsyncSession) -> dict[int, str]:
 async def get_grouped_news_image_urls(
     session: AsyncSession,
     grouped_news_id: int,
+    source_ids: set[int] | None = None,
 ) -> list[str]:
-    sources = list(
-        (
-            await session.execute(
-                select(
-                    m.GroupedNewsSource.image_urls,
-                    m.GroupedNewsSource.news_item_id,
-                )
-                .where(m.GroupedNewsSource.grouped_news_id == grouped_news_id)
-                .order_by(
-                    m.GroupedNewsSource.position,
-                    m.GroupedNewsSource.id,
-                )
-            )
-        ).all()
+    statement = (
+        select(
+            m.GroupedNewsSource.image_urls,
+            m.GroupedNewsSource.news_item_id,
+        )
+        .where(m.GroupedNewsSource.grouped_news_id == grouped_news_id)
+        .order_by(
+            m.GroupedNewsSource.position,
+            m.GroupedNewsSource.id,
+        )
     )
+    if source_ids is not None:
+        statement = statement.where(
+            m.GroupedNewsSource.source_id.in_(source_ids)
+        )
+    sources = list((await session.execute(statement)).all())
     fallback_ids = [
         news_item_id
         for image_urls, news_item_id in sources
@@ -551,6 +554,22 @@ async def update_telegram_source_cursor(
         .where(m.TelegramSource.source_id == source_id)
         .values(last_message_id=last_message_id)
     )
+
+
+async def get_visible_source_ids(
+    session: AsyncSession,
+    channel_id: int,
+) -> set[int]:
+    site_ids = select(m.Source.id).where(
+        m.Source.kind == "site",
+        m.Source.is_enabled == 1,
+    )
+    telegram_ids = select(m.ChannelSource.source_id).where(
+        m.ChannelSource.channel_id == channel_id,
+        m.ChannelSource.is_enabled == 1,
+    )
+    result = await session.execute(site_ids.union(telegram_ids))
+    return {int(source_id) for source_id in result.scalars().all()}
 
 
 async def get_source_kinds(session: AsyncSession) -> dict[int, str]:
@@ -824,24 +843,6 @@ async def get_news_item_fallbacks(
     }
 
 
-async def get_group_consumption_channel_ids(
-    session: AsyncSession,
-    group_ids: list[int],
-) -> dict[int, set[int]]:
-    if not group_ids:
-        return {}
-    rows = await session.execute(
-        select(
-            m.GroupedNewsConsumption.grouped_news_id,
-            m.GroupedNewsConsumption.channel_id,
-        ).where(m.GroupedNewsConsumption.grouped_news_id.in_(group_ids))
-    )
-    result: dict[int, set[int]] = {}
-    for grouped_news_id, channel_id in rows:
-        result.setdefault(grouped_news_id, set()).add(channel_id)
-    return result
-
-
 async def get_group_draft_channel_ids(
     session: AsyncSession,
     group_ids: list[int],
@@ -919,32 +920,73 @@ async def delete_grouped_news_by_ids(
     return result.rowcount or 0
 
 
-def _fresh_grouped_news_for_channel(channel_id: int):
-    existing_draft = (
-        select(m.Draft.id)
-        .where(
+def _fresh_grouped_news_for_channel(
+    channel_id: int,
+    visible_source_ids: set[int],
+):
+    if not visible_source_ids:
+        return select(m.GroupedNews).where(false())
+
+    visible_source = exists(
+        select(m.GroupedNewsSource.id).where(
+            m.GroupedNewsSource.grouped_news_id == m.GroupedNews.id,
+            m.GroupedNewsSource.source_id.in_(visible_source_ids),
+        )
+    )
+    already_consumed = exists(
+        select(m.ConsumptionJournal.id).where(
+            m.ConsumptionJournal.channel_id == channel_id,
+            m.ConsumptionJournal.grouped_news_id == m.GroupedNews.id,
+        )
+    )
+    existing_draft = exists(
+        select(m.Draft.id).where(
             m.Draft.channel_id == channel_id,
             m.Draft.grouped_news_id == m.GroupedNews.id,
         )
-        .exists()
     )
-    already_consumed = (
-        select(m.GroupedNewsConsumption.id)
+    all_topic_selected = exists(
+        select(m.ChannelTopic.channel_id)
+        .join(m.Topic, m.Topic.id == m.ChannelTopic.topic_id)
         .where(
-            m.GroupedNewsConsumption.channel_id == channel_id,
-            m.GroupedNewsConsumption.grouped_news_id == m.GroupedNews.id,
+            m.ChannelTopic.channel_id == channel_id,
+            m.Topic.code == "all",
         )
-        .exists()
+    )
+    broad_match = exists(
+        select(m.GroupedNewsTopic.id)
+        .join(
+            m.ChannelTopic,
+            m.ChannelTopic.topic_id == m.GroupedNewsTopic.topic_id,
+        )
+        .where(
+            m.GroupedNewsTopic.grouped_news_id == m.GroupedNews.id,
+            m.ChannelTopic.channel_id == channel_id,
+        )
+    )
+    custom_match = exists(
+        select(m.GroupedNewsCustomTopic.id)
+        .join(
+            m.CustomTopic,
+            m.CustomTopic.id == m.GroupedNewsCustomTopic.custom_topic_id,
+        )
+        .where(
+            m.GroupedNewsCustomTopic.grouped_news_id == m.GroupedNews.id,
+            m.CustomTopic.channel_id == channel_id,
+            m.CustomTopic.status == "active",
+            m.GroupedNewsCustomTopic.topic_version
+            == m.CustomTopic.version,
+        )
     )
     return (
         select(m.GroupedNews)
-        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.GroupedNews.topic_id)
         .where(
-            m.ChannelTopic.channel_id == channel_id,
             m.GroupedNews.status == "fresh",
             m.GroupedNews.expires_at > utcnow(),
-            ~existing_draft,
+            visible_source,
             ~already_consumed,
+            ~existing_draft,
+            or_(all_topic_selected, broad_match, custom_match),
         )
     )
 
@@ -956,8 +998,11 @@ async def pick_fresh_grouped_news_batch(
 ) -> list[m.GroupedNews]:
     if limit <= 0:
         return []
+    visible_source_ids = await get_visible_source_ids(session, channel_id)
+    if not visible_source_ids:
+        return []
     result = await session.scalars(
-        _fresh_grouped_news_for_channel(channel_id)
+        _fresh_grouped_news_for_channel(channel_id, visible_source_ids)
         .order_by(m.GroupedNews.created_at.asc(), m.GroupedNews.id.asc())
         .limit(limit)
     )
@@ -976,37 +1021,69 @@ async def count_fresh_grouped_news_for_channel(
     session: AsyncSession,
     channel_id: int,
 ) -> int:
-    statement = _fresh_grouped_news_for_channel(channel_id).with_only_columns(
-        func.count(m.GroupedNews.id)
-    )
+    visible_source_ids = await get_visible_source_ids(session, channel_id)
+    if not visible_source_ids:
+        return 0
+    statement = _fresh_grouped_news_for_channel(
+        channel_id,
+        visible_source_ids,
+    ).with_only_columns(func.count(m.GroupedNews.id))
     count = await session.scalar(statement)
     return int(count or 0)
+
+
+async def get_group_anchor_keys(
+    session: AsyncSession,
+    group_ids: list[int],
+) -> dict[int, str]:
+    anchors: dict[int, str] = {}
+    if group_ids:
+        rows = await session.execute(
+            select(m.EventHistory.grouped_news_id, m.EventHistory.anchor_key)
+            .where(m.EventHistory.grouped_news_id.in_(group_ids))
+        )
+        anchors = {
+            grouped_news_id: anchor_key
+            for grouped_news_id, anchor_key in rows.all()
+        }
+    return {
+        grouped_news_id: anchors.get(
+            grouped_news_id,
+            f"group:{grouped_news_id}",
+        )
+        for grouped_news_id in group_ids
+    }
 
 
 async def clear_generation_queue(
     session: AsyncSession,
     channel_id: int,
 ) -> int:
-    statement = _fresh_grouped_news_for_channel(channel_id).with_only_columns(
-        m.GroupedNews.id
-    )
+    visible_source_ids = await get_visible_source_ids(session, channel_id)
+    if not visible_source_ids:
+        return 0
+    statement = _fresh_grouped_news_for_channel(
+        channel_id,
+        visible_source_ids,
+    ).with_only_columns(m.GroupedNews.id)
     group_ids = list((await session.scalars(statement)).all())
     if not group_ids:
         return 0
 
+    anchors = await get_group_anchor_keys(session, group_ids)
     now = utcnow()
     rows = [
         {
             "channel_id": channel_id,
             "grouped_news_id": grouped_news_id,
-            "draft_id": None,
+            "anchor_key": anchors[grouped_news_id],
             "kind": "skipped",
             "consumed_at": now,
         }
         for grouped_news_id in group_ids
     ]
     await session.execute(
-        mysql_insert(m.GroupedNewsConsumption)
+        mysql_insert(m.ConsumptionJournal)
         .values(rows)
         .prefix_with("IGNORE")
     )
@@ -1054,19 +1131,31 @@ async def mark_group_consumed(
     session: AsyncSession,
     channel_id: int,
     grouped_news_id: int,
-    draft_id: int | None,
     *,
     kind: str = "draft",
 ) -> None:
+    anchors = await get_group_anchor_keys(session, [grouped_news_id])
     statement = (
-        mysql_insert(m.GroupedNewsConsumption)
+        mysql_insert(m.ConsumptionJournal)
         .values(
             channel_id=channel_id,
             grouped_news_id=grouped_news_id,
-            draft_id=draft_id,
+            anchor_key=anchors[grouped_news_id],
             kind=kind,
             consumed_at=utcnow(),
         )
         .prefix_with("IGNORE")
     )
     await session.execute(statement)
+
+
+async def delete_expired_consumption_journal(
+    session: AsyncSession,
+) -> int:
+    cutoff = utcnow() - timedelta(days=CONSUMPTION_JOURNAL_TTL_DAYS)
+    result = await session.execute(
+        delete(m.ConsumptionJournal).where(
+            m.ConsumptionJournal.consumed_at < cutoff
+        )
+    )
+    return result.rowcount or 0

@@ -117,6 +117,7 @@ async def generate_post_from_group(
     style_prompt: str | None = None,
     persona_prompt: str | None = None,
     emotion_prompt: str | None = None,
+    title_override: str | None = None,
 ) -> str:
     prompt = load_prompt(prompt_id)
     source_blocks: list[str] = []
@@ -134,7 +135,7 @@ async def generate_post_from_group(
     )
     user_content = prompt["user"].format(
         topic=topic_name,
-        title=group.title,
+        title=title_override or group.title,
         sources=sources_text,
     )
     max_chars = resolve_max_chars(post_length, post_length_custom)

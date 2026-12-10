@@ -172,6 +172,10 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                 return 0
             batch_size = min(batch_size, drafts_limit - pending)
 
+        visible_source_ids = await repos.get_visible_source_ids(
+            session,
+            channel_id,
+        )
         groups = await repos.pick_fresh_grouped_news_batch(
             session,
             channel_id,
@@ -197,10 +201,19 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
 
     for group in groups:
         async with session_factory() as session:
-            sources = await repos.get_grouped_news_sources(session, group.id)
+            all_sources = await repos.get_grouped_news_sources(
+                session,
+                group.id,
+            )
+            sources = [
+                source
+                for source in all_sources
+                if source.source_id in visible_source_ids
+            ]
             if not sources:
                 logger.warning(
-                    "у группы нет источников group=%s channel=%s; пропускаю",
+                    "у группы нет разрешённых источников "
+                    "group=%s channel=%s; пропускаю",
                     group.id,
                     channel_id,
                 )
@@ -208,7 +221,6 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                     session,
                     channel_id,
                     group.id,
-                    draft_id=None,
                     kind="skipped",
                 )
                 await session.commit()
@@ -223,8 +235,14 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
             image_urls = await repos.get_grouped_news_image_urls(
                 session,
                 group.id,
+                source_ids=visible_source_ids,
             )
 
+        projected_title = (
+            sources[0].title
+            if len(sources) < len(all_sources)
+            else group.title
+        )
         try:
             text = await generate_post_from_group(
                 group,
@@ -246,6 +264,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                     if emotion_block is not None
                     else None
                 ),
+                title_override=projected_title,
             )
         except Exception as exc:
             last_error = exc
@@ -284,6 +303,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                     image_urls=image_urls,
                     source_links=source_links,
                     generation_meta=generation_meta,
+                    consumption_kind="auto" if mode == "auto" else "draft",
                 )
                 if mode == "auto":
                     await repos.set_draft_status(session, draft_id, "approved")

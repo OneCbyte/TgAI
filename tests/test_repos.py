@@ -14,6 +14,8 @@ from db.repos import (
     create_draft,
     create_publication_sending,
     insert_grouped_news,
+    insert_grouped_news_source_data,
+    insert_grouped_news_topics,
     mark_publication_sent,
     pick_fresh_grouped_news,
     save_settings,
@@ -92,6 +94,31 @@ async def _create_grouped_news(
         title=f"Test grouped news {fingerprint}",
     )
     assert grouped_news_id is not None
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == "lenta")
+    )
+    assert source_id is not None
+    topic_id = await session.scalar(
+        select(m.Topic.id).where(m.Topic.code == "russia")
+    )
+    assert topic_id is not None
+    await insert_grouped_news_topics(
+        session,
+        grouped_news_id,
+        [topic_id],
+    )
+    await insert_grouped_news_source_data(
+        session,
+        grouped_news_id=grouped_news_id,
+        news_item_id=None,
+        source_id=source_id,
+        source_name="Lenta.ru",
+        title="Source",
+        body="Body",
+        url="https://example.test/source",
+        published_at=None,
+        position=0,
+    )
     return grouped_news_id
 
 

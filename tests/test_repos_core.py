@@ -9,6 +9,25 @@ from db import repos
 from db.session import utcnow
 
 
+async def _attach_lenta_source(session, grouped_news_id: int) -> None:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == "lenta")
+    )
+    assert source_id is not None
+    await repos.insert_grouped_news_source_data(
+        session,
+        grouped_news_id=grouped_news_id,
+        news_item_id=None,
+        source_id=source_id,
+        source_name="Lenta.ru",
+        title="Source",
+        body="Body",
+        url="https://example.test/source",
+        published_at=None,
+        position=0,
+    )
+
+
 @pytest.mark.asyncio
 async def test_upsert_client_idempotent(session_factory):
     async with session_factory() as session:
@@ -319,6 +338,7 @@ async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel,
         channel = await make_channel(session, tg_user_id=810101, tg_channel_id=-100810000101)
         await repos.set_channel_topics(session, channel.id, ["russia"])
         used = await make_grouped_news(session)
+        await _attach_lenta_source(session, used.id)
         await session.commit()
 
         await repos.create_draft(session, channel.id, used.id, "used cluster")
@@ -326,6 +346,7 @@ async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel,
         assert await repos.pick_fresh_grouped_news(session, channel.id) is None
 
         fresh = await make_grouped_news(session)
+        await _attach_lenta_source(session, fresh.id)
         await session.commit()
         picked = await repos.pick_fresh_grouped_news(session, channel.id)
         assert picked is not None
@@ -348,6 +369,8 @@ async def test_pick_fresh_grouped_news_batch_is_fifo(
         first = await make_grouped_news(session, title="first")
         second = await make_grouped_news(session, title="second")
         third = await make_grouped_news(session, title="third")
+        for group in (first, second, third):
+            await _attach_lenta_source(session, group.id)
         await session.commit()
 
         batch = await repos.pick_fresh_grouped_news_batch(
@@ -378,7 +401,8 @@ async def test_channel_generation_diagnostics(
             tg_channel_id=-100810000104,
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        await make_grouped_news(session, title="waiting")
+        group = await make_grouped_news(session, title="waiting")
+        await _attach_lenta_source(session, group.id)
         await repos.upsert_job(session, channel.id, status="scheduled")
         await repos.update_topic_last_collected(session, "russia")
         await session.commit()

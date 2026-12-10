@@ -56,7 +56,11 @@ async def _setup_channel_topic_and_event(
             strictness="norm",
             status=status,
         )
-        group = await make_grouped_news(session, title=title)
+        group = await make_grouped_news(
+            session,
+            title=title,
+            topic_code="all",
+        )
         lenta_id = await session.scalar(
             select(m.Source.id).where(m.Source.code == "lenta")
         )

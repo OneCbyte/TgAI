@@ -1139,17 +1139,17 @@ class Draft(TimestampMixin, Base):
     decided_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
 
 
-class GroupedNewsConsumption(Base):
-    __tablename__ = "grouped_news_consumption"
+class ConsumptionJournal(Base):
+    __tablename__ = "consumption_journal"
     __table_args__ = (
         UniqueConstraint(
             "channel_id",
             "grouped_news_id",
-            name="uq_grouped_news_consumption_channel_group",
+            name="uq_consumption_journal_channel_group",
         ),
-        Index("ix_grouped_news_consumption_grouped_news_id", "grouped_news_id"),
-        Index("ix_grouped_news_consumption_channel_id", "channel_id"),
-        Index("ix_grouped_news_consumption_draft_id", "draft_id"),
+        Index("ix_consumption_journal_grouped_news_id", "grouped_news_id"),
+        Index("ix_consumption_journal_channel_id", "channel_id"),
+        Index("ix_consumption_journal_consumed_at", "consumed_at"),
     )
 
     id: Mapped[int] = mapped_column(
@@ -1164,22 +1164,11 @@ class GroupedNewsConsumption(Base):
     )
     grouped_news_id: Mapped[int] = mapped_column(
         BIGINT_UNSIGNED,
-        ForeignKey("grouped_news.id", ondelete="CASCADE"),
         nullable=False,
     )
-    draft_id: Mapped[int | None] = mapped_column(
-        BIGINT_UNSIGNED,
-        ForeignKey("drafts.id", ondelete="SET NULL"),
-        nullable=True,
-    )
+    anchor_key: Mapped[str] = mapped_column(String(255), nullable=False)
     kind: Mapped[str] = mapped_column(
-        Enum(
-            "draft",
-            "digest",
-            "skipped",
-            name="grouped_news_consumption_kind",
-        ),
-        default="draft",
+        Enum("draft", "auto", "skipped", name="consumption_journal_kind"),
         nullable=False,
     )
     consumed_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)

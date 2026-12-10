@@ -68,6 +68,22 @@ async def test_draft_consumption_blocks_regeneration_after_draft_delete(
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
         group = await make_grouped_news(session, title="Consumed group")
+        source_id = await session.scalar(
+            select(m.Source.id).where(m.Source.code == "lenta")
+        )
+        assert source_id is not None
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=source_id,
+            source_name="Lenta.ru",
+            title="Source",
+            body="Body",
+            url="https://example.test/source",
+            published_at=None,
+            position=0,
+        )
         draft_id = await repos.create_draft(
             session,
             channel.id,
@@ -82,13 +98,14 @@ async def test_draft_consumption_blocks_regeneration_after_draft_delete(
         assert await repos.pick_fresh_grouped_news(session, channel.id) is None
 
         consumption = await session.scalar(
-            select(m.GroupedNewsConsumption).where(
-                m.GroupedNewsConsumption.channel_id == channel.id,
-                m.GroupedNewsConsumption.grouped_news_id == group.id,
+            select(m.ConsumptionJournal).where(
+                m.ConsumptionJournal.channel_id == channel.id,
+                m.ConsumptionJournal.grouped_news_id == group.id,
             )
         )
         assert consumption is not None
-        assert consumption.draft_id is None
+        assert consumption.kind == "draft"
+        assert consumption.anchor_key
 
 
 @pytest.mark.asyncio

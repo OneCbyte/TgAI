@@ -17,6 +17,14 @@ from db import repos
 from worker.generation import generate_for_channel, generate_now
 
 
+async def _lenta_source_id(session) -> int:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == "lenta")
+    )
+    assert source_id is not None
+    return source_id
+
+
 def test_to_plain_strips_markdown_and_headers():
     assert to_plain("**bold** text") == "bold text"
     assert to_plain("# header") == "header"
@@ -173,7 +181,7 @@ async def test_generate_for_channel_auto_creates_approved_draft(
             session,
             grouped_news_id=group.id,
             news_item_id=None,
-            source_id=None,
+            source_id=await _lenta_source_id(session),
             source_name="Lenta.ru",
             title="Source title",
             body="Source body",
@@ -255,7 +263,7 @@ async def test_generate_for_channel_uses_persona_block(
             session,
             grouped_news_id=group.id,
             news_item_id=None,
-            source_id=None,
+            source_id=await _lenta_source_id(session),
             source_name="Lenta.ru",
             title="Source title",
             body="Source body",
@@ -317,7 +325,7 @@ async def test_generate_for_channel_manual_batch_creates_five_drafts(
                 session,
                 grouped_news_id=group.id,
                 news_item_id=None,
-                source_id=None,
+                source_id=await _lenta_source_id(session),
                 source_name="Lenta.ru",
                 title=f"Source {index}",
                 body=f"Body {index}",
@@ -353,7 +361,7 @@ async def test_generate_for_channel_manual_batch_creates_five_drafts(
 
 
 @pytest.mark.asyncio
-async def test_generate_for_channel_marks_group_without_sources_skipped(
+async def test_generate_for_channel_ignores_group_without_visible_sources(
     session_factory, make_channel, make_grouped_news, mock_bot
 ):
     llm = AsyncMock()
@@ -385,13 +393,12 @@ async def test_generate_for_channel_marks_group_without_sources_skipped(
     llm.chat.assert_not_awaited()
     async with session_factory() as session:
         consumption = await session.scalar(
-            select(m.GroupedNewsConsumption).where(
-                m.GroupedNewsConsumption.channel_id == channel_id,
-                m.GroupedNewsConsumption.grouped_news_id == group_id,
+            select(m.ConsumptionJournal).where(
+                m.ConsumptionJournal.channel_id == channel_id,
+                m.ConsumptionJournal.grouped_news_id == group_id,
             )
         )
-    assert consumption is not None
-    assert consumption.kind == "skipped"
+    assert consumption is None
 
 
 @pytest.mark.asyncio

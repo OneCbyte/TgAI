@@ -26,6 +26,7 @@ async def create_draft(
     image_file_ids: list[str] | None = None,
     source_links: list[dict] | None = None,
     generation_meta: dict | None = None,
+    consumption_kind: str = "draft",
 ) -> int:
     drafts_limit = await session.scalar(
         select(m.ChannelSetting.drafts_limit)
@@ -81,7 +82,7 @@ async def create_draft(
             session,
             channel_id=channel_id,
             grouped_news_id=grouped_news_id,
-            draft_id=draft.id,
+            kind=consumption_kind,
         )
     return draft.id
 
@@ -286,7 +287,7 @@ async def link_draft_to_grouped_news(
             session,
             channel_id=channel_id,
             grouped_news_id=grouped_news_id,
-            draft_id=draft_id,
+            kind="draft",
         )
     return True
 

@@ -11,6 +11,25 @@ from db.session import utcnow
 from datetime import timedelta
 
 
+async def _attach_lenta_source(session, grouped_news_id: int) -> None:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == "lenta")
+    )
+    assert source_id is not None
+    await repos.insert_grouped_news_source_data(
+        session,
+        grouped_news_id=grouped_news_id,
+        news_item_id=None,
+        source_id=source_id,
+        source_name="Lenta.ru",
+        title="Source",
+        body="Body",
+        url="https://example.test/source",
+        published_at=None,
+        position=0,
+    )
+
+
 @pytest.mark.asyncio
 async def test_clear_generation_queue_only_current_channel(
     session_factory,
@@ -34,6 +53,8 @@ async def test_clear_generation_queue_only_current_channel(
         queued = await make_grouped_news(session, title="Queue")
         consumed = await make_grouped_news(session, title="Consumed")
         expired = await make_grouped_news(session, title="Expired")
+        for group in (queued, consumed, expired):
+            await _attach_lenta_source(session, group.id)
         await repos.create_draft(session, first.id, consumed.id, "Draft")
         await session.execute(
             update(m.GroupedNews)
@@ -46,9 +67,9 @@ async def test_clear_generation_queue_only_current_channel(
         await session.commit()
 
         consumption = await session.scalar(
-            select(m.GroupedNewsConsumption).where(
-                m.GroupedNewsConsumption.channel_id == first.id,
-                m.GroupedNewsConsumption.grouped_news_id == queued.id,
+            select(m.ConsumptionJournal).where(
+                m.ConsumptionJournal.channel_id == first.id,
+                m.ConsumptionJournal.grouped_news_id == queued.id,
             )
         )
 
@@ -78,7 +99,8 @@ async def test_clear_queue_command_clears_and_releases_lock(
             tg_channel_id=-100950000003,
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        await make_grouped_news(session, title="Command queue")
+        group = await make_grouped_news(session, title="Command queue")
+        await _attach_lenta_source(session, group.id)
         await session.commit()
         channel_id = channel.id
 
@@ -127,7 +149,8 @@ async def test_clear_queue_command_reports_busy_lock(
             tg_channel_id=-100950000004,
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        await make_grouped_news(session, title="Busy queue")
+        group = await make_grouped_news(session, title="Busy queue")
+        await _attach_lenta_source(session, group.id)
         await session.commit()
         channel_id = channel.id
 

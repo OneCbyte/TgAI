@@ -27,6 +27,7 @@ from db.repos import (
     add_member,
     bind_channel,
     insert_grouped_news,
+    insert_grouped_news_topics,
     save_settings,
     set_member_flags,
     upsert_client,
@@ -68,7 +69,7 @@ async def reset_test_database(session_factory):
             m.SourceTopicRubric,
             m.ImageCache,
             m.NotificationLog,
-            m.GroupedNewsConsumption,
+            m.ConsumptionJournal,
             m.DraftPreview,
             m.Publication,
             m.Draft,
@@ -194,6 +195,16 @@ def make_grouped_news():
             title=title,
         )
         assert grouped_news_id is not None
+        if topic_code != "all":
+            topic_id = await session.scalar(
+                select(m.Topic.id).where(m.Topic.code == topic_code)
+            )
+            if topic_id is not None:
+                await insert_grouped_news_topics(
+                    session,
+                    grouped_news_id,
+                    [topic_id],
+                )
         return await session.get(m.GroupedNews, grouped_news_id)
 
     return factory

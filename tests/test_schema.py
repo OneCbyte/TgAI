@@ -19,7 +19,7 @@ EXPECTED_TABLES = {
     "image_cache",
     "grouped_news",
     "grouped_news_sources",
-    "grouped_news_consumption",
+    "consumption_journal",
     "event_history",
     "custom_topics",
     "custom_topic_topics",
@@ -57,7 +57,7 @@ async def test_key_unique_constraints(engine):
                     "news_items",
                     "news_seen",
                     "grouped_news_sources",
-                    "grouped_news_consumption",
+                    "consumption_journal",
                     "event_history",
                     "custom_topics",
                     "custom_topic_topics",
@@ -81,7 +81,7 @@ async def test_key_unique_constraints(engine):
     assert (
         "channel_id",
         "grouped_news_id",
-    ) in uniques["grouped_news_consumption"]
+    ) in uniques["consumption_journal"]
     assert ("source_id", "rubric_code") in uniques["source_topic_rubrics"]
     assert ("url_hash",) in uniques["image_cache"]
     assert ("grouped_news_id",) in uniques["event_history"]
@@ -249,6 +249,38 @@ async def test_custom_topic_columns(engine):
     assert columns["status"] == "enum"
     assert columns["include_keywords"] == "json"
     assert columns["embedding"] == "json"
+
+
+@pytest.mark.asyncio
+async def test_consumption_journal_columns(engine):
+    async with engine.connect() as conn:
+        columns = {
+            row[0]: row[1]
+            for row in (
+                await conn.execute(
+                    text(
+                        "SELECT COLUMN_NAME, DATA_TYPE "
+                        "FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = 'consumption_journal'"
+                    )
+                )
+            ).all()
+        }
+        fk_to_grouped = await conn.scalar(
+            text(
+                "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'consumption_journal' "
+                "AND COLUMN_NAME = 'grouped_news_id' "
+                "AND REFERENCED_TABLE_NAME IS NOT NULL"
+            )
+        )
+
+    assert columns["anchor_key"] == "varchar"
+    assert columns["kind"] == "enum"
+    assert columns["consumed_at"] == "datetime"
+    assert fk_to_grouped == 0
 
 
 @pytest.mark.asyncio
