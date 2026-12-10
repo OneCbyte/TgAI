@@ -1,7 +1,7 @@
 import asyncio
 from uuid import uuid4
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import repos
 from db.session import make_engine, make_session_factory, utcnow
 from scripts._safety import require_test_database
@@ -39,7 +39,7 @@ async def main() -> None:
             # 2) вставка новости + дедуп
             fetched_at = utcnow()
             item = NewsItem(
-                source_code=NewsSource.LENTA,
+                source_code="lenta",
                 external_id=f"smoke-{uuid4().hex}",
                 topic_code="russia",
                 url="https://x",

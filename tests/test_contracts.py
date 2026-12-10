@@ -2,7 +2,7 @@ import hashlib
 from datetime import datetime
 
 from contracts.clusters import group_fingerprint
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 
 
 def make_news_item(
@@ -48,7 +48,7 @@ def test_news_item_allows_arbitrary_source_and_optional_topic() -> None:
 
 
 def test_news_item_accepts_legacy_news_source_enum() -> None:
-    news_item = make_news_item(source_code=NewsSource.LENTA)
+    news_item = make_news_item(source_code="lenta")
 
     assert news_item.source_code == "lenta"
     assert isinstance(news_item.source_code, str)

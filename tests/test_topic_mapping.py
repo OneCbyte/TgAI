@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select
 
 from bot import handlers_connect
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db import repos
 from db.session import utcnow
@@ -24,7 +24,7 @@ class FakeParser:
 
 def _news_item(topic_code, external_id):
     return NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id=external_id,
         topic_code=topic_code,
         title=f"Title {external_id}",

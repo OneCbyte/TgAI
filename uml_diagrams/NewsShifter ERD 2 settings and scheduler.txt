@@ -11,13 +11,13 @@ skinparam ranksep 75
 entity "channels\n(контекст, ERD 1)" as channels {
   * id : BIGINT UNSIGNED <<PK>>
   * status : ENUM('active','paused_no_rights','removed','deleted')
+  timezone : VARCHAR(64) NULL
 }
 
 entity "channel_settings\nПоведение канала" as settings {
   * channel_id : BIGINT UNSIGNED <<PK, FK channels, CASCADE>>
   --
   * mode : ENUM('manual','auto') = 'manual'
-  * collect_interval_sec : INT UNSIGNED = 120
   * generate_interval_sec : INT UNSIGNED = 900
   * generate_batch_size : TINYINT UNSIGNED = 5
   * quiet_enabled : TINYINT(1) = 0
@@ -35,7 +35,6 @@ entity "channel_settings\nПоведение канала" as settings {
   * created_at : DATETIME(3)
   * updated_at : DATETIME(3)
   ..
-  CHECK collect 120..86400
   CHECK generate 120..86400
   CHECK batch 1..10
   CHECK quiet: оба NULL или оба заданы
@@ -92,7 +91,8 @@ blocks |o--o{ settings : "persona_block"
 blocks |o--o{ settings : "emotion_block"
 
 note bottom of settings
-  Тихие часы считаются в timezone владельца канала.
+  Тихие часы считаются в channels.timezone,
+  fallback — clients.timezone.
   post_length: short=400, medium=800, long=1000,
   custom=post_length_custom (200..4000 в UI).
   notify_publications здесь — значение по умолчанию

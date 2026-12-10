@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import delete, func, select, update
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db import repos
 from db.session import utcnow
@@ -13,7 +13,7 @@ from worker.main import cleanup_ttl
 
 def _news_item(external_id: str = "retention-1") -> NewsItem:
     return NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id=external_id,
         topic_code="russia",
         title="Retention news",

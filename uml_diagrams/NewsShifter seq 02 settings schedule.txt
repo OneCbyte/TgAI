@@ -35,17 +35,12 @@ else корректно
 end
 
 == Расписание ==
-U -> B : "Расписание"
-B --> U : интервалы сбора/генерации, тихие часы
-U -> B : интервал сбора 120..86400 сек
-B -> DB : save_settings(collect_interval_sec)
-note right : Сбор общий на рубрику:\ncollector берёт минимальный интервал\nсреди активных каналов рубрики.
-U -> B : интервал генерации 120..86400 сек
-B -> DB : save_settings(generate_interval_sec)
-note right : Применится после текущего цикла:\nworker пересчитает next_run_at.\nНемедленного запуска нет.
-U -> B : тихие часы: выкл / пресет / ЧЧ:ММ–ЧЧ:ММ
-B -> DB : save_settings(quiet_enabled,\nquiet_from, quiet_to)
-note right : Оба времени NULL или оба заданы.\nПроверка идёт в timezone владельца.
+  U -> B : интервал генерации 120..86400 сек
+  B -> DB : save_settings(generate_interval_sec)
+  note right : Интервал сбора задаётся на источнике:\nsources.poll_interval_sec.
+  U -> B : тихие часы: выкл / пресет / ЧЧ:ММ–ЧЧ:ММ
+  B -> DB : save_settings(quiet_enabled,\nquiet_from, quiet_to)
+  note right : Оба времени NULL или оба заданы.\nПроверка идёт в channels.timezone,\nfallback — clients.timezone.
 B --> U : обновлённый экран расписания
 
 == Ссылки на источники ==

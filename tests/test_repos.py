@@ -5,7 +5,7 @@ import pytest_asyncio
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db.repos import (
     DraftLimitExceeded,
@@ -148,7 +148,7 @@ async def test_upsert_client_idempotent(session: AsyncSession) -> None:
 @pytest.mark.asyncio
 async def test_news_dedup(session: AsyncSession) -> None:
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="test-doc-1",
         topic_code="russia",
         title="Test news item",

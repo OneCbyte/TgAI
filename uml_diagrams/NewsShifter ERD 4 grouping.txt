@@ -1,6 +1,6 @@
 @startuml
 !pragma layout smetana
-title NewsShifter — ERD 4/5: группировка, снимки источников и потребление
+title NewsShifter — ERD 4/5: группировка, роутинг, снимки и журнал потребления
 
 hide circle
 skinparam linetype ortho
@@ -22,61 +22,118 @@ entity "grouped_news\nОдно событие" as grouped {
   IX(expires_at)
 }
 
-entity "grouped_news_sources\nСнимок источников группы" as group_sources {
+entity "grouped_news_sources\nСнимок видимых источников" as group_sources {
   * id : BIGINT UNSIGNED <<PK>>
   --
   * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
   news_item_id : BIGINT UNSIGNED NULL <<FK news_items, SET NULL>>
-  source_id : TINYINT UNSIGNED NULL <<FK sources, SET NULL>>
+  source_id : INT UNSIGNED NULL <<FK sources, SET NULL>>
   * source_name : VARCHAR(255)
   * title : VARCHAR(512)
   body : MEDIUMTEXT NULL
+  snippet : VARCHAR(1000) NULL
   image_urls : JSON NULL
   url : VARCHAR(2048) NULL
   published_at : DATETIME(3) NULL
-  * position : TINYINT UNSIGNED
+  * position : SMALLINT UNSIGNED
   * created_at : DATETIME(3)
   ..
-  UK(grouped_news_id, news_item_id)
   IX(grouped_news_id)
-  IX(news_item_id)
   IX(source_id)
+  IX(news_item_id)
 }
 
-entity "grouped_news_buffer\nАрхив просроченных групп" as buffer {
+entity "grouped_news_topics\nBroad-метки события" as group_topics {
   * id : BIGINT UNSIGNED <<PK>>
   --
-  origin_grouped_news_id : BIGINT UNSIGNED NULL <<UK, без FK>>
-  * topic_id : INT UNSIGNED <<FK topics>>
-  * title : VARCHAR(1024)
-  * sources : JSON
-  image_urls : JSON NULL
-  * channel_ids : JSON
-  channel_reasons : JSON NULL
-  * reason : ENUM('sleep','quiet_hours','unprocessed','mixed')
-  * status : ENUM('buffered','consumed','expired') = 'buffered'
-  * created_at : DATETIME(3)
-  * buffered_at : DATETIME(3)
-  * expires_at : DATETIME(3)
-  consumed_at : DATETIME(3) NULL
+  * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
+  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  * method : ENUM('inherited_from_site')
   ..
-  IX(status, expires_at)
-  IX(topic_id, created_at)
+  UK(grouped_news_id, topic_id)
 }
 
-entity "grouped_news_consumption\nКому группа уже предложена" as consumption {
+entity "event_history\nЯкоря событий" as history {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * grouped_news_id : BIGINT UNSIGNED <<UK, без FK>>
+  * anchor_key : VARCHAR(255)
+  * title : VARCHAR(1024)
+  event_at : DATETIME(3) NULL
+  * created_at : DATETIME(3)
+  ..
+  IX(created_at)
+}
+
+entity "custom_topics\nКастомные темы канала" as custom_topics {
   * id : BIGINT UNSIGNED <<PK>>
   --
   * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * name : VARCHAR(255)
+  * description : TEXT
+  * scope_mode : ENUM('all','broad')
+  include_keywords : JSON NULL
+  synonyms : JSON NULL
+  exclude_keywords : JSON NULL
+  * strictness : ENUM('wider','norm','narrower')
+  * status : ENUM('draft','active','paused')
+  * version : INT
+  embedding : JSON NULL
+  embedding_model : VARCHAR(128) NULL
+  embedding_version : VARCHAR(32) NULL
+  embedded_at : DATETIME(3) NULL
+}
+
+entity "custom_topic_topics\nBroad-подписки темы" as custom_topic_topics {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * custom_topic_id : BIGINT UNSIGNED <<FK custom_topics, CASCADE>>
+  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  ..
+  UK(custom_topic_id, topic_id)
+}
+
+entity "custom_topic_feedback\nОбратная связь" as custom_topic_feedback {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * custom_topic_id : BIGINT UNSIGNED <<FK custom_topics, CASCADE>>
+  grouped_news_id : BIGINT UNSIGNED NULL
+  draft_id : BIGINT UNSIGNED NULL
+  * label : ENUM('relevant','irrelevant')
+  reason : TEXT NULL
+  * client_id : BIGINT UNSIGNED <<FK clients, CASCADE>>
+  * created_at : DATETIME
+}
+
+entity "grouped_news_custom_topics\nРешение роутинга" as event_custom_topics {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
   * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
-  draft_id : BIGINT UNSIGNED NULL <<FK drafts, SET NULL>>
-  * kind : ENUM('draft','digest','skipped') = 'draft'
+  * custom_topic_id : BIGINT UNSIGNED <<FK custom_topics, CASCADE>>
+  * relevance : ENUM('exact','related')
+  confidence : ENUM('high','medium','low') NULL
+  reason : TEXT NULL
+  matcher : VARCHAR(32) NULL
+  * topic_version : INT
+  matcher_version : VARCHAR(32) NULL
+  decided_at : DATETIME(3) NULL
+  ..
+  UK(grouped_news_id, custom_topic_id)
+}
+
+entity "consumption_journal\nКому событие уже доставлено" as consumption {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * grouped_news_id : BIGINT UNSIGNED <<без FK>>
+  * anchor_key : VARCHAR(255)
+  * kind : ENUM('draft','auto','skipped')
   * consumed_at : DATETIME(3)
   ..
   UK(channel_id, grouped_news_id)
   IX(grouped_news_id)
-  IX(channel_id)
-  IX(draft_id)
+  IX(consumed_at)
 }
 
 entity "topics\n(контекст, ERD 3)" as topics {
@@ -84,54 +141,45 @@ entity "topics\n(контекст, ERD 3)" as topics {
   * code : VARCHAR(64)
 }
 
-entity "news_items\n(контекст, ERD 3)" as news {
-  * id : BIGINT UNSIGNED <<PK>>
-}
-
 entity "channels\n(контекст, ERD 1)" as channels {
   * id : BIGINT UNSIGNED <<PK>>
 }
 
-entity "drafts\n(контекст, ERD 5)" as drafts {
+entity "clients\n(контекст, ERD 1)" as clients {
   * id : BIGINT UNSIGNED <<PK>>
 }
 
 topics ||--o{ grouped : "рубрика"
-grouped ||--o{ group_sources : "все источники"
-news |o--o{ group_sources : "исходная новость"
-topics ||--o{ buffer : "рубрика"
-grouped |o..o{ buffer : "origin (логически)"
+grouped ||--o{ group_sources : "снимки источников"
+grouped ||--o{ group_topics : "broad-метки"
+grouped |o..o| history : "логический якорь (без FK)"
+channels ||--o{ custom_topics : "темы канала"
+clients |o--o{ custom_topics : "автор"
+custom_topics ||--o{ custom_topic_topics : "broad-подписки"
+topics ||--o{ custom_topic_topics : "рубрика"
+custom_topics ||--o{ custom_topic_feedback : "feedback"
+grouped ||--o{ event_custom_topics : "событие"
+custom_topics ||--o{ event_custom_topics : "решения"
 channels ||--o{ consumption : "канал"
-grouped ||--o{ consumption : "событие"
-drafts |o--o{ consumption : "черновик"
+grouped |o..o{ consumption : "событие (без FK)"
 
 note bottom of grouped
-  fingerprint = sha256(topic_code + "|" + sorted news_item_ids).
-  TTL 2 часа. Одна группа — одно событие,
-  одна новость попадает ровно в одну группу.
+  fingerprint = sha256(sorted external_id).
+  TTL 12 часов. Одна группа — одно событие.
   Заголовок существующей группы при инкременте не меняется.
 end note
 
 note bottom of group_sources
   Это снимок, а не ссылка на живой news_items.
-  body, url, image_urls и published_at копируются при группировке.
+  Для генерации берутся только источники, видимые каналу.
   Ручная стилизация не создаёт group_sources:
   генератор получает in-memory источник.
 end note
 
-note bottom of buffer
-  Создаётся при TTL-очистке, если у просроченной группы
-  остались активные каналы без consumption/draft.
-  reason показывает, почему канал не получил пост.
-  TTL 6 часов. В текущем коде буфер только архивируется:
-  потребителя, который возвращает его в генерацию, нет.
-end note
-
 note bottom of consumption
   Не даёт предложить одно событие одному каналу повторно.
-  kind='draft' при создании черновика,
-  kind='skipped' при ручной очистке очереди
-  или если у группы не осталось источников.
+  kind='draft' для ручного согласования, 'auto' для автопубликации,
+  'skipped' при очистке очереди. Журнал переживает удаление группы.
 end note
 
 @enduml

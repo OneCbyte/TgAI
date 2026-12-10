@@ -41,8 +41,9 @@ loop каждые 30 секунд
   W -> DB : каналы, у которых next_run_at <= now
   W -> DS : генерация поста по группе
   DS --> W : текст
-  W -> DB : drafts (pending/approved)\n+ grouped_news_consumption
+  W -> DB : drafts (pending/approved)\n+ consumption_journal
 end
+note over W, DB : Кастомные темы проверяются LLM-роутингом\n(routing service, lock:routing).
 alt ручной режим
   W -> U : превью + Approve / Reject / Edit
   U -> B : решение

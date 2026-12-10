@@ -77,6 +77,35 @@ entity "notification_log\nЖурнал уведомлений" as notifications 
   IX(client_id, created_at)
 }
 
+entity "consumption_journal\nЖурнал доставки событий" as consumption {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * grouped_news_id : BIGINT UNSIGNED <<без FK>>
+  * anchor_key : VARCHAR(255)
+  * kind : ENUM('draft','auto','skipped')
+  * consumed_at : DATETIME(3)
+  ..
+  UK(channel_id, grouped_news_id)
+  IX(grouped_news_id)
+  IX(consumed_at)
+}
+
+entity "llm_usage\nРасход LLM" as llm_usage {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
+  * purpose : VARCHAR(32)
+  model : VARCHAR(128) NULL
+  * prompt_tokens : INT UNSIGNED
+  * completion_tokens : INT UNSIGNED
+  * total_tokens : INT UNSIGNED
+  * created_at : DATETIME(3)
+  ..
+  IX(channel_id, created_at)
+  IX(created_at)
+}
+
 entity "channels\n(контекст, ERD 1)" as channels {
   * id : BIGINT UNSIGNED <<PK>>
 }
@@ -99,6 +128,9 @@ drafts ||--o| publications : "0..1 публикация"
 channels ||--o{ publications : "канал"
 clients ||--o{ notifications : "получатель"
 channels |o--o{ notifications : "канал"
+channels ||--o{ consumption : "полученные события"
+grouped |o..o{ consumption : "событие (без FK)"
+channels o|--o{ llm_usage : "расход LLM"
 
 note bottom of drafts
   pending → approved / rejected → published / expired.
@@ -129,6 +161,17 @@ note bottom of notifications
   ошибки генерации, реактивацию, публикацию,
   зависшую публикацию и системные рассылки.
   TTL журнала — 5 дней.
+end note
+
+note bottom of consumption
+  Не даёт предложить одно событие одному каналу повторно.
+  kind='draft' для ручного согласования, 'auto' для автопубликации,
+  'skipped' при очистке очереди. Журнал переживает удаление группы.
+end note
+
+note bottom of llm_usage
+  Минимальный журнал расхода LLM: purpose, model и токены.
+  Используется метриками /status; retention не задан.
 end note
 
 @enduml

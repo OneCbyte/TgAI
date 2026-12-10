@@ -10,7 +10,7 @@ System_Ext(tg, "Telegram Bot API", "Updates, сообщения, превью, �
 Container_Boundary(boundary, "NewsShifter") {
   Container(bot, "TG-бот", "Python 3.11, aiogram 3", "Long polling, меню и FSM,\nканалы, роли, настройки,\nпромпты, ручные посты,\nсогласование и стилизация")
   Container(worker, "Worker", "Python, ARQ", "Cron-задачи: сбор, группировка,\nгенерация, публикация,\nTTL-очистка, stale-публикации")
-  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "28 таблиц: пользователи,\nканалы, новости, группы,\nчерновики, публикации,\nуведомления, метрики и настройки")
+  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "31 таблица: пользователи,\nканалы, источники, новости,\nгруппы, роутинг, черновики,\nпубликации, метрики и настройки")
   ContainerDb(redis, "Redis 7", "ARQ + FSM + locks", "Очередь ARQ, состояния FSM,\nlock:bot:polling,\nlock:source:{id},\nlock:routing,\nlock:channel:{id}")
 }
 

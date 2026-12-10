@@ -18,18 +18,22 @@ note over W
 end note
 
 loop каждая grouped_news из batch
-  W -> DB : get_grouped_news_sources()\n(position, id)
-  alt источников нет
+  W -> DB : get_grouped_news_sources()\nтолько видимые каналу источники\n(position, id)
+  alt разрешённых источников нет
     W -> DB : mark_group_consumed(kind='skipped')
     W -> W : следующая группа
   else источники есть
-    W -> DB : topic.name_ru + image_urls группы
+    W -> DB : topic.name_ru + image_urls\nтолько по разрешённым источникам
     W -> W : собрать system prompt:\nbase + style + persona + emotion\n+ "Уложись в N символов"
-    W -> DS : generate_post_from_group()\nвсе источники: body ≤ 8k каждый,\nсуммарно ≤ 32k UTF-16
+    W -> DS : generate_post_from_group()\nразрешённые источники: body ≤ 8k каждый,\nсуммарно ≤ 32k UTF-16
     DS --> W : plain text
-    W -> W : to_plain_text + trim_utf16(max_chars)
+    alt пустой ответ
+      W -> DB : job.consecutive_failures += 1
+      W -> W : группа остаётся fresh, пропуск
+    else текст получен
+    W -> W : to_plain_text + trim_utf16(max_chars)\n+ проверка голых URL в auto
     alt show_source_links=1
-      W -> W : source_links = снимок\n[source_name, url] всех источников
+      W -> W : source_links = снимок\n[source_name, url] только разрешённых источников
     else
       W -> W : source_links = NULL
     end
@@ -37,13 +41,14 @@ loop каждая grouped_news из batch
     note right
       create_draft блокирует settings/drafts_limit,
       проверяет pending < drafts_limit,
-      пишет grouped_news_consumption(kind='draft').
+      пишет consumption_journal(kind='auto'|'draft').
       DraftLimitExceeded → прервать batch.
     end note
-    alt mode='auto'
-      W -> DB : draft.status='approved'
-    else mode='manual'
+    alt mode='auto' и нет голой ссылки
+      W -> DB : draft.status='approved', auto_approved=true
+    else mode='manual' или голая ссылка
       W -> W : запомнить draft для превью
+    end
     end
   end
 end
@@ -52,7 +57,12 @@ W -> DB : reschedule(next_run_at += generate_interval,\nreset_incident если 
 
 alt mode='auto'
   loop каждый созданный draft
-    W -> R : enqueue publish_draft(draft_id)
+    alt draft.auto_approved
+      W -> R : enqueue publish_draft(draft_id)
+    else голая ссылка
+      W -> TG : превью ручного согласования
+      W -> DB : upsert draft_previews
+    end
   end
 else mode='manual'
   loop каждый созданный draft

@@ -1,8 +1,8 @@
 # NewsShifter
 
-NewsShifter — Telegram-ассистент для новостных каналов. Он собирает новости Lenta.ru и РБК по внутренним темам, группирует одинаковые события, готовит посты с учётом настроек канала и публикует их вручную после согласования или автоматически.
+NewsShifter — Telegram-ассистент для новостных каналов. Он собирает новости из Lenta.ru, РБК и Telegram-источников, группирует одинаковые события, готовит посты с учётом настроек канала и публикует их вручную после согласования или автоматически.
 
-> **Текущее состояние:** реализованы роли `owner`/`admin`, приглашения, настройки каналов, персональные уведомления, ручное согласование, контент-настройки, ручные посты и стилизация, автоматическая публикация, retries и image cache. Подключены парсеры Lenta.ru и РБК; production Worker использует `GroupingSplitter` и отдельные DeepSeek-клиенты для группировки и генерации. После группировки исходные `news_items` удаляются, снимки источников остаются в `grouped_news_sources`. Worker работает через ARQ, bot и worker имеют runtime guard; polling защищён Redis-lock. Локальный dev-stack поднимает только MySQL/Redis, а `docker-compose.prod.yml` — bot, worker и инфраструктуру в контейнерах. Подробные схемы: Mermaid-сводки в [`uml_diagrams/mermaid/`](uml_diagrams/mermaid/README.md), PlantUML-исходники и технический стек — в [`uml_diagrams/`](uml_diagrams/README.md).
+> **Текущее состояние:** реализованы роли `owner`/`admin`, приглашения, настройки каналов, персональные уведомления, ручное согласование, контент-настройки, ручные посты и стилизация, автоматическая публикация, retries и image cache. Подключены парсеры Lenta.ru и РБК, а также Telegram-источники через Telethon с подпиской канала на источник. Production Worker использует `GroupingSplitter` и отдельные DeepSeek-клиенты для группировки и генерации. После группировки исходные `news_items` удаляются, снимки источников остаются в `grouped_news_sources`. Worker работает через ARQ, bot и worker имеют runtime guard; polling защищён Redis-lock. Локальный dev-stack поднимает только MySQL/Redis, а `docker-compose.prod.yml` — bot, worker и инфраструктуру в контейнерах. Подробные схемы: Mermaid-сводки в [`uml_diagrams/mermaid/`](uml_diagrams/mermaid/README.md), PlantUML-исходники и технический стек — в [`uml_diagrams/`](uml_diagrams/README.md).
 
 Архитектура и сценарии:
 - Сводные Mermaid-диаграммы — [`uml_diagrams/mermaid/`](uml_diagrams/mermaid/README.md): единые C4, ERD и sequence.
@@ -75,15 +75,18 @@ publications            — результат публикации
 ### Новости и топики
 
 - `parsers/registry.py` подключает `LentaParser` и `RbcParser`. Оба парсера собирают новости по активным маппингам `source_topic_rubrics`; статьи обогащаются текстом, ссылкой и изображениями, когда источник это предоставляет.
+- `news_items` — глобальный сырой пул: источники не создают отдельные пер-темовые очереди, а тема источника используется только для broad-меток.
+- Telegram-источники описываются в `sources.kind='telegram'` и `telegram_sources`; канал видит их после подписки в `channel_sources`. `lock:source` защищает сбор каждого источника независимо от канала.
 - Топики кросс-источниковые: `topics` + `source_topic_rubrics` (`source_id`, `topic_id`, `rubric_code`). Seed содержит 10 маппингов Lenta и 5 RBC; алиасы `economy→economics`, `tech→science`, `security→forces`.
 - `split/grouping.py`: production Worker всегда использует `GroupingSplitter`, который наследует общий сбор из `DevSplit` и реализует глобальную группировку по заголовкам через DeepSeek. Запуск — при 20 новых новостях или через 10 минут ожидания; вход — до 60 новых новостей и до 40 групп за последние 12 часов, отобранных по лексической близости к батчу (fallback — самые свежие). После успешной группировки снимки источников сохраняются в `grouped_news_sources`, затем исходные `news_items` удаляются. `news_seen` предотвращает повторный сбор в течение 72 часов.
+- Кастомные темы канала (`custom_topics`) проверяются LLM-роутингом `routing_v1` под `lock:routing`; решения хранятся в `grouped_news_custom_topics`. Broad-scope тема требует broad-метку события в `grouped_news_topics`.
 - `split/dev.py` также содержит упрощённый алгоритм «одна новость — одна группа»; production Worker его не выбирает как режим переключаемого флага.
 - `llm/deepseek.py`: клиент DeepSeek с JSON mode, ретраями 429/5xx и отдельной обработкой 402.
 
 ### Генерация
 
 - `worker/generation.py` выбирает `grouped_news` для канала в порядке FIFO, берёт только видимые каналу источники (активные сайты и Telegram-подписки) и передаёт в генератор `topic`, спроецированный заголовок, заголовки и тексты источников с лимитами 8 000 на один источник и 32 000 UTF-16 units суммарно. Имя издания и URL в промпт не передаются — они нужны только для ссылки-подписи. В manual-режиме за цикл обрабатывается до `generate_batch_size` групп (по умолчанию 5), в auto — одна.
-- `gen/generate.py`: `generate_post_from_group()` собирает промпт по всем источникам группы; `prompts/base_prompt.txt` задаёт system-текст, `prompts/generate_post_v1.yaml` — user-шаблон автогенерации, `prompts/stylize_v1.yaml` — user-шаблон ручной стилизации, а `prompts/Style|Persona|Emotion` — системные блоки.
+- `gen/generate.py`: `generate_post_from_group()` собирает промпт по видимым источникам группы; `prompts/base_prompt.txt` задаёт system-текст, `prompts/generate_post_v1.yaml` — user-шаблон автогенерации, `prompts/stylize_v1.yaml` — user-шаблон ручной стилизации, а `prompts/Style|Persona|Emotion` — системные блоки.
 - Генерация использует настройки `/length`, `/style`, `/persona`, `/emotions` и DeepSeek. Для генерации доступны отдельные `DEEPSEEK_GENERATOR_*` и `DEEPSEEK_GROUPER_*` параметры; общий legacy `DEEPSEEK_API_KEY` остаётся fallback. `MockLLMClient` используется тестами, не runtime-переключателем.
 
 ### Ссылки на источники и режим сна
@@ -292,13 +295,14 @@ arq worker.main.WorkerSettings
 
 Лимит ожидающих черновиков общий на канал (по умолчанию 50): учитываются все черновики, независимо от автора. При превышении лимита очистка удаляет самые старые pending. Персональные флаги участников не меняют настройки других участников.
 
-Разовый сбор одной темы без ARQ-воркера:
+Разовый сбор одного источника без ARQ-воркера:
 
 ```powershell
-python -m scripts.collect_once russia
+python -m scripts.collect_once 1
 ```
 
-Без аргумента `collect_once` использует тему `russia`.
+Аргумент — `sources.id`. Без аргумента `collect_once` берёт первый зрелый
+источник из `get_ripe_sources()`.
 
 ## Сиды, фикстуры и smoke-скрипты
 

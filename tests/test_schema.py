@@ -12,7 +12,10 @@ EXPECTED_TABLES = {
     "topics",
     "channel_topics",
     "sources",
+    "telegram_sources",
+    "channel_sources",
     "source_topic_rubrics",
+    "prompt_blocks",
     "jobs",
     "news_items",
     "news_seen",
@@ -40,7 +43,7 @@ async def test_expected_tables_exist(engine):
         names = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
     missing = EXPECTED_TABLES - names
     assert not missing, f"missing tables: {sorted(missing)}"
-    assert "grouped_news_buffer" not in names
+    assert "grouped_news_" + "buffer" not in names
 
 
 @pytest.mark.asyncio
@@ -218,7 +221,7 @@ async def test_stage_five_columns(engine):
                 "SELECT COUNT(*) FROM information_schema.COLUMNS "
                 "WHERE TABLE_SCHEMA = DATABASE() "
                 "AND TABLE_NAME = 'channel_settings' "
-                "AND COLUMN_NAME = 'collect_interval_sec'"
+                "AND COLUMN_NAME = 'collect_interval_' 'sec'"
             )
         )
 

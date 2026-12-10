@@ -30,7 +30,7 @@ loop каждый канал
     else sleep_enabled=1 и это не force
       W -> DB : reschedule(next_run_at += generate_interval)
       W -> W : пропуск
-    else тихие часы в timezone владельца и это не force
+    else тихие часы в channels.timezone\n(fallback clients.timezone) и это не force
       W -> DB : reschedule(next_run_at += generate_interval)
       W -> W : пропуск
     else mode='manual' и pending >= drafts_limit
@@ -42,8 +42,9 @@ loop каждый канал
       W -> DB : pick_fresh_grouped_news_batch(channel_id, batch)
       note right
         Только fresh, expires_at > now,
-        темы канала, без draft и без
-        grouped_news_consumption для канала.
+        есть видимый каналу источник,
+        broad ИЛИ активная custom_topic,
+        без draft и без consumption_journal.
         Сортировка FIFO: created_at ASC, id ASC.
       end note
       alt групп нет

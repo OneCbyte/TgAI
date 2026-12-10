@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import delete, func, select, update
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db import repos
 from db.session import utcnow
@@ -77,7 +77,7 @@ async def test_upsert_client_clears_blocked_flag(session_factory):
 @pytest.mark.asyncio
 async def test_news_dedup_by_source_external(session_factory):
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="dedup-1",
         topic_code="russia",
         title="Dedup",
@@ -110,7 +110,7 @@ async def test_news_dedup_by_source_external(session_factory):
 @pytest.mark.asyncio
 async def test_news_dedup_is_global(session_factory):
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="dedup-topic-1",
         topic_code="russia",
         title="Dedup topic",
@@ -144,7 +144,7 @@ async def test_news_dedup_is_global(session_factory):
 @pytest.mark.asyncio
 async def test_news_seen_blocks_same_article_after_news_delete(session_factory):
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="dedup-topic-2",
         topic_code="russia",
         title="Dedup topic 2",
@@ -186,7 +186,7 @@ async def test_news_seen_blocks_same_article_after_news_delete(session_factory):
 @pytest.mark.asyncio
 async def test_news_upsert_updates_image_urls(session_factory):
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="image-update-1",
         topic_code="russia",
         title="Image update",
@@ -252,7 +252,7 @@ async def test_two_minute_generation_interval_and_batch_size(
 @pytest.mark.asyncio
 async def test_news_upsert_fills_missing_body(session_factory):
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="fill-body-1",
         topic_code="russia",
         title="Fill body",
@@ -633,7 +633,7 @@ async def test_publication_two_phase_posts_count(session_factory, make_channel, 
 async def test_ttl_delete_news_and_grouped_news(session_factory, make_grouped_news):
     async with session_factory() as session:
         item = NewsItem(
-            source_code=NewsSource.LENTA,
+            source_code="lenta",
             external_id="ttl-news-1",
             topic_code="russia",
             title="TTL news",

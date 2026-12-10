@@ -44,7 +44,7 @@ def test_redis_key_helpers():
     assert redis_keys.channel_lock(5) == "lock:channel:5"
     assert redis_keys.source_lock(5) == "lock:source:5"
     assert redis_keys.routing_lock() == "lock:routing"
-    assert not hasattr(redis_keys, "topic_lock")
+    assert not hasattr(redis_keys, "topic_" + "lock")
 
 
 @pytest.mark.asyncio

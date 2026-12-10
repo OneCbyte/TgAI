@@ -268,28 +268,9 @@ def downgrade() -> None:
         ["id"],
     )
 
-    op.drop_index(
-        "ix_grouped_news_consumption_grouped_news_id",
-        table_name="grouped_news_consumption",
-    )
-    op.drop_index(
-        "ix_grouped_news_consumption_draft_id",
-        table_name="grouped_news_consumption",
-    )
-    op.drop_index(
-        "ix_grouped_news_consumption_channel_id",
-        table_name="grouped_news_consumption",
-    )
+    # MySQL drops indexes and FKs together with the table. Dropping the
+    # composite FK indexes explicitly fails while the FK still exists.
     op.drop_table("grouped_news_consumption")
-
-    op.drop_index(
-        "ix_grouped_news_buffer_topic_created_at",
-        table_name="grouped_news_buffer",
-    )
-    op.drop_index(
-        "ix_grouped_news_buffer_status_expires_at",
-        table_name="grouped_news_buffer",
-    )
     op.drop_table("grouped_news_buffer")
 
     op.drop_index("ix_news_seen_expires_at", table_name="news_seen")

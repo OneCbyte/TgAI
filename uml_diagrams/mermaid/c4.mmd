@@ -6,8 +6,8 @@ flowchart LR
   subgraph ns["NewsShifter — Python 3.11"]
     bot["TG-бот · aiogram 3<br/>Long polling, FSM, роли, меню,<br/>настройки, prompts, ручной пост,<br/>согласование и ручная стилизация"]
     worker["Worker · ARQ<br/>Сбор, группировка, генерация,<br/>публикация, TTL cleanup,<br/>stale recovery"]
-    mysql[("MySQL 8.0 · InnoDB<br/>28 таблиц<br/>Каналы, пользователи, настройки,<br/>новости, группы, drafts, публикации, llm_usage")]
-    redis[("Redis 7<br/>ARQ queue + FSM + locks<br/>polling, topic, channel")]
+    mysql[("MySQL 8.0 · InnoDB<br/>31 таблица<br/>Каналы, пользователи, настройки,<br/>источники, новости, группы, drafts, публикации, метрики")]
+    redis[("Redis 7<br/>ARQ queue + FSM + locks<br/>polling, source, routing, channel")]
     cli["CLI / эксплуатация<br/>notify.py, Alembic, seeds, smoke"]
   end
 
@@ -42,7 +42,7 @@ flowchart LR
   class bot,worker,mysql,redis,cli runtime
   class tg,lenta,rbc,ds external
 
-  noteSources["Подключены только Lenta.ru и РБК.<br/>t.me/s и TBD не реализованы."] -.-> worker
+  noteSources["Lenta.ru и РБК — сайты; Telegram-источники подключаются как sources.kind='telegram' и channel_sources.<br/>t.me/s и TBD не реализованы."] -.-> worker
   noteRuntime["Runtime guard проверяет bot username,<br/>MySQL DB и Redis DB; Redis DB prod/test разделены.<br/>В production DB и Redis не публикуются наружу."] -.-> redis
   noteJobs["Collector работает, даже если каналы спят.<br/>Генерация учитывает sleep, quiet hours и drafts_limit."] -.-> worker
   noteLLM["Отдельные DeepSeek-клиенты для группировки и генерации.<br/>Ручная стилизация — в процессе бота, всегда DeepSeek."] -.-> ds

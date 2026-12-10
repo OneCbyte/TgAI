@@ -1,22 +1,8 @@
 import hashlib
 from datetime import datetime
-from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
-
-
-class NewsSource(str, Enum):
-    """Legacy source codes kept for backward compatibility.
-
-    ``NewsItem.source_code`` is now a free-form string, so new sources do not
-    need to be added to this enum.
-    """
-
-    LENTA = "lenta"
-    RBC = "rbc"
-    TG_PRESET = "tg_preset"
-    NEWS_TBD = "news_tbd"
 
 
 class NewsItem(BaseModel):
@@ -116,4 +102,4 @@ class NewsItem(BaseModel):
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-__all__ = ["NewsSource", "NewsItem"]
+__all__ = ["NewsItem"]

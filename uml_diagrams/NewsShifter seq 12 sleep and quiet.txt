@@ -82,10 +82,7 @@ note right : force обходит sleep и тихие часы,\nно не от�
 == Просроченные группы ==
 ARQ -> W : cleanup_ttl (раз в час)
 W -> DB : expired grouped_news
-alt у группы есть каналы без consumption/draft
-  W -> DB : grouped_news_buffer\n(reason='sleep' | 'quiet_hours' | 'unprocessed' | 'mixed')
-  note right : Это архивная копия на 6 часов.\nПотребителя, возвращающего буфер\nв генерацию, в текущем коде нет.
-end
 W -> DB : удалить news_items и grouped_news
+note right : Архивного буфера нет.\nevent_history и consumption_journal\nне имеют FK на группу и переживают удаление.
 
 @enduml

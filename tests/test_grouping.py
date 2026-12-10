@@ -7,7 +7,7 @@ import pytest
 import yaml
 from sqlalchemy import func, select, update
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db import repos
 from db.session import utcnow
@@ -42,7 +42,8 @@ def test_grouping_prompt_contains_clarifications():
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
 
     assert data["id"] == "grouping"
-    assert data["version"] == 1
+    assert data["version"] == 2
+    assert "topic_code" not in data["system"]
     assert "source_name" in data["system"]
     assert "published_at" in data["system"]
     assert "существующих групп нет" in data["system"]
@@ -298,7 +299,7 @@ async def _add_item(
     topic_code: str = "russia",
 ) -> int:
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id=external_id,
         topic_code=topic_code,
         title=title,

@@ -146,21 +146,13 @@ alembic upgrade head
 После миграции колонок `post_style`, `post_style_prompt`, `post_emotion`,
 `post_emotion_prompt` больше нет.
 
-При обновлении до `a7c9e1f3b5d2` сначала сделайте бэкап БД. Миграция:
+Для обновления существующей БД используйте `alembic upgrade head`. Актуальная
+схема потребления — `consumption_journal`; старые таблицы архива групп и
+потребления удалены миграциями Этапов 3 и 12. Исторические миграции сохраняют
+свои upgrade/downgrade-ветки, но в текущем runtime этих таблиц нет.
 
-- создаёт `news_seen`, `grouped_news_buffer`, `grouped_news_consumption`;
-- добавляет `grouped_news_sources.image_urls`;
-- делает `publications.draft_id` nullable с `ON DELETE SET NULL`;
-- заполняет `news_seen` и `grouped_news_consumption` из текущих данных;
-- сокращает TTL существующих `grouped_news` до 12 часов.
-
-Миграция `b8d4e6f2a1c3` дополнительно:
-
-- снижает TTL `grouped_news` до 2 часов;
-- снижает TTL `grouped_news_buffer` до 6 часов;
-- добавляет `skipped` в `grouped_news_consumption.kind` для `/clear_queue`.
-
-После миграции первый `cleanup_ttl` архивирует и удалит старые группы, а `cleanup_drafts` — старые черновики. Бота и воркер на время миграции лучше остановить.
+После миграции `cleanup_ttl` удалит просроченные группы, а `cleanup_drafts` —
+старые черновики. Бота и воркер на время миграции лучше остановить.
 
 Для старых новостей с пустым `body`:
 
@@ -418,6 +410,6 @@ Get-CimInstance Win32_Process |
 
 - Production Worker использует реальные DeepSeek API для группировки и генерации; нужны `DEEPSEEK_GROUPER_API_KEY` и `DEEPSEEK_GENERATOR_API_KEY` либо общий legacy `DEEPSEEK_API_KEY`. `MockLLMClient` используется в тестах, переключателя `USE_STUBS` в runtime нет.
 - Подключены источники Lenta.ru и РБК. Telegram-пресет и источник `news_tbd` не реализованы. Для темы `forces` нет активного маппинга источников.
-- Архив `grouped_news_buffer` сохраняет просроченные необработанные группы на 6 часов, но в текущем коде нет consumer, который возвращает их в генерацию.
+- Просроченные необработанные группы удаляются без архива; `event_history` хранит якоря событий 14 дней.
 - Тесты мокают внешние вызовы; живые проверки Telegram и DeepSeek выполняются отдельно.
 - `docker-compose.yml` — dev-инфраструктура (MySQL/Redis); `docker-compose.prod.yml` контейнеризует также bot/worker. На текущем этапе production stack запускается на ПК, VPS-перенос отложен.

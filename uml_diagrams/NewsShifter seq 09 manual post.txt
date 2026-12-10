@@ -26,7 +26,7 @@ else доступ есть
   B -> DB : create_draft(channel_id,\ngrouped_news_id=NULL,\ntext, image_file_ids,\nsource='manual', status='pending')
   note right
     Лимит pending проверяется под блокировкой.
-    grouped_news_consumption не создаётся,
+    consumption_journal не создаётся (grouped_news_id=NULL),
     source_links не заполняется.
   end note
   alt DraftLimitExceeded
