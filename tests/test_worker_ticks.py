@@ -29,7 +29,7 @@ async def test_tick_collector_isolates_source_failure(session_factory, monkeypat
             ]
         ),
     )
-    monkeypatch.setattr(repos, "count_new_items", AsyncMock(return_value=1))
+    monkeypatch.setattr(repos, "grouping_is_due", AsyncMock(return_value=True))
 
     ctx = {"session_factory": session_factory, "split": split}
     await tick_collector(ctx)  # must not raise
@@ -39,7 +39,7 @@ async def test_tick_collector_isolates_source_failure(session_factory, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_tick_collector_skips_grouping_without_new_items(
+async def test_tick_collector_skips_grouping_when_trigger_not_ready(
     session_factory, monkeypatch
 ):
     split = AsyncMock()
@@ -51,7 +51,7 @@ async def test_tick_collector_skips_grouping_without_new_items(
         "get_ripe_sources",
         AsyncMock(return_value=[SimpleNamespace(id=1)]),
     )
-    monkeypatch.setattr(repos, "count_new_items", AsyncMock(return_value=0))
+    monkeypatch.setattr(repos, "grouping_is_due", AsyncMock(return_value=False))
 
     ctx = {"session_factory": session_factory, "split": split}
     await tick_collector(ctx)

@@ -110,7 +110,10 @@ class DevSplit(Split):
 
     async def cluster(self) -> int:
         async with self.session_factory() as session:
-            rows = await repos.get_new_items(session)
+            rows = await repos.get_new_items(
+                session,
+                limit=repos.GROUPING_MAX_ITEMS,
+            )
             topic_codes = await repos.get_topic_codes(session)
 
             count = 0
@@ -132,6 +135,10 @@ class DevSplit(Split):
                     if existing is None:
                         continue
                     grouped_news_id = existing.id
+                    await repos.extend_grouped_news_expiry(
+                        session,
+                        grouped_news_id,
+                    )
                 await repos.insert_grouped_news_source(
                     session,
                     grouped_news_id,

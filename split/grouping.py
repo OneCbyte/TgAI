@@ -149,8 +149,8 @@ class GroupingSplitter(DevSplit):
         session_factory: async_sessionmaker[AsyncSession],
         llm_client,
         *,
-        max_items: int = 60,
-        existing_limit: int = 20,
+        max_items: int = repos.GROUPING_MAX_ITEMS,
+        existing_limit: int = repos.GROUPING_EXISTING_LIMIT,
         parsers: dict | None = None,
     ) -> None:
         super().__init__(session_factory, parsers=parsers)
@@ -225,6 +225,10 @@ class GroupingSplitter(DevSplit):
                 if existing_id is not None:
                     grouped_news_id = existing_id
                     title = existing_by_id[existing_id]["title"]
+                    await repos.extend_grouped_news_expiry(
+                        session,
+                        grouped_news_id,
+                    )
                 else:
                     first_item = items_by_id[group["news_item_ids"][0]]
                     external_ids = [
@@ -255,6 +259,10 @@ class GroupingSplitter(DevSplit):
                                 "failed to resolve grouped_news by fingerprint"
                             )
                         grouped_news_id = existing_group.id
+                        await repos.extend_grouped_news_expiry(
+                            session,
+                            grouped_news_id,
+                        )
 
                 position = await repos.count_grouped_news_sources(
                     session,

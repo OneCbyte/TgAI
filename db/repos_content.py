@@ -8,7 +8,11 @@ from sqlalchemy.orm import aliased
 from contracts.news import NewsItem
 from db import models as m
 from db.repos_core import (
+    GROUPED_NEWS_CANDIDATE_HOURS,
     GROUPED_NEWS_TTL_HOURS,
+    GROUPING_EXISTING_LIMIT,
+    GROUPING_MAX_WAIT_SEC,
+    GROUPING_TRIGGER_N,
     IMAGE_CACHE_TTL_DAYS,
     NEWS_SEEN_TTL_HOURS,
     NEWS_TTL_HOURS,
@@ -170,7 +174,7 @@ async def get_new_items(
     statement = (
         select(m.NewsItem)
         .where(m.NewsItem.status == "new")
-        .order_by(m.NewsItem.published_at.desc(), m.NewsItem.fetched_at.desc())
+        .order_by(m.NewsItem.fetched_at.asc(), m.NewsItem.id.asc())
     )
     if limit is not None:
         statement = statement.limit(limit)
@@ -180,8 +184,8 @@ async def get_new_items(
 
 async def get_recent_grouped_news(
     session: AsyncSession,
-    hours: int = GROUPED_NEWS_TTL_HOURS,
-    limit: int = 20,
+    hours: int = GROUPED_NEWS_CANDIDATE_HOURS,
+    limit: int = GROUPING_EXISTING_LIMIT,
 ) -> list[m.GroupedNews]:
     now = utcnow()
     cutoff = now - timedelta(hours=hours)
@@ -348,6 +352,21 @@ async def insert_grouped_news(
     return int(result.lastrowid)
 
 
+
+
+async def extend_grouped_news_expiry(
+    session: AsyncSession,
+    grouped_news_id: int,
+) -> None:
+    await session.execute(
+        update(m.GroupedNews)
+        .where(m.GroupedNews.id == grouped_news_id)
+        .values(
+            status="fresh",
+            expires_at=utcnow()
+            + timedelta(hours=GROUPED_NEWS_TTL_HOURS),
+        )
+    )
 
 
 async def insert_grouped_news_source_data(
@@ -540,13 +559,33 @@ async def get_topic_codes(session: AsyncSession) -> dict[int, str]:
     return {topic_id: code for topic_id, code in result.all()}
 
 
-async def count_new_items(session: AsyncSession) -> int:
-    count = await session.scalar(
-        select(func.count(m.NewsItem.id)).where(
-            m.NewsItem.status == "new"
+async def get_new_pool_stats(
+    session: AsyncSession,
+) -> tuple[int, datetime | None]:
+    count, oldest = (
+        await session.execute(
+            select(
+                func.count(m.NewsItem.id),
+                func.min(m.NewsItem.fetched_at),
+            ).where(m.NewsItem.status == "new")
         )
+    ).one()
+    return int(count or 0), oldest
+
+
+async def grouping_is_due(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    count, oldest = await get_new_pool_stats(session)
+    if count >= GROUPING_TRIGGER_N:
+        return True
+    if oldest is None:
+        return False
+    return (now or utcnow()) - oldest >= timedelta(
+        seconds=GROUPING_MAX_WAIT_SEC
     )
-    return int(count or 0)
 
 
 async def update_topic_last_collected(

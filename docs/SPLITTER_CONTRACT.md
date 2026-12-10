@@ -41,9 +41,10 @@
 ```text
 Lenta/parser
     -> news_items (status='new')
-    -> GroupingSplitter.cluster(topic_code)
-        -> SELECT новых news_items (до 60)
-        -> SELECT свежих grouped_news за 2 часа (до 20)
+    -> GroupingSplitter.cluster()
+        -> триггер: 20 новых ИЛИ 10 минут ожидания
+        -> SELECT новых news_items (до 60, самые старые первыми)
+        -> SELECT свежих grouped_news за 12 часов (до 20)
         -> LLM: system + JSON payload
         -> validate_group_response()
         -> grouped_news + grouped_news_sources (body + image_urls)
@@ -51,7 +52,7 @@ Lenta/parser
         -> news_seen хранит дедупликацию 72 часа
 ```
 
-`collect(topic_code)` — отдельный шаг, который только наполняет `news_items`.
+`collect(source_id)` — отдельный шаг, который только наполняет `news_items`.
 Группировщик не вызывает парсеры в `cluster()`. После успешной группировки
 исходные `news_items` удаляются в той же транзакции; при ошибке транзакция
 откатывается, и новости остаются `status='new'`.
@@ -62,8 +63,8 @@ Lenta/parser
 
 ```python
 class Split(Protocol):
-    async def collect(self, topic_code: str) -> int: ...
-    async def cluster(self, topic_code: str) -> int: ...
+    async def collect(self, source_id: int) -> int: ...
+    async def cluster(self) -> int: ...
 ```
 
 Текущая production-реализация:
@@ -75,7 +76,7 @@ splitter = GroupingSplitter(
     max_items=60,
     existing_limit=20,
 )
-created_or_updated = await splitter.cluster("russia")
+created_or_updated = await splitter.cluster()
 ```
 
 ### Важно про возвращаемое значение
@@ -84,9 +85,9 @@ created_or_updated = await splitter.cluster("russia")
 новых и продолженных существующих. Это не число новостей и не число
 созданных строк в БД.
 
-`collect()` возвращает число новых `news_items`, добавленных в буфер.
-Повторно уже обработанная новость не вставляется: её `(source_id, external_id)`
-остаётся в `news_seen` до 72 часов.
+`collect(source_id)` возвращает число новых `news_items`, добавленных
+в глобальный пул. Повторно уже обработанная новость не вставляется:
+её `(source_id, external_id)` остаётся в `news_seen` до 72 часов.
 
 Production Worker всегда создаёт `GroupingSplitter` и использует DeepSeek для группировки.
 `GroupingSplitter` наследует сбор новостей у `DevSplit` и переопределяет `cluster()`.
@@ -117,16 +118,15 @@ await llm_client.chat(messages, json_mode=True, timeout=60)
 
 ## 5. Входные данные
 
-### 5.1. Топик
+### 5.1. Глобальный пул
 
-`topic_code` — канонический код топика после `resolve_topic_code()`.
-Алиасы (`economy -> economics`, `tech -> science`, `security -> forces`)
-уже разрешены до вызова LLM. В одном вызове всегда один топик.
+После перехода на глобальный пул `topic_code` больше не передаётся в LLM:
+один вызов обрабатывает новости всех тем. Тема не входит и в fingerprint.
 
 ### 5.2. Новые новости
 
 На вход группировщик берёт до **60** `news_items` со `status='new'`,
-отсортированных по `published_at DESC, fetched_at DESC`.
+отсортированных по `fetched_at ASC, id ASC` (сначала самые старые).
 
 В LLM по каждой новости уходят только эти поля:
 
@@ -147,7 +147,7 @@ await llm_client.chat(messages, json_mode=True, timeout=60)
 Для инкрементальной группировки передаются до **20** групп:
 
 - `grouped_news.status = 'fresh'`;
-- созданы за последние **2 часа**;
+- созданы за последние **12 часов**;
 - отсортированы по `created_at DESC`.
 
 В LLM уходят только:
@@ -165,7 +165,6 @@ await llm_client.chat(messages, json_mode=True, timeout=60)
 
 ```json
 {
-  "topic_code": "russia",
   "existing_groups": [
     {
       "grouped_news_id": 486,
@@ -210,7 +209,7 @@ await llm_client.chat(messages, json_mode=True, timeout=60)
   },
   {
     "role": "user",
-    "content": "{\"topic_code\": \"russia\", \"existing_groups\": [...], \"items\": [...]}"
+    "content": "{\"existing_groups\": [...], \"items\": [...]}"
   }
 ]
 ```
@@ -371,8 +370,8 @@ JSON-контракт ответа от этого не меняется.
 ### Новая группа
 
 1. Считается fingerprint:
-   `sha256(topic_code + "|" + sorted(news_item_ids))`.
-2. Создаётся `grouped_news` со статусом `fresh`, TTL 2 часа.
+   `sha256("|".join(sorted(external_id)))`.
+2. Создаётся `grouped_news` со статусом `fresh`, TTL 12 часов.
 3. Заголовок — `title` из ответа; если пустой — заголовок первой новости,
    обрезанный до 150 символов.
 4. В `grouped_news_sources` копируются `source_id`, `source_name`,
@@ -384,7 +383,8 @@ JSON-контракт ответа от этого не меняется.
 1. Используется `existing_grouped_news_id`.
 2. Заголовок существующей группы **не меняется**; `title` из ответа
    игнорируется.
-3. Новые источники добавляются в `grouped_news_sources` с позицией в конце.
+3. Новые источники добавляются в `grouped_news_sources` с позицией в конце;
+   `expires_at` группы продлевается на 12 часов.
 4. Исходные `news_items` удаляются; `news_seen` хранит запись ещё 72 часа.
 
 ### Итог
@@ -405,10 +405,10 @@ JSON-контракт ответа от этого не меняется.
 | DeepSeek 429/5xx | ретраи клиента (до 3 попыток с backoff) |
 | DeepSeek 402 | ошибка без ретрая |
 | Ошибка записи в БД | транзакция откатывается |
-| Ошибка в одном топике | collector ловит исключение, пишет лог, переходит к следующему топику |
+| Ошибка одного источника | collector ловит исключение, пишет лог, переходит к следующему источнику |
 
-При ошибке валидации `topic.last_collected_at` не обновляется, поэтому
-топик будет повторён в следующем цикле collector. Частично записанных групп
+При ошибке валидации `sources.last_parsed_at` не обновляется, поэтому
+источник будет повторён в следующем цикле collector. Частично записанных групп
 не будет.
 
 ## 11. Лимиты
@@ -417,7 +417,7 @@ JSON-контракт ответа от этого не меняется.
 |---|---|
 | Новостей в одном запросе | до 60 |
 | Существующих групп | до 20 |
-| Окно существующих групп | 2 часа, `status='fresh'` |
+| Окно существующих групп | 12 часов, `status='fresh'` |
 | `snippet` | до 1000 символов в БД; fallback `body[:300]` |
 | `title` группы в БД | до 1024 символов |
 | `title` новой группы | до 150 символов; validator отклоняет длиннее |

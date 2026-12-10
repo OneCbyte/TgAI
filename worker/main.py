@@ -110,15 +110,15 @@ async def tick_collector(ctx: dict) -> None:
 
     async with session_factory() as session:
         try:
-            has_new = await repos.count_new_items(session) > 0
+            due = await repos.grouping_is_due(session)
         except Exception:
             await session.rollback()
-            logger.exception("Не удалось проверить глобальный пул")
+            logger.exception("Не удалось проверить триггер группировки")
             return
 
-    if not has_new:
+    if not due:
         logger.info(
-            "sources=%s new=%s grouped=0",
+            "sources=%s new=%s grouped=0 (trigger not ready)",
             len(ripe_sources),
             total_new,
         )
