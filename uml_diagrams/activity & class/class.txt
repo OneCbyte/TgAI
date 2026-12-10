@@ -1,0 +1,162 @@
+@startuml
+title NewsShifter — модель данных и сроки жизни
+hide circle
+skinparam classAttributeIconSize 0
+
+package "Источники" {
+  class sources <<реестр>> {
+    id: INT (был tinyint)
+    kind: site / telegram
+    code
+    display_name
+    poll_interval_sec
+    is_enabled
+  }
+  class telegram_sources {
+    source_id 1:1 к sources
+    tg_channel_id UK
+    username
+    title
+    last_message_id
+    last_parsed_at
+    status
+    error_count
+  }
+  class channel_sources <<подписки>> {
+    channel_id
+    source_id
+    added_by_client_id
+    is_enabled
+    unique channel + source
+    лимит 5 уникальных на канал
+  }
+}
+
+package "Новости и группы" {
+  class news_items <<горячий пул>> {
+    source_id
+    external_id
+    title, snippet, body
+    status new
+    unique source + external_id
+    без темы; удаляется после группировки
+  }
+  class news_seen <<72 часа>> {
+    source_id + external_id
+  }
+  class grouped_news <<TTL 12 часов>> {
+    id
+    title (проекция канала)
+    fingerprint от external_id
+    status fresh
+    expires_at
+    только группировка
+  }
+  class grouped_news_sources <<живёт с группой>> {
+    title
+    body
+    snippet (новая колонка)
+    url
+    image_urls
+  }
+  class grouped_news_topics <<broad M2M>> {
+    grouped_news_id
+    topic_id
+    метод: наследование от сайтов
+  }
+  class grouped_news_custom_topics <<роутинг M2M>> {
+    grouped_news_id
+    custom_topic_id
+    вердикт и скор
+    topic_version
+    matcher_version
+    unique group + topic
+  }
+}
+
+package "Кастомные темы" {
+  class custom_topics {
+    channel_id
+    name
+    description
+    scope: ALL / broad
+    include, synonyms, exclude
+    strictness: Шире / Норм / Уже
+    status: active / paused
+    version
+    лимит 10 на канал
+  }
+  class custom_topic_topics <<broad scope>> {
+    custom_topic_id
+    topic_id
+  }
+  class custom_topic_feedback {
+    custom_topic_id
+    grouped_news_id / draft_id
+    label relevant / irrelevant
+    client_id
+  }
+}
+
+package "История и журнал" {
+  class event_history <<append-only, 14 дней>> {
+    grouped_news_id без FK
+    anchor_key
+    title, snippet, url
+    broad-метки, кастом-темы
+    только группировка
+  }
+  class consumption_journal <<30 дней>> {
+    channel_id
+    grouped_news_id без FK
+    anchor_key
+    kind: draft / auto / skipped
+    unique channel + grouped_news_id
+  }
+}
+
+package "Черновики и публикация" {
+  class drafts <<TTL 3 ч, published 1 ч>> {
+    grouped_news_id nullable
+    text
+    source_links (проекция канала)
+    generation_meta + original_text
+    status
+  }
+  class publications {
+    draft_id
+    status
+  }
+}
+
+sources "1" -- "0..1" telegram_sources
+sources "1" -- "N" channel_sources
+sources "1" -- "N" news_items
+news_items ..> news_seen
+news_items ..> grouped_news_sources : снимок, затем удаление
+grouped_news "1" *-- "N" grouped_news_sources : CASCADE
+grouped_news "1" -- "N" grouped_news_topics
+grouped_news "1" -- "N" grouped_news_custom_topics
+custom_topics "1" -- "N" custom_topic_topics
+custom_topics "1" -- "N" grouped_news_custom_topics
+custom_topics "1" -- "N" custom_topic_feedback
+grouped_news "1" ..> "N" event_history : без FK, переживает
+grouped_news "1" ..> "N" consumption_journal : без FK, переживает
+grouped_news "1" ..> "N" drafts : SET NULL
+drafts "1" -- "0..1" publications
+
+note bottom of consumption_journal
+Без CASCADE и без TTL группы.
+Иначе через 12 часов канал забудет,
+что получил событие, и будет дубль.
+anchor_key = source_id + external_id
+самого раннего источника группы.
+end note
+
+note bottom of event_history
+Пишется в момент группировки.
+Даёт превью 20 событий за 14 дней,
+кандидатов для роутинга и датасет.
+Синтетика сюда не пишется.
+end note
+@enduml
