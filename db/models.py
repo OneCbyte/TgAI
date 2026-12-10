@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     func,
     Index,
@@ -807,6 +808,227 @@ class GroupedNewsSource(Base):
         nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+
+
+class CustomTopic(TimestampMixin, Base):
+    __tablename__ = "custom_topics"
+    __table_args__ = (
+        Index("ix_custom_topics_channel_status", "channel_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_by_client_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    scope_mode: Mapped[str] = mapped_column(
+        Enum("all", "broad", name="custom_topic_scope"),
+        nullable=False,
+    )
+    include_keywords: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    synonyms: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    exclude_keywords: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    strictness: Mapped[str] = mapped_column(
+        Enum("wider", "norm", "narrower", name="custom_topic_strictness"),
+        default="norm",
+        server_default="norm",
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        Enum("draft", "active", "paused", name="custom_topic_status"),
+        default="draft",
+        server_default="draft",
+        nullable=False,
+    )
+    version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+    # Reserved for the next iteration; never populated in this stage.
+    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+    embedding_version: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+    embedded_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
+
+
+class CustomTopicTopic(Base):
+    __tablename__ = "custom_topic_topics"
+    __table_args__ = (
+        UniqueConstraint(
+            "custom_topic_id",
+            "topic_id",
+            name="uq_custom_topic_topics_topic",
+        ),
+        Index("ix_custom_topic_topics_topic_id", "topic_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    custom_topic_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("custom_topics.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+
+class GroupedNewsTopic(Base):
+    __tablename__ = "grouped_news_topics"
+    __table_args__ = (
+        UniqueConstraint(
+            "grouped_news_id",
+            "topic_id",
+            name="uq_grouped_news_topics_topic",
+        ),
+        Index("ix_grouped_news_topics_topic_id", "topic_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    grouped_news_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("grouped_news.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    topic_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("topics.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    method: Mapped[str] = mapped_column(
+        Enum("inherited_from_site", name="grouped_news_topic_method"),
+        default="inherited_from_site",
+        server_default="inherited_from_site",
+        nullable=False,
+    )
+
+
+class CustomTopicFeedback(Base):
+    __tablename__ = "custom_topic_feedback"
+    __table_args__ = (
+        Index("ix_custom_topic_feedback_topic_id", "custom_topic_id"),
+        Index("ix_custom_topic_feedback_grouped_news_id", "grouped_news_id"),
+        Index("ix_custom_topic_feedback_client_id", "client_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    custom_topic_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("custom_topics.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    grouped_news_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        nullable=True,
+    )
+    draft_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        nullable=True,
+    )
+    label: Mapped[str] = mapped_column(
+        Enum("relevant", "irrelevant", name="custom_topic_feedback_label"),
+        nullable=False,
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    client_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.current_timestamp(),
+        nullable=False,
+    )
+
+
+class GroupedNewsCustomTopic(Base):
+    __tablename__ = "grouped_news_custom_topics"
+    __table_args__ = (
+        UniqueConstraint(
+            "grouped_news_id",
+            "custom_topic_id",
+            name="uq_grouped_news_custom_topics_topic",
+        ),
+        Index(
+            "ix_grouped_news_custom_topics_custom_topic_id",
+            "custom_topic_id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    grouped_news_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("grouped_news.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    custom_topic_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("custom_topics.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    verdict: Mapped[str] = mapped_column(
+        Enum("relevant", "irrelevant", name="custom_topic_verdict"),
+        nullable=False,
+    )
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    matcher: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    topic_version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default="1",
+        nullable=False,
+    )
+    matcher_version: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
 
 
 class EventHistory(Base):

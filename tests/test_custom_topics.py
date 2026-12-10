@@ -1,0 +1,176 @@
+import pytest
+from sqlalchemy import func, select
+
+from db import models as m
+from db import repos
+from db.repos_core import AccessDenied
+
+
+def _topic_kwargs(channel, client_id, index: int = 1) -> dict:
+    return {
+        "channel_id": channel.id,
+        "created_by_client_id": client_id,
+        "name": f"Тема {index}",
+        "description": "Подробное описание темы для проверки",
+        "scope_mode": "broad",
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_custom_topic_with_owner_and_broad_topics(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950001,
+            tg_channel_id=-100950000001,
+        )
+        owner_id = channel.created_by_client_id
+        topic_id = await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id),
+        )
+        topic = await repos.get_custom_topic(session, topic_id)
+        broad_topic = await session.scalar(
+            select(m.Topic.id).where(m.Topic.code == "russia")
+        )
+        assert topic is not None
+        assert broad_topic is not None
+        await repos.set_custom_topic_topics(session, topic_id, [broad_topic])
+        await session.commit()
+
+        selected = await repos.list_custom_topic_topics(session, topic_id)
+
+    assert topic.version == 1
+    assert topic.status == "draft"
+    assert topic.strictness == "norm"
+    assert [item.code for item in selected] == ["russia"]
+
+
+@pytest.mark.asyncio
+async def test_custom_topic_limit_is_transactional(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950002,
+            tg_channel_id=-100950000002,
+        )
+        owner_id = channel.created_by_client_id
+        topic_ids = []
+        for index in range(repos.CUSTOM_TOPICS_LIMIT):
+            topic_ids.append(
+                await repos.create_custom_topic(
+                    session,
+                    **_topic_kwargs(channel, owner_id, index),
+                )
+            )
+        await session.commit()
+
+        with pytest.raises(repos.CustomTopicLimitExceeded):
+            await repos.create_custom_topic(
+                session,
+                **_topic_kwargs(channel, owner_id, 99),
+            )
+
+        assert await repos.delete_custom_topic(session, topic_ids[0])
+        await session.commit()
+        new_id = await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id, 100),
+        )
+        await session.commit()
+        count = await session.scalar(
+            select(func.count(m.CustomTopic.id)).where(
+                m.CustomTopic.channel_id == channel.id
+            )
+        )
+
+    assert new_id is not None
+    assert count == repos.CUSTOM_TOPICS_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_custom_topic_requires_owner_or_admin(
+    session_factory,
+    make_channel,
+    make_client,
+    make_membership,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950003,
+            tg_channel_id=-100950000003,
+        )
+        owner_id = channel.created_by_client_id
+        admin_id = await make_client(session, tg_user_id=950004)
+        outsider_id = await make_client(session, tg_user_id=950005)
+        await make_membership(
+            session,
+            channel.id,
+            admin_id,
+            role="admin",
+        )
+        await session.commit()
+
+        await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, admin_id),
+        )
+        with pytest.raises(AccessDenied):
+            await repos.create_custom_topic(
+                session,
+                **_topic_kwargs(channel, outsider_id),
+            )
+
+        admin_topic = await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id, 2),
+        )
+
+    assert admin_topic is not None
+
+
+@pytest.mark.asyncio
+async def test_update_pause_and_version_bump(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950006,
+            tg_channel_id=-100950000006,
+        )
+        owner_id = channel.created_by_client_id
+        topic_id = await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id),
+        )
+        await session.commit()
+
+        updated = await repos.update_custom_topic(
+            session,
+            topic_id,
+            description="Новое подробное описание темы",
+        )
+        await session.commit()
+        assert updated is not None
+        assert updated.version == 2
+
+        assert await repos.set_custom_topic_status(
+            session,
+            topic_id,
+            "paused",
+        )
+        await session.commit()
+        paused = await repos.get_custom_topic(session, topic_id)
+
+    assert paused is not None
+    assert paused.status == "paused"
+    assert paused.version == 2

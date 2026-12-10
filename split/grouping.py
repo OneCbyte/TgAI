@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from contracts.clusters import group_fingerprint
 from db import repos
 from gen.generate import load_prompt
+from split.broad_topics import collect_inherited_topic_ids
 from split.candidates import select_group_candidates
 from split.dev import DevSplit
 from split.event_history import build_event_history_payload
@@ -174,11 +175,13 @@ class GroupingSplitter(DevSplit):
             )
             source_names = await repos.list_source_names(session)
             topic_codes = await repos.get_topic_codes(session)
+            source_kinds = await repos.get_source_kinds(session)
 
         items = [
             {
                 "news_item_id": row.id,
                 "external_id": row.external_id,
+                "topic_id": row.topic_id,
                 "topic_code": topic_codes.get(row.topic_id),
                 "source_id": row.source_id,
                 "source_name": source_names.get(
@@ -305,6 +308,18 @@ class GroupingSplitter(DevSplit):
                             grouped_news_id=grouped_news_id,
                             title=title,
                             **history,
+                        )
+                    inherited_topics = collect_inherited_topic_ids(
+                        group["news_item_ids"],
+                        items_by_id,
+                        source_kinds,
+                        topic_codes,
+                    )
+                    if inherited_topics:
+                        await repos.insert_grouped_news_topics(
+                            session,
+                            grouped_news_id,
+                            inherited_topics,
                         )
                 processed_item_ids.extend(group["news_item_ids"])
                 processed += 1

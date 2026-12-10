@@ -553,6 +553,13 @@ async def update_telegram_source_cursor(
     )
 
 
+async def get_source_kinds(session: AsyncSession) -> dict[int, str]:
+    result = await session.execute(
+        select(m.Source.id, m.Source.kind)
+    )
+    return {source_id: kind for source_id, kind in result.all()}
+
+
 async def get_topic_codes(session: AsyncSession) -> dict[int, str]:
     result = await session.execute(
         select(m.Topic.id, m.Topic.code).order_by(m.Topic.sort_order)

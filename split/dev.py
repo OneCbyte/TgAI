@@ -4,6 +4,7 @@ from contracts.clusters import group_fingerprint
 from contracts.interfaces import Split
 from db import repos
 from parsers.registry import PARSERS, create_parser
+from split.broad_topics import collect_inherited_topic_ids
 from split.event_history import build_event_history_payload
 
 
@@ -116,6 +117,7 @@ class DevSplit(Split):
                 limit=repos.GROUPING_MAX_ITEMS,
             )
             topic_codes = await repos.get_topic_codes(session)
+            source_kinds = await repos.get_source_kinds(session)
 
             count = 0
             processed_item_ids: list[int] = []
@@ -148,17 +150,17 @@ class DevSplit(Split):
                     position=0,
                 )
                 if created_new:
+                    item_data = {
+                        "source_id": row.source_id,
+                        "external_id": row.external_id,
+                        "topic_id": row.topic_id,
+                        "published_at": row.published_at,
+                        "snippet": row.snippet,
+                        "url": row.url,
+                    }
                     history = build_event_history_payload(
                         [row.id],
-                        {
-                            row.id: {
-                                "source_id": row.source_id,
-                                "external_id": row.external_id,
-                                "published_at": row.published_at,
-                                "snippet": row.snippet,
-                                "url": row.url,
-                            }
-                        },
+                        {row.id: item_data},
                     )
                     if history is not None:
                         await repos.insert_event_history(
@@ -166,6 +168,18 @@ class DevSplit(Split):
                             grouped_news_id=grouped_news_id,
                             title=row.title,
                             **history,
+                        )
+                    inherited_topics = collect_inherited_topic_ids(
+                        [row.id],
+                        {row.id: item_data},
+                        source_kinds,
+                        topic_codes,
+                    )
+                    if inherited_topics:
+                        await repos.insert_grouped_news_topics(
+                            session,
+                            grouped_news_id,
+                            inherited_topics,
                         )
                 processed_item_ids.append(row.id)
                 count += 1

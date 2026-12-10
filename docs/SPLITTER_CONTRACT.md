@@ -381,7 +381,9 @@ JSON-контракт ответа от этого не меняется.
    `title`, `body`, `url`, `image_urls`, `published_at`, `position`.
 5. В `event_history` пишется append-only строка на 14 дней с `anchor_key`
    самого раннего источника; `grouped_news_id` уникален.
-6. Исходные `news_items` удаляются; `news_seen` хранит запись ещё 72 часа.
+6. Для сайтов-источников broad-рубрики (`news_items.topic_id`, кроме `all`)
+   наследуются в `grouped_news_topics` с `method='inherited_from_site'`.
+7. Исходные `news_items` удаляются; `news_seen` хранит запись ещё 72 часа.
 
 ### Существующая группа
 

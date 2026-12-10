@@ -97,17 +97,18 @@ publications            — результат публикации
 ### Схема БД
 
 - `db/models.py`, `db/repos*.py`: SQLAlchemy-модели текущей схемы; единая Mermaid ERD — `uml_diagrams/mermaid/erd.mmd`.
-- Ключевые таблицы: `news_items`, `news_seen`, `grouped_news`, `grouped_news_sources`, `event_history`, `grouped_news_consumption`, `drafts`, `publications`.
+- Ключевые таблицы: `news_items`, `news_seen`, `grouped_news`, `grouped_news_sources`, `event_history`, `grouped_news_consumption`, `custom_topics`, `grouped_news_topics`, `drafts`, `publications`.
 - `grouped_news` содержит `title`, `fingerprint`, `status`, TTL 12 часов.
 - `grouped_news_sources` содержит копии `title`/`body`/`url`/`image_urls` источников.
 - `news_seen` хранит дедупликацию 72 часа, `grouped_news_consumption` — какие каналы уже получили группу.
 - `event_history` — append-only история событий на 14 дней; пишется при создании группы, не имеет FK на `grouped_news` и переживает её удаление.
+- `custom_topics` — кастомные темы канала (лимит 10); `grouped_news_topics` — broad-метки события, унаследованные от сайтов-источников.
 - `publications.draft_id` nullable; `sent`/`failed` publications удаляются вместе с черновиком, `sending` защищает незавершённую публикацию.
 - Черновики: TTL 3 часа, published — 1 час, pending ограничены `drafts_limit`.
 - `notification_log` удаляется через 5 дней, `image_cache` — через 7 дней.
 - `channel_settings` содержит `sleep_enabled`, `show_source_links`, `generate_interval_sec` (120–86400 секунд), `generate_batch_size` и выбранные `style_block_id`/`persona_block_id`/`emotion_block_id`.
 - `prompt_blocks` хранит системные и кастомные блоки промпта; `drafts.source_links` — JSON-снимок ссылок, `drafts.generation_meta` — коды/версии блоков, модель и `max_chars`.
-- Текущая голова Alembic: `f6a7b8c9d0e1`.
+- Текущая голова Alembic: `a1b2c3d4e5f6`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
 ### Надёжность и сервисные события
