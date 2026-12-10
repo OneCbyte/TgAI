@@ -1,5 +1,10 @@
+import re
+from pathlib import Path
+
 import pytest
 from sqlalchemy import inspect, text
+
+from db.models import Base
 
 
 EXPECTED_TABLES = {
@@ -35,6 +40,104 @@ EXPECTED_TABLES = {
     "notification_log",
     "llm_usage",
 }
+
+UML_DIR = Path(__file__).resolve().parent.parent / "uml_diagrams"
+UML_DOMAIN_ERDS = {
+    "NewsShifter ERD 1 users and channels.txt": {
+        "clients",
+        "client_preferences",
+        "channels",
+        "channel_members",
+        "channel_invites",
+    },
+    "NewsShifter ERD 2 settings and scheduler.txt": {
+        "channel_settings",
+        "prompt_blocks",
+        "topics",
+        "channel_topics",
+        "jobs",
+    },
+    "NewsShifter ERD 3 collection.txt": {
+        "sources",
+        "telegram_sources",
+        "channel_sources",
+        "source_topic_rubrics",
+        "news_items",
+        "news_seen",
+    },
+    "NewsShifter ERD 4 grouping.txt": {
+        "grouped_news",
+        "grouped_news_sources",
+        "grouped_news_topics",
+        "grouped_news_custom_topics",
+        "custom_topics",
+        "custom_topic_topics",
+        "custom_topic_feedback",
+        "event_history",
+    },
+    "NewsShifter ERD 5 drafts and publishing.txt": {
+        "drafts",
+        "draft_previews",
+        "publications",
+        "consumption_journal",
+        "notification_log",
+        "image_cache",
+        "llm_usage",
+    },
+}
+
+
+def _uml_entities(filename: str) -> list[str]:
+    text_content = (UML_DIR / filename).read_text(encoding="utf-8")
+    return re.findall(r'entity "([a-z_]+)', text_content)
+
+
+def _uml_entity_columns(filename: str) -> dict[str, set[str]]:
+    text_content = (UML_DIR / filename).read_text(encoding="utf-8")
+    result: dict[str, set[str]] = {}
+    pattern = r'entity "([a-z_]+)[^"]*" as [a-z_]+ \{(.*?)\n\}'
+    for match in re.finditer(pattern, text_content, re.S):
+        table, body = match.group(1), match.group(2)
+        columns: set[str] = set()
+        for line in body.splitlines():
+            line = line.strip()
+            if (
+                not line
+                or line.startswith("--")
+                or line.startswith("..")
+                or line.startswith("CHECK")
+                or line.startswith("IX(")
+                or line.startswith("UK(")
+            ):
+                continue
+            column = re.match(r"^\*?\s*([a-z_]+)\s*:", line)
+            if column:
+                columns.add(column.group(1))
+        result[table] = columns
+    return result
+
+
+def test_uml_erd_domains_match_models():
+    all_tables: list[str] = []
+    for filename, expected in UML_DOMAIN_ERDS.items():
+        tables = _uml_entities(filename)
+        assert len(tables) == len(set(tables)), filename
+        assert set(tables) == expected, filename
+        columns_by_table = _uml_entity_columns(filename)
+        for table in tables:
+            assert columns_by_table[table] == set(
+                Base.metadata.tables[table].columns.keys()
+            ), table
+        all_tables.extend(tables)
+
+    assert len(all_tables) == 31
+    assert len(set(all_tables)) == 31
+    assert set(all_tables) == EXPECTED_TABLES
+    assert set(all_tables) == set(Base.metadata.tables)
+
+    overview = _uml_entities("NewsShifter ERD 0 overview.txt")
+    assert len(overview) == 31
+    assert set(overview) == set(Base.metadata.tables)
 
 
 @pytest.mark.asyncio

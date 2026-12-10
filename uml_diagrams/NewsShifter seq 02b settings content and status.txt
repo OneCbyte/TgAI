@@ -25,10 +25,12 @@ note right : Если custom пуст, используется 800.\nДля и�
 
 == Статус канала ==
 U -> B : /status или "Статус канала"
-B -> DB : channel_settings, count_pending_drafts,\njob, prompt_selection, diagnostics
-DB --> B : waiting, pending, next_run_at,\nlast_collected_at, last_grouped_at
-B --> U : режим, интервалы, длина, промпты,\nсон, ссылки, публикации, очередь
+B -> DB : channel_settings, count_pending_drafts,\njob, prompt_selection, diagnostics,\nchannel_metrics + llm_usage\n+ channels.timezone
+DB --> B : waiting, pending, next_run_at,\nlast_collected_at, last_grouped_at,\nметрики за 7 дней
+B --> U : режим, интервалы, длина, промпты,\nсон, ссылки, публикации, очередь,\nметрики и время в таймзоне канала
 note right : /status доступен owner и admin;\nнастройки меняет только owner.
+  Время следующей генерации — channels.timezone,
+  fallback clients.timezone.
 
 == Ручной запуск генерации ==
 U -> B : "Сгенерировать сейчас"

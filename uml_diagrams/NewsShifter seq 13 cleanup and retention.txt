@@ -1,5 +1,5 @@
 @startuml
-title NewsShifter — TTL-очистка, архив групп и старые черновики
+title NewsShifter — TTL-очистка и retention
 autonumber
 skinparam responseMessageBelowArrow true
 skinparam maxMessageSize 235

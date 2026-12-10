@@ -1,16 +1,18 @@
 @startuml
 !include <C4/C4_Container.puml>
-title NewsShifter — C4 L2: runtime-контейнеры (актуально на 03.12.2026)
+title NewsShifter — C4 L2: runtime-контейнеры (актуально на 10.12.2026)
 
 Person(owner, "Владелец канала", "Настройки, приглашения, согласование")
 Person(admin, "Администратор канала", "Ручные посты и согласование")
 
 System_Ext(tg, "Telegram Bot API", "Updates, сообщения, превью, публикация")
+System_Ext(tg_api, "Telegram API (Telethon)", "История Telegram-каналов")
 
 Container_Boundary(boundary, "NewsShifter") {
   Container(bot, "TG-бот", "Python 3.11, aiogram 3", "Long polling, меню и FSM,\nканалы, роли, настройки,\nпромпты, ручные посты,\nсогласование и стилизация")
-  Container(worker, "Worker", "Python, ARQ", "Cron-задачи: сбор, группировка,\nгенерация, публикация,\nTTL-очистка, stale-публикации")
-  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "31 таблица: пользователи,\nканалы, источники, новости,\nгруппы, роутинг, черновики,\nпубликации, метрики и настройки")
+  Container(worker, "Worker", "Python, ARQ", "Cron: сбор, глобальная группировка,\nLLM-роутинг, генерация, публикация,\nTTL-очистка, stale-публикации")
+  Container(tg_parser, "TG-parser", "Python, Telethon", "Сбор Telegram-источников:\nhistory по last_message_id,\nдедуп и upsert в глобальный пул")
+  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "31 таблица: пользователи,\nканалы, источники, глобальный пул,\nгруппы, роутинг, черновики,\nпубликации, метрики и настройки")
   ContainerDb(redis, "Redis 7", "ARQ + FSM + locks", "Очередь ARQ, состояния FSM,\nlock:bot:polling,\nlock:source:{id},\nlock:routing,\nlock:channel:{id}")
 }
 
@@ -21,7 +23,10 @@ Rel(bot, tg, "Превью, уведомления,\ngetChat/getChatMember", "Bo
 Rel(bot, mysql, "Клиенты, каналы, роли,\nнастройки, промпты, черновики", "SQL")
 Rel(bot, redis, "FSM, ARQ-задачи,\npolling lock", "RESP")
 Rel(worker, redis, "ARQ consume, source/routing/channel locks", "RESP")
-Rel(worker, mysql, "Новости, группы, черновики,\nпубликации, TTL", "SQL")
+Rel(worker, tg_parser, "collect(source_id) для Telegram", "in-process adapter")
+Rel(tg_parser, tg_api, "История каналов", "Telethon")
+Rel(tg_parser, mysql, "news_items / news_seen", "SQL")
+Rel(worker, mysql, "Глобальный пул, группы,\nроутинг, черновики,\nпубликации, TTL", "SQL")
 Rel(worker, tg, "Посты, превью,\nуведомления", "Bot API")
 
 note right of bot
@@ -34,6 +39,14 @@ note right of worker
   Collector работает всегда, даже если каналы
   спят. Генерация пропускается при sleep,
   тихих часах и заполненной очереди.
+  Группировка идёт по глобальному news_items,
+  роутинг — по активным custom_topics.
+end note
+
+note right of tg_parser
+  Один адаптер на источник: Telethon-сессия,
+  last_message_id, source_id/external_id.
+  Ошибки источника не останавливают другие.
 end note
 
 note right of redis

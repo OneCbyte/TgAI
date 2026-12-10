@@ -32,19 +32,15 @@ note right : То же переключение доступно в /settings\n(
 
 == Сбор и группировка ==
 ARQ -> W : tick_collector
-W -> DB : get_ripe_topics()
-note right : Сбор идёт по active-каналам,\nнезависимо от sleep_enabled.
-W -> DB : news_items (status='new')
-alt у topic есть active non-sleeping канал
-  W -> W : split.cluster(topic) выполняется
-else все каналы topic спят
-  alt last_grouped_at < 1 час назад
-    W -> W : sleep throttle:\nгруппировку пропустить
-    W -> DB : update_topic_last_collected()
-  else прошёл час
-    W -> W : split.cluster(topic) всё равно выполняется
-    note right : Чтобы новости не копились бесконечно\nи не упирались в TTL 72 часа.
-  end
+W -> DB : get_ripe_sources()
+note right : Сбор идёт по sources.poll_interval_sec,\nнезависимо от sleep_enabled каналов.
+W -> W : split.collect(source_id)
+W -> DB : upsert news_items / news_seen
+alt grouping_is_due()
+  W -> W : split.cluster() по глобальному пулу
+  note right : Группировка не привязана к теме канала\nи не останавливается сном каналов.
+else триггер не сработал
+  W -> W : группировку пропустить
 end
 
 == Генерация ==
@@ -64,7 +60,8 @@ loop каждый due-канал
   end
 end
 note right
-  Тихие часы считаются в timezone владельца канала.
+  Тихие часы считаются в channels.timezone,
+  fallback — clients.timezone.
   quiet_from <= quiet_to: интервал внутри дня;
   иначе интервал переходит через полночь.
   Сбор и группировка тихими часами не останавливаются.
@@ -83,6 +80,6 @@ note right : force обходит sleep и тихие часы,\nно не от�
 ARQ -> W : cleanup_ttl (раз в час)
 W -> DB : expired grouped_news
 W -> DB : удалить news_items и grouped_news
-note right : Архивного буфера нет.\nevent_history и consumption_journal\nне имеют FK на группу и переживают удаление.
+note right : Просроченные группы удаляются сразу.\nevent_history и consumption_journal\nне имеют FK на группу и переживают удаление.
 
 @enduml

@@ -1,8 +1,8 @@
 # Запуск NewsShifter локально (Windows / PowerShell)
 
-> **Текущее состояние:** production-поток собирает новости Lenta.ru и РБК, группирует события через DeepSeek, создаёт черновики для каналов и публикует их вручную после согласования или автоматически. Bot, ARQ Worker, MySQL и Redis контейнеризованы через `docker-compose.prod.yml`; пока весь стек запускается на ПК, перенос на VPS отложен. Флага `USE_STUBS` в runtime нет. Не реализованы Telegram-пресет, источник `news_tbd` и DeepSeek circuit breaker.
+> **Текущее состояние:** production-поток собирает новости Lenta.ru, РБК и Telegram-источников в глобальный пул, группирует события, роутит кастомные темы через DeepSeek, создаёт черновики для каналов и публикует их вручную после согласования или автоматически. Bot, ARQ Worker, TG-parser, MySQL и Redis контейнеризованы через `docker-compose.prod.yml`; пока весь стек запускается на ПК, перенос на VPS отложен. Флага `USE_STUBS` в runtime нет. Не реализованы парсер `t.me/s`, источник `news_tbd` и DeepSeek circuit breaker.
 >
-> Mermaid-сводки — [`uml_diagrams/mermaid/README.md`](uml_diagrams/mermaid/README.md): единые C4, ERD и high-level sequence. PlantUML-исходники — [`uml_diagrams/README.md`](uml_diagrams/README.md).
+> Канонические PlantUML-диаграммы — [`uml_diagrams/README.md`](uml_diagrams/README.md): обзорная ERD на 31 таблицу, пять доменных ERD, C4 и sequence. Mermaid-дубли и старые схемы — в `uml_diagrams/_archive/`.
 
 ## 1. Открыть проект и активировать окружение
 

@@ -2,11 +2,10 @@
 
 NewsShifter — Telegram-ассистент для новостных каналов. Он собирает новости из Lenta.ru, РБК и Telegram-источников, группирует одинаковые события, готовит посты с учётом настроек канала и публикует их вручную после согласования или автоматически.
 
-> **Текущее состояние:** реализованы роли `owner`/`admin`, приглашения, настройки каналов, персональные уведомления, ручное согласование, контент-настройки, ручные посты и стилизация, автоматическая публикация, retries и image cache. Подключены парсеры Lenta.ru и РБК, а также Telegram-источники через Telethon с подпиской канала на источник. Production Worker использует `GroupingSplitter` и отдельные DeepSeek-клиенты для группировки и генерации. После группировки исходные `news_items` удаляются, снимки источников остаются в `grouped_news_sources`. Worker работает через ARQ, bot и worker имеют runtime guard; polling защищён Redis-lock. Локальный dev-stack поднимает только MySQL/Redis, а `docker-compose.prod.yml` — bot, worker и инфраструктуру в контейнерах. Подробные схемы: Mermaid-сводки в [`uml_diagrams/mermaid/`](uml_diagrams/mermaid/README.md), PlantUML-исходники и технический стек — в [`uml_diagrams/`](uml_diagrams/README.md).
+> **Текущее состояние:** реализованы роли `owner`/`admin`, приглашения, настройки каналов, персональные уведомления, ручное согласование, контент-настройки, ручные посты и стилизация, автоматическая публикация, retries и image cache. Подключены парсеры Lenta.ru и РБК, а также Telegram-источники через Telethon с подпиской канала на источник. Production Worker использует `GroupingSplitter` и отдельные DeepSeek-клиенты для группировки и генерации. После группировки исходные `news_items` удаляются, снимки источников остаются в `grouped_news_sources`. Worker работает через ARQ, bot и worker имеют runtime guard; polling защищён Redis-lock. Локальный dev-stack поднимает только MySQL/Redis, а `docker-compose.prod.yml` — bot, worker и инфраструктуру в контейнерах. Подробные схемы: канонические PlantUML-диаграммы и индекс — в [`uml_diagrams/README.md`](uml_diagrams/README.md).
 
 Архитектура и сценарии:
-- Сводные Mermaid-диаграммы — [`uml_diagrams/mermaid/`](uml_diagrams/mermaid/README.md): единые C4, ERD и sequence.
-- PlantUML-исходники и технические схемы — [`uml_diagrams/`](uml_diagrams/README.md).
+- Канонические PlantUML-диаграммы — [`uml_diagrams/README.md`](uml_diagrams/README.md): обзорная ERD, пять доменных ERD, C4 и sequence.
 - Руководство пользователя — [`user_readme.md`](user_readme.md); локальный и production-запуск — [`deploy_readme.md`](deploy_readme.md).
 - Следующие задачи — [`TASKS.md`](TASKS.md).
 
@@ -100,7 +99,7 @@ publications            — результат публикации
 
 ### Схема БД
 
-- `db/models.py`, `db/repos*.py`: SQLAlchemy-модели текущей схемы; единая Mermaid ERD — `uml_diagrams/mermaid/erd.mmd`.
+- `db/models.py`, `db/repos*.py`: SQLAlchemy-модели текущей схемы; ERD — `uml_diagrams/NewsShifter ERD 0 overview.txt` и пять доменных ERD.
 - Ключевые таблицы: `news_items`, `news_seen`, `grouped_news`, `grouped_news_sources`, `event_history`, `consumption_journal`, `custom_topics`, `grouped_news_topics`, `drafts`, `publications`, `llm_usage`.
 - `grouped_news` содержит `title`, `fingerprint`, `status`, TTL 12 часов.
 - `grouped_news_sources` содержит копии `title`/`body`/`url`/`image_urls` источников.
@@ -153,9 +152,9 @@ publications            — результат публикации
 | `tests/` | Контрактные и интеграционные тесты; guard на `_test`-БД. |
 | `prompts/` | Шаблоны промптов; реестр заглушек — `STUBS.md`. |
 | `docs/` | Реестр Redis-ключей и правила контрактов. |
-| `uml_diagrams/` | PlantUML-исходники, Mermaid-сводки C4/ERD/sequence и таблица технического стека. |
+| `uml_diagrams/` | Канонические PlantUML-диаграммы: ERD, C4 и sequence; `_archive/` для старых схем. |
 
-`db/models.py` описывает актуальные таблицы. Mermaid ERD объединена в `uml_diagrams/mermaid/erd.mmd`; C4-обзор и общая sequence-схема — `uml_diagrams/mermaid/c4.mmd` и `sequence.mmd`. Реестр тестовых/legacy заглушек — `STUBS.md`.
+`db/models.py` описывает актуальные таблицы. Канонический набор диаграмм — PlantUML в `uml_diagrams/`: ERD 0 (обзор 31 таблицы), ERD 1–5 по доменам, C4 и sequence. Старые схемы и Mermaid-дубли — в `uml_diagrams/_archive/`. Реестр тестовых/legacy заглушек — `STUBS.md`.
 
 ## Требования
 
@@ -337,8 +336,7 @@ python -m pytest tests -q
 - Руководство пользователя — [`user_readme.md`](user_readme.md).
 - Локальный dev-запуск и production Compose — [`deploy_readme.md`](deploy_readme.md).
 - Следующие задачи — [`TASKS.md`](TASKS.md).
-- Mermaid-сводки — [`uml_diagrams/mermaid/README.md`](uml_diagrams/mermaid/README.md): одна C4, одна ERD всех таблиц и одна высокоуровневая sequence-схема.
-- PlantUML-исходники и технический стек — [`uml_diagrams/README.md`](uml_diagrams/README.md).
+- Канонические PlantUML-диаграммы — [`uml_diagrams/README.md`](uml_diagrams/README.md): обзорная ERD, пять доменных ERD, C4 и sequence; старые схемы — в `_archive/`.
 - Контракты — `contracts/`, правила — `docs/CONTRACTS.md`.
 - Контракт группировщика — `docs/SPLITTER_CONTRACT.md`, примеры — `docs/examples/grouping/`.
 - Контракт генератора — `docs/GENERATOR_CONTRACT.md`, примеры — `docs/examples/generator/`.

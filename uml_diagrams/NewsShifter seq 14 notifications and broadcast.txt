@@ -33,7 +33,7 @@ else проверка прошла
     B -> TG : start_polling
   end
 end
-note right : lock продлевается каждые 20 сек.\nПри потере lock бот пишет ошибку.
+note right : lock продлевается каждые 20 сек.\nПри потере lock или 3 ошибках Redis\npolling останавливается, процесс выходит с кодом 1.
 
 == Запуск worker ==
 O -> W : start (scripts/run_worker.sh)

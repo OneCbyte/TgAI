@@ -10,7 +10,7 @@ participant "TG-бот" as B
 queue "Redis / ARQ" as R
 participant "Worker" as W
 database "MySQL" as DB
-participant "Lenta / РБК" as P
+participant "Lenta / РБК / Telegram" as P
 participant "DeepSeek" as DS
 
 == 1. Подключение и настройка ==
@@ -22,24 +22,30 @@ U -> B : /settings, /structure, /persona, /emotions
 B -> DB : настройки и prompt_blocks
 note over B, DB : Подробно: seq 01–04
 
-== 2. Сбор и группировка ==
+== 2. Сбор, группировка и роутинг ==
 loop каждые 30 секунд
   R -> W : tick_collector
-  W -> DB : созревшие topics
-  W -> P : get_news(rubric)
+  W -> DB : зрелые sources по poll_interval_sec
+  W -> P : collect(source_id) под lock:source
   P --> W : NewsItem[]
-  W -> DB : news_seen + news_items (TTL 72 ч)
-  W -> DS : группировка заголовков (JSON)
-  DS --> W : groups[]
-  W -> DB : grouped_news + grouped_news_sources\n(снимок источников, TTL 2 ч)
+  W -> DB : news_seen + news_items (глобальный пул, TTL 72 ч)
+  alt grouping_is_due
+    W -> DS : глобальная группировка (JSON)
+    DS --> W : groups[]
+    W -> DB : grouped_news + grouped_news_sources\n+ grouped_news_topics + event_history\n(TTL 12 ч)
+  end
 end
-note over W, DB : Подробно: seq 06–07
+W -> DS : routing кастомных тем
+DS --> W : relevance / confidence
+W -> DB : grouped_news_custom_topics
+note over W, DB : Подробно: seq 06–07 и routing service
 
 == 3. Генерация и публикация ==
 loop каждые 30 секунд
   R -> W : tick_generator
   W -> DB : каналы, у которых next_run_at <= now
-  W -> DS : генерация поста по группе
+  W -> DB : видимые источники, broad/custom темы\nи consumption_journal
+  W -> DS : генерация поста по группе\nи разрешённым источникам
   DS --> W : текст
   W -> DB : drafts (pending/approved)\n+ consumption_journal
 end

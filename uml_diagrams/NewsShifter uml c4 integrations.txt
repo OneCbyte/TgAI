@@ -1,26 +1,31 @@
 @startuml
 !include <C4/C4_Container.puml>
-title NewsShifter — C4 L2: интеграции и эксплуатация (актуально на 03.12.2026)
+title NewsShifter — C4 L2: интеграции и эксплуатация (актуально на 10.12.2026)
 
 Person(operator, "Оператор", "Запуск, миграции, инциденты, рассылки")
 
 System_Ext(tg, "Telegram Bot API", "Updates, сообщения, публикация")
+System_Ext(tg_api, "Telegram API (Telethon)", "История Telegram-каналов")
 System_Ext(lenta, "Lenta.ru", "Search API + статьи")
 System_Ext(rbc, "РБК", "Search API + статьи")
-System_Ext(ds, "DeepSeek API", "Группировка и генерация")
+System_Ext(ds, "DeepSeek API", "Группировка, routing и генерация")
 
 Container_Boundary(boundary, "NewsShifter") {
   Container(bot, "TG-бот", "Python, aiogram", "Команды, FSM,\nручная стилизация,\nARQ-задачи")
-  Container(worker, "Worker", "Python, ARQ", "Сбор, группировка,\nгенерация, публикация")
-  ContainerDb(mysql, "MySQL 8.0", "InnoDB", "Источники, группы,\nчерновики, публикации")
+  Container(worker, "Worker", "Python, ARQ", "Сбор, глобальная группировка,\nrouting, генерация, публикация")
+  Container(tg_parser, "TG-parser", "Python, Telethon", "Telegram-источники:\nhistory, last_message_id,\nupsert в news_items")
+  ContainerDb(mysql, "MySQL 8.0", "InnoDB", "31 таблица: источники,\nглобальный пул, группы,\nроутинг, черновики, публикации")
   Container(cli, "CLI / эксплуатация", "Python-скрипты", "scripts/notify.py,\nAlembic, seed_data,\nseed_prompt_blocks, smoke")
 }
 
 Rel(worker, lenta, "Сбор новостей", "HTTPS / JSON")
 Rel(worker, rbc, "Сбор новостей", "HTTPS / JSON")
-Rel(worker, ds, "Группировка и генерация", "HTTPS")
+Rel(worker, tg_parser, "collect(source_id)", "in-process adapter")
+Rel(tg_parser, tg_api, "История каналов", "Telethon")
+Rel(tg_parser, mysql, "news_items / news_seen", "SQL")
+Rel(worker, ds, "Группировка, routing и генерация", "HTTPS")
 Rel(worker, tg, "Публикация постов", "Bot API")
-Rel(worker, mysql, "Сбор, группы, черновики,\nпубликации", "SQL")
+Rel(worker, mysql, "Пул, группы, роутинг,\nчерновики, публикации", "SQL")
 Rel(cli, mysql, "Миграции, seed,\nполучатели рассылки", "SQL")
 Rel(cli, tg, "Системные рассылки", "Bot API")
 Rel(bot, operator, "Уведомление о запуске", "Telegram")
@@ -31,13 +36,14 @@ Rel(bot, mysql, "Чтение и запись", "SQL")
 Rel(bot, tg, "Ответы и превью", "Bot API")
 
 note right of worker
-  Lenta и РБК — единственные подключённые
-  источники. Парсер t.me/s и TBD не реализованы.
+  Lenta/РБК — сайты; Telegram-источники идут через
+  Telethon-адаптер. Группировка глобальная по news_items,
+  routing — по активным custom_topics.
 end note
 
 note right of ds
-  Отдельные ключи/модели для группировщика
-  и генератора; legacy DEEPSEEK_API_KEY —
+  Grouper используется для группировки и routing;
+  generator — для постов. Legacy DEEPSEEK_API_KEY —
   fallback. Ручная стилизация всегда DeepSeek.
 end note
 

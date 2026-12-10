@@ -1,18 +1,12 @@
 @startuml
 !pragma layout smetana
-title NewsShifter — ERD 2/5: настройки канала, промпты и планировщик
+title NewsShifter — ERD 2/5: настройки, промпты, темы, задания
 
 hide circle
 skinparam linetype ortho
 skinparam roundcorner 8
 skinparam nodesep 55
 skinparam ranksep 75
-
-entity "channels\n(контекст, ERD 1)" as channels {
-  * id : BIGINT UNSIGNED <<PK>>
-  * status : ENUM('active','paused_no_rights','removed','deleted')
-  timezone : VARCHAR(64) NULL
-}
 
 entity "channel_settings\nПоведение канала" as settings {
   * channel_id : BIGINT UNSIGNED <<PK, FK channels, CASCADE>>
@@ -31,16 +25,16 @@ entity "channel_settings\nПоведение канала" as settings {
   * drafts_limit : TINYINT UNSIGNED = 50
   * notify_publications : TINYINT(1) = 1
   * post_length : ENUM('short','medium','long','custom') = 'medium'
-  post_length_custom : SMALLINT NULL
+  post_length_custom : SMALLINT UNSIGNED NULL
   * created_at : DATETIME(3)
   * updated_at : DATETIME(3)
   ..
-  CHECK generate 120..86400
-  CHECK batch 1..10
-  CHECK quiet: оба NULL или оба заданы
+  CHECK generate_interval_sec BETWEEN 120 AND 86400
+  CHECK generate_batch_size BETWEEN 1 AND 10
+  CHECK quiet_from и quiet_to оба NULL или оба заданы
 }
 
-entity "prompt_blocks\nСтиль, персона, эмоция" as blocks {
+entity "prompt_blocks\nСистемные и кастомные блоки" as blocks {
   * id : BIGINT UNSIGNED <<PK>>
   --
   * kind : ENUM('style','persona','emotion')
@@ -61,14 +55,33 @@ entity "prompt_blocks\nСтиль, персона, эмоция" as blocks {
   IX(kind, is_active)
 }
 
-entity "jobs\nГенерационный планировщик" as jobs {
+entity "topics\nКросс-источниковые рубрики" as topics {
+  * id : INT UNSIGNED <<PK>>
+  --
+  * code : VARCHAR(64) <<UK>>
+  * name_ru : VARCHAR(128)
+  * section : ENUM('news') = 'news'
+  * sort_order : SMALLINT = 0
+  * is_active : TINYINT(1) = 1
+  last_collected_at : DATETIME(3) NULL
+  last_grouped_at : DATETIME(3) NULL
+}
+
+entity "channel_topics\nВыбранные рубрики канала" as channel_topics {
+  * channel_id : BIGINT UNSIGNED <<PK, FK channels, CASCADE>>
+  * topic_id : INT UNSIGNED <<PK, FK topics, CASCADE>>
+  ..
+  IX(topic_id)
+}
+
+entity "jobs\nПланировщик генерации" as jobs {
   * id : BIGINT UNSIGNED <<PK>>
   --
   * channel_id : BIGINT UNSIGNED <<UK, FK channels, CASCADE>>
   * status : ENUM('scheduled','running','paused','error')
   next_run_at : DATETIME(3) NULL
   last_run_at : DATETIME(3) NULL
-  * consecutive_failures : TINYINT UNSIGNED = 0
+  * consecutive_failures : SMALLINT UNSIGNED = 0
   last_error : VARCHAR(512) NULL
   error_notified_at : DATETIME(3) NULL
   * created_at : DATETIME(3)
@@ -77,40 +90,32 @@ entity "jobs\nГенерационный планировщик" as jobs {
   IX(status, next_run_at)
 }
 
-entity "clients\n(контекст, ERD 1)" as clients {
-  * id : BIGINT UNSIGNED <<PK>>
-  * timezone : VARCHAR(64)
-}
-
-channels ||--|| settings : "1:1"
-channels ||--o| jobs : "1:0..1"
-channels |o--o{ blocks : "кастомные блоки"
-clients |o--o{ blocks : "автор"
 blocks |o--o{ settings : "style_block"
 blocks |o--o{ settings : "persona_block"
 blocks |o--o{ settings : "emotion_block"
+topics ||--o{ channel_topics : "выбрана каналом"
 
 note bottom of settings
-  Тихие часы считаются в channels.timezone,
+  channel_settings связана 1:1 с channels (ERD 1).
+  Тихие часы и next_run_at считаются в channels.timezone,
   fallback — clients.timezone.
-  post_length: short=400, medium=800, long=1000,
-  custom=post_length_custom (200..4000 в UI).
-  notify_publications здесь — значение по умолчанию
-  для новых участников; личные флаги хранятся в channel_members.
-end note
-
-note bottom of blocks
-  kind + code уникальны.
-  is_system=1 — глобальный блок, is_system=0 — блок канала.
-  Удаление кастомного блока — soft-delete (is_active=0, version+1).
-  Если style не выбран или неактивен, используется системный 'news'.
 end note
 
 note bottom of jobs
   Одна строка на канал. ARQ не хранит arq_job_id:
-  worker сам выбирает каналы по status='scheduled'
-  и next_run_at <= now. При ошибках — backoff
-  60 / 300 / 900 / 3600 секунд и инцидент после 3 ошибок.
+  worker выбирает status='scheduled' и next_run_at <= now.
+  Ошибки: backoff 60/300/900/3600 секунд, инцидент после 3.
+end note
+
+note bottom of blocks
+  kind + code уникальны. is_system=1 — глобальный блок,
+  is_system=0 — блок канала. Если style не выбран/неактивен,
+  используется системный 'news'.
+end note
+
+note bottom of channel_topics
+  Канал и topic_id связаны с channels/topics вне этого домена;
+  таблица хранит только выбранные рубрики.
 end note
 
 @enduml

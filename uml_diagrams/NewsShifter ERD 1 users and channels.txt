@@ -1,6 +1,6 @@
 @startuml
 !pragma layout smetana
-title NewsShifter — ERD 1/5: пользователи, каналы и доступ (MySQL 8.0)
+title NewsShifter — ERD 1/5: пользователи и каналы
 
 hide circle
 skinparam linetype ortho
@@ -21,31 +21,36 @@ entity "clients\nПользователи бота" as clients {
   * updated_at : DATETIME(3)
 }
 
-entity "client_preferences\nТекущий канал" as prefs {
-  * client_id : BIGINT UNSIGNED <<PK, FK clients>>
+entity "client_preferences\nАктивный канал пользователя" as prefs {
+  * client_id : BIGINT UNSIGNED <<PK, FK clients, CASCADE>>
+  --
   active_channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
 }
 
-entity "channels\nTelegram-каналы" as channels {
+entity "channels\nПодключённые Telegram-каналы" as channels {
   * id : BIGINT UNSIGNED <<PK>>
   --
   created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
   * tg_channel_id : BIGINT <<UK>>
   username : VARCHAR(64) NULL
   title : VARCHAR(255) NULL
+  timezone : VARCHAR(64) NULL
   * status : ENUM('active','paused_no_rights','removed','deleted')
   rights_checked_at : DATETIME(3) NULL
   * posts_count : INT UNSIGNED = 0
   * created_at : DATETIME(3)
   * updated_at : DATETIME(3)
+  ..
+  IX(status)
+  IX(created_by_client_id)
 }
 
-entity "channel_members\nРоли в канале" as members {
+entity "channel_members\nРоли владельца и админов" as members {
   * id : BIGINT UNSIGNED <<PK>>
   --
   * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
   * client_id : BIGINT UNSIGNED <<FK clients, CASCADE>>
-  * role : ENUM('owner','admin') = 'admin'
+  * role : ENUM('owner','admin')
   * notify_approvals : TINYINT(1) = 1
   * notify_publications : TINYINT(1) = 1
   invited_by : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
@@ -60,38 +65,31 @@ entity "channel_invites\nОдноразовые приглашения" as invit
   --
   * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
   * token : VARCHAR(64) <<UK>>
-  * created_by : BIGINT UNSIGNED <<FK clients>>
+  * created_by : BIGINT UNSIGNED <<FK clients, CASCADE>>
   * expires_at : DATETIME(3)
-  * max_uses : SMALLINT = 1
-  * used_count : SMALLINT = 0
+  * max_uses : SMALLINT UNSIGNED = 1
+  * used_count : SMALLINT UNSIGNED = 0
   revoked_at : DATETIME(3) NULL
 }
 
 clients ||--o| prefs : "предпочтения"
-channels |o--o{ prefs : "выбран как текущий"
-clients |o--o{ channels : "created_by (только аудит)"
+channels o|--o{ prefs : "активный канал"
+clients o|--o{ channels : "created_by (аудит)"
 channels ||--o{ members : "участники"
-clients ||--o{ members : "участие"
-clients |o--o{ members : "invited_by"
+clients ||--o{ members : "роль в канале"
+clients o|--o{ members : "invited_by"
 channels ||--o{ invites : "приглашения"
 clients ||--o{ invites : "создал"
 
 note bottom of channels
-  Владелец канала — это channel_members.role = 'owner'.
-  created_by_client_id хранит только автора подключения
-  и не даёт прав. У removed/deleted каналов участников нет.
+  channels.timezone используется для quiet hours и времени
+  следующей генерации; при NULL fallback на clients.timezone.
+  created_by_client_id — только аудит, прав не даёт.
 end note
 
 note bottom of members
-  Каждый активный канал должен иметь ровно одного owner.
-  owner приглашает админов, меняет настройки и отвязывает канал.
-  admin создаёт ручные посты и согласовывает черновики.
-end note
-
-note bottom of invites
-  token создаётся /invite, живёт 24 часа,
-  по умолчанию одноразовый (max_uses = 1).
-  revoked_at выставляется при /unlink.
+  Owner определяется role='owner', а не created_by_client_id.
+  notify_* — личные флаги участника канала.
 end note
 
 @enduml

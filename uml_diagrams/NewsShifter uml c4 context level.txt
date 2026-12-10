@@ -1,17 +1,18 @@
 @startuml
 !include <C4/C4_Context.puml>
-title NewsShifter — C4 L1: контекст системы (актуально на 03.12.2026)
+title NewsShifter — C4 L1: контекст системы (актуально на 10.12.2026)
 
 Person(owner, "Владелец канала", "Подключает канал, выбирает рубрики и расписание,\nнастраивает промпты, приглашает админов,\nсогласовывает и публикует посты")
 Person(admin, "Администратор канала", "Создаёт ручные посты, редактирует и\nсогласовывает черновики; приглашён владельцем")
 Person(operator, "Оператор", "Запускает сервис, смотрит инциденты,\nделает миграции и системные рассылки")
 
-System(news, "NewsShifter", "Собирает новости Lenta.ru и РБК по рубрикам,\nгруппирует одинаковые события, генерирует посты\nчерез DeepSeek и публикует их в Telegram-каналы\nв ручном или автоматическом режиме")
+System(news, "NewsShifter", "Собирает новости Lenta.ru, РБК и Telegram-источников\nв глобальный пул, группирует одинаковые события,\nроутит кастомные темы, генерирует посты через DeepSeek\nи публикует их в Telegram-каналы в ручном или auto-режиме")
 
 System_Ext(tg, "Telegram Bot API + каналы", "Long polling, сообщения и превью,\nпубликация постов, события my_chat_member")
+System_Ext(tg_api, "Telegram API (Telethon)", "История Telegram-каналов\nдля источников kind='telegram'")
 System_Ext(lenta, "Lenta.ru Search API", "Поиск новостей по рубрикам;\nJSON + загрузка текста статьи")
 System_Ext(rbc, "РБК Search API", "Поиск новостей по категориям;\nJSON + загрузка текста статьи")
-System_Ext(ds, "DeepSeek API", "Группировка заголовков в JSON\nи генерация текста поста")
+System_Ext(ds, "DeepSeek API", "Группировка, routing кастомных тем\nи генерация текста поста")
 
 Rel(owner, news, "Настройки, приглашения, согласование", "чат Telegram")
 Rel(admin, news, "Ручные посты и согласование", "чат Telegram")
@@ -19,20 +20,22 @@ Rel(owner, tg, "Добавляет бота администратором ка�
 Rel(news, tg, "Updates, превью, посты, уведомления", "Bot API / HTTPS")
 Rel(news, lenta, "Новости по рубрикам", "HTTPS / JSON")
 Rel(news, rbc, "Новости по категориям", "HTTPS / JSON")
-Rel(news, ds, "Группировка и генерация", "HTTPS")
+Rel(news, tg_api, "Сбор Telegram-источников", "Telethon")
+Rel(news, ds, "Группировка, routing и генерация", "HTTPS")
 Rel(news, operator, "Запуск, инциденты, stale-публикации", "Telegram")
 Rel(operator, news, "notify.py, Alembic, seed, диагностика", "CLI")
 
 note right of news
-  В текущей реализации подключены только
-  Lenta.ru и РБК. Парсер t.me/s и источник TBD
-  из старых схем не используются.
+  Подключены сайты Lenta.ru/РБК и Telegram-источники
+  через Telethon. Старый парсер t.me/s и источник TBD
+  не используются. События живут в глобальном пуле,
+  видимость источников считается по каналу.
 end note
 
 note bottom of ds
-  Один DeepSeek-клиент для группировки,
-  второй — для генерации. Ручная стилизация
-  всегда идёт в DeepSeek и не подменяется mock.
+  Grouper-клиент используется для глобальной группировки
+  и routing кастомных тем; generator-клиент — для постов.
+  Ручная стилизация всегда идёт в DeepSeek.
 end note
 
 SHOW_LEGEND()

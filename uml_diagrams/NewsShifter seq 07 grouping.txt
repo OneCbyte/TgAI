@@ -1,32 +1,32 @@
 @startuml
-title NewsShifter — группировка новостей (полная и инкрементальная)
+title NewsShifter — глобальная группировка новостей
 autonumber
 skinparam responseMessageBelowArrow true
-skinparam maxMessageSize 230
+skinparam maxMessageSize 235
 
 participant "Worker" as W
 database "MySQL" as DB
 participant "GroupingSplitter" as S
 participant "DeepSeek" as DS
 
-W -> S : cluster(topic_code)
-S -> DB : resolve_topic_code(topic_code)
-S -> DB : get_new_items(topic, limit=60)
-DB --> S : news_items status='new'\n(published_at DESC, fetched_at DESC)
+W -> S : cluster()
+S -> DB : get_new_items(limit=60)
+DB --> S : news_items status='new'\n(fetched_at ASC, id ASC)
 alt новых новостей нет
-  S -> DB : update_topic_last_grouped()
   S --> W : 0
 end
 
-S -> DB : get_recent_grouped_news(topic, 2 ч, limit=20)
-DB --> S : fresh grouped_news (id, title)
-S -> DB : list_source_names()
-S -> S : собрать payload:\nexisting_groups[] + items[]\n(id, source_name, title, snippet,\npublished_at)
+S -> DB : get_recent_grouped_news(limit=300)
+DB --> S : fresh grouped_news за 12 часов
+S -> S : select_group_candidates()\nдо 40 лексически похожих,\nfallback — самые свежие
+S -> DB : list_source_names() + source_kinds()
+S -> S : payload:\nexisting_groups[] + items[]\n(id, source_name, title, snippet,\npublished_at)
 note right
   В LLM НЕ передаются body, url, source_id,
   external_id, изображения и fingerprint.
+  topic_code в payload отсутствует: пул глобальный.
   snippet = news_items.snippet или body[:300].
-  Существующие группы: только grouped_news_id + title.
+  У существующих групп только grouped_news_id + title.
 end note
 
 S -> DS : chat(messages, json_mode=True, timeout=60)
@@ -51,36 +51,40 @@ alt ошибка валидации / LLM / запись
   S --> W : GroupingValidationError / исключение
   note right
     news_items остаются status='new',
-    last_grouped_at не обновляется,
-    топик повторится в следующем цикле.
+    группировка повторится в следующем цикле.
   end note
 else ответ валиден
   S -> DB : BEGIN
   loop каждая группа
     alt existing_grouped_news_id != NULL
       S -> S : grouped_news_id = existing_id;\ntitle = исторический title из БД
+      S -> DB : extend_grouped_news_expiry(+12 ч)
     else новая группа
-      S -> S : fingerprint = sha256(\n topic_code + "|" + sorted(news_item_ids))
-      S -> DB : INSERT IGNORE grouped_news\n(fingerprint, title, status='fresh',\n expires_at = created_at + 2 ч)
+      S -> S : fingerprint = sha256(\nsorted(external_id))
+      S -> DB : INSERT IGNORE grouped_news\n(fingerprint, title, status='fresh',\n expires_at = created_at + 12 ч)
       alt fingerprint уже существует
         S -> DB : SELECT grouped_news by fingerprint
         S -> S : переиспользовать существующий id
       end
     end
     S -> DB : count_grouped_news_sources(grouped_news_id)
-    S -> DB : INSERT grouped_news_sources\n(source_name, title, body, url,\n image_urls, published_at, position)\nдля каждого news_item
+    S -> DB : INSERT grouped_news_sources\n(source_name, title, body, snippet, url,\n image_urls, published_at, position)
+    opt новая группа
+      S -> DB : INSERT event_history\n(anchor_key, title, snippet, url, expires_at +14 дней)
+      S -> DB : INSERT grouped_news_topics\n(broad-метки сайтов, кроме 'all')
+    end
   end
   S -> DB : DELETE news_items по обработанным id
-  S -> DB : UPDATE topics.last_grouped_at = now
   S -> DB : COMMIT
   S --> W : число обработанных групп
 end
 
 note over S, DB
-  grouped_news_sources — снимок: body/url/image_urls/published_at
-  копируются и переживают удаление news_items.
+  grouped_news_sources — снимок: body/snippet/url/image_urls/
+  published_at копируются и переживают удаление news_items.
   Одна группа = одно событие; заголовок существующей
   группы при инкременте не меняется.
+  Кастомные темы проверяются отдельным LLM-роутингом.
 end note
 
 @enduml

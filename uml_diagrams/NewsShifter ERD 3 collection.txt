@@ -1,6 +1,6 @@
 @startuml
 !pragma layout smetana
-title NewsShifter — ERD 3/5: источники, рубрики, сбор и дедупликация
+title NewsShifter — ERD 3/5: источники и сбор
 
 hide circle
 skinparam linetype ortho
@@ -8,31 +8,51 @@ skinparam roundcorner 8
 skinparam nodesep 55
 skinparam ranksep 75
 
-entity "sources\nНовостные источники" as sources {
-  * id : TINYINT UNSIGNED <<PK>>
+entity "sources\nГлобальный реестр источников" as sources {
+  * id : INT UNSIGNED <<PK>>
   --
   * code : VARCHAR(32) <<UK>>
   display_name : VARCHAR(128) NULL
-  * kind : ENUM('web_api','telegram','tbd')
+  * kind : ENUM('site','telegram','tbd')
+  * poll_interval_sec : INT UNSIGNED = 120
+  config : JSON NULL
+  last_parsed_at : DATETIME(3) NULL
   * is_enabled : TINYINT(1) = 1
 }
 
-entity "topics\nВнутренние рубрики" as topics {
-  * id : INT UNSIGNED <<PK>>
-  --
-  * code : VARCHAR(64) <<UK>>
-  * name_ru : VARCHAR(128)
-  * section : ENUM('news') = 'news'
-  * sort_order : SMALLINT = 0
-  * is_active : TINYINT(1) = 1
-  last_collected_at : DATETIME(3) NULL
-  last_grouped_at : DATETIME(3) NULL
-}
-
-entity "source_topic_rubrics\nМаппинг источник → рубрика" as mappings {
+entity "telegram_sources\nКонфигурация Telegram-источника" as telegram_sources {
   * id : BIGINT UNSIGNED <<PK>>
   --
-  * source_id : TINYINT UNSIGNED <<FK sources, CASCADE>>
+  * source_id : INT UNSIGNED <<UK, FK sources, CASCADE>>
+  * tg_channel_id : BIGINT <<UK>>
+  username : VARCHAR(64) NULL
+  title : VARCHAR(255) NULL
+  last_message_id : BIGINT NULL
+  last_parsed_at : DATETIME(3) NULL
+  * status : ENUM('active','paused','error','removed') = 'active'
+  * error_count : INT UNSIGNED = 0
+  created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+}
+
+entity "channel_sources\nПодписки канала на Telegram-источник" as channel_sources {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * source_id : INT UNSIGNED <<FK sources, CASCADE>>
+  added_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * is_enabled : TINYINT(1) = 1
+  * created_at : DATETIME(3)
+  ..
+  UK(channel_id, source_id)
+  IX(source_id)
+}
+
+entity "source_topic_rubrics\nМаппинг источник → рубрика" as source_rubrics {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * source_id : INT UNSIGNED <<FK sources, CASCADE>>
   * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
   * rubric_code : VARCHAR(64)
   * is_active : TINYINT(1) = 1
@@ -43,20 +63,13 @@ entity "source_topic_rubrics\nМаппинг источник → рубрика
   IX(topic_id)
 }
 
-entity "channel_topics\nПодписка канала на рубрики" as channel_topics {
-  * channel_id : BIGINT UNSIGNED <<PK, FK channels, CASCADE>>
-  * topic_id : INT UNSIGNED <<PK, FK topics>>
-  ..
-  IX(topic_id)
-}
-
-entity "news_items\nСырые новости" as news {
+entity "news_items\nГлобальный горячий пул новостей" as news_items {
   * id : BIGINT UNSIGNED <<PK>>
   --
-  * source_id : TINYINT UNSIGNED <<FK sources>>
-  * topic_id : INT UNSIGNED <<FK topics>>
+  * source_id : INT UNSIGNED <<FK sources, CASCADE>>
+  topic_id : INT UNSIGNED NULL <<FK topics, SET NULL>>
   * external_id : VARCHAR(191)
-  dedup_hash : CHAR(64) ascii_bin NULL
+  dedup_hash : CHAR(64) NULL
   url : VARCHAR(2048) NULL
   * title : VARCHAR(512)
   snippet : VARCHAR(1000) NULL
@@ -69,80 +82,57 @@ entity "news_items\nСырые новости" as news {
   * status : ENUM('new','grouped','expired')
   grouped_news_id : BIGINT UNSIGNED NULL <<FK grouped_news, SET NULL>>
   ..
-  UK(source_id, external_id, topic_id)
-  IX(topic_id, status, published_at)
+  UK(source_id, external_id)
   IX(grouped_news_id)
+  IX(topic_id, status, published_at)
   IX(expires_at)
   IX(dedup_hash)
 }
 
-entity "news_seen\nОкно дедупликации 72 ч" as seen {
+entity "news_seen\nTTL-дедупликация источника" as news_seen {
   * id : BIGINT UNSIGNED <<PK>>
   --
-  * source_id : TINYINT UNSIGNED <<FK sources>>
-  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  * source_id : INT UNSIGNED <<FK sources, CASCADE>>
+  topic_id : INT UNSIGNED NULL <<FK topics, SET NULL>>
   * external_id : VARCHAR(191)
-  dedup_hash : CHAR(64) ascii_bin NULL
+  dedup_hash : CHAR(64) NULL
   * first_seen_at : DATETIME(3)
   * last_seen_at : DATETIME(3)
   * expires_at : DATETIME(3)
   ..
-  UK(source_id, external_id, topic_id)
+  UK(source_id, external_id)
   IX(expires_at)
 }
 
-entity "image_cache\nTelegram file_id по URL" as image_cache {
-  * id : BIGINT UNSIGNED <<PK>>
-  --
-  * url_hash : CHAR(64) ascii_bin <<UK>>
-  * url : VARCHAR(2048)
-  * tg_file_id : VARCHAR(128)
-  * created_at : DATETIME(3)
-  * updated_at : DATETIME(3)
-}
+sources ||--o| telegram_sources : "1:0..1"
+sources ||--o{ channel_sources : "подписки каналов"
+sources ||--o{ source_rubrics : "рубрики источника"
+sources ||--o{ news_items : "новости"
+sources ||--o{ news_seen : "дедуп"
+news_items o|--o{ news_seen : "логическая связь по (source_id, external_id)"
 
-entity "grouped_news\n(контекст, ERD 4)" as grouped {
-  * id : BIGINT UNSIGNED <<PK>>
-  * title : VARCHAR(1024)
-}
-
-entity "channels\n(контекст, ERD 1)" as channels {
-  * id : BIGINT UNSIGNED <<PK>>
-}
-
-sources ||--o{ mappings : "рубрики"
-topics ||--o{ mappings : "источники"
-channels ||--o{ channel_topics : "выбрал"
-topics ||--o{ channel_topics : "подписки"
-sources ||--o{ news : "новости"
-topics ||--o{ news : "рубрика"
-news }o--o| grouped : "grouped_news_id"
-news ||..o{ seen : "логическая дедупликация"
-news ||..o{ image_cache : "URL → file_id (без FK)"
-
-note bottom of mappings
-  Сбор идёт только по активным маппингам.
-  Lenta: rubric_code — bloc; РБК: локальная группа категорий.
-  Один topic может собираться из нескольких источников.
+note bottom of sources
+  sources.id — INT, kind site/telegram/tbd.
+  poll_interval_sec задаёт зрелость источника;
+  config хранит параметры парсера.
 end note
 
-note bottom of news
-  TTL 72 часа. После успешной группировки
-  title/body/url/image_urls/published_at копируются
-  в grouped_news_sources, а исходные news_items удаляются.
-  Поэтому status='grouped' — переходное/историческое состояние.
+note bottom of news_items
+  Уникальность (source_id, external_id).
+  status='new' — пул для группировки; после успешной
+  группировки исходные строки удаляются.
+  Тема источника используется только для broad-меток.
 end note
 
-note bottom of seen
-  Первое появление (source_id, external_id, topic_id)
-  вставляет news_items; повторные в пределах 72 часов
-  обновляют last_seen_at и не создают дубль.
+note bottom of news_seen
+  TTL 72 часа. Защищает от повторного сбора
+  (source_id, external_id), даже после удаления news_items.
 end note
 
-note bottom of image_cache
-  Кэш Telegram file_id по SHA-256 URL.
-  Живёт 7 дней; используется при повторной публикации
-  той же картинки, чтобы не загружать её заново.
+note bottom of channel_sources
+  Единственная запись источника шарится между каналами;
+  канал видит Telegram-события только при активной подписке.
+  Для сайтов подписка не нужна: активные site-источники видны всем.
 end note
 
 @enduml
