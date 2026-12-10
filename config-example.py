@@ -9,6 +9,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     bot_token: str
     proxy_url: str | None = None
+    telegram_api_id: int | None = None
+    telegram_api_hash: str = ""
+    telegram_session_path: str = "data/telegram_parser"
+    telegram_proxy: str = ""
     mysql_dsn: str = "mysql+aiomysql://tgai:tgai@localhost:3306/tgai"
     mysql_ssl: bool = False
     mysql_ssl_ca: str = ""

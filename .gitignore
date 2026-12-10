@@ -10,6 +10,10 @@ config.py*
 *.pem
 *.key
 
+# Telegram session files
+*.session
+*.session-journal
+
 # Python bytecode and caches
 __pycache__/
 *.py[cod]
