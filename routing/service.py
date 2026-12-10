@@ -157,6 +157,21 @@ async def route_channel_topics(
             session,
             [event.id for event in events],
         )
+        custom_topic_ids = [topic.id for topic in topics]
+        event_ids = [event.id for event in events]
+        broad_topics = await repos.get_custom_topic_topic_ids(
+            session,
+            custom_topic_ids,
+        )
+        event_topics = await repos.get_grouped_news_topics_bulk(
+            session,
+            event_ids,
+        )
+        decisions = await repos.list_grouped_news_custom_topics_for_scope(
+            session,
+            event_ids,
+            custom_topic_ids,
+        )
 
     topics_by_id = {topic.id: topic for topic in topics}
     events_by_id = {event.id: event for event in events}
@@ -168,11 +183,32 @@ async def route_channel_topics(
         for event_id, event_sources in sources_by_event.items()
     }
 
+    allowed_pairs: set[tuple[int, int]] = set()
+    for event in events:
+        labels = event_topics.get(event.id, set())
+        for topic in topics:
+            if topic.scope_mode == "all":
+                allowed_pairs.add((event.id, topic.id))
+            elif labels & broad_topics.get(topic.id, set()):
+                allowed_pairs.add((event.id, topic.id))
+
+    solved_pairs = {
+        (decision.grouped_news_id, decision.custom_topic_id)
+        for decision in decisions
+        if decision.matcher == "llm"
+        and decision.matcher_version == ROUTING_MATCHER_VERSION
+        and decision.custom_topic_id in topics_by_id
+        and decision.topic_version
+        == topics_by_id[decision.custom_topic_id].version
+    }
+
     candidates = select_candidates(
         events,
         topics,
         snippets_by_event,
         limit=candidate_limit,
+        allowed_pairs=allowed_pairs,
+        excluded_pairs=solved_pairs,
     )
     if not candidates:
         await _delete_stale_decisions(session_factory, topics)

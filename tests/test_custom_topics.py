@@ -43,7 +43,7 @@ async def test_create_custom_topic_with_owner_and_broad_topics(
 
         selected = await repos.list_custom_topic_topics(session, topic_id)
 
-    assert topic.version == 1
+    assert topic.version == 2
     assert topic.status == "draft"
     assert topic.strictness == "norm"
     assert [item.code for item in selected] == ["russia"]
@@ -137,6 +137,68 @@ async def test_custom_topic_requires_owner_or_admin(
 
 
 @pytest.mark.asyncio
+async def test_group_deletion_cascades_routing_dependencies(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950008,
+            tg_channel_id=-100950000008,
+        )
+        owner_id = channel.created_by_client_id
+        topic_id = await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id),
+        )
+        group = await make_grouped_news(session, title="Cascade event")
+        broad_topic_id = await session.scalar(
+            select(m.Topic.id).where(m.Topic.code == "russia")
+        )
+        assert broad_topic_id is not None
+        await repos.insert_grouped_news_topics(
+            session,
+            group.id,
+            [broad_topic_id],
+        )
+        await repos.upsert_grouped_news_custom_topics(
+            session,
+            [
+                {
+                    "grouped_news_id": group.id,
+                    "custom_topic_id": topic_id,
+                    "relevance": "exact",
+                    "confidence": "high",
+                    "reason": "cascade",
+                    "matcher": "llm",
+                    "topic_version": 1,
+                    "matcher_version": "llm_v1",
+                    "decided_at": None,
+                }
+            ],
+        )
+        await session.commit()
+
+        assert await repos.delete_grouped_news_by_ids(
+            session,
+            [group.id],
+        ) == 1
+        await session.commit()
+
+        broad_count = await session.scalar(
+            select(func.count(m.GroupedNewsTopic.id))
+        )
+        decision_count = await session.scalar(
+            select(func.count(m.GroupedNewsCustomTopic.id))
+        )
+
+    assert broad_count == 0
+    assert decision_count == 0
+
+
+@pytest.mark.asyncio
 async def test_only_active_topics_are_available_for_routing(
     session_factory,
     make_channel,
@@ -195,6 +257,15 @@ async def test_update_pause_and_version_bump(
         assert updated is not None
         assert updated.version == 2
 
+        updated = await repos.update_custom_topic(
+            session,
+            topic_id,
+            strictness="wider",
+        )
+        await session.commit()
+        assert updated is not None
+        assert updated.version == 3
+
         assert await repos.set_custom_topic_status(
             session,
             topic_id,
@@ -205,4 +276,4 @@ async def test_update_pause_and_version_bump(
 
     assert paused is not None
     assert paused.status == "paused"
-    assert paused.version == 2
+    assert paused.version == 3

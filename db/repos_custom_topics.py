@@ -224,6 +224,17 @@ async def set_custom_topic_topics(
     if topic is None:
         raise ValueError(f"Unknown custom topic id: {custom_topic_id}")
 
+    existing_ids = set(
+        await session.scalars(
+            select(m.CustomTopicTopic.topic_id).where(
+                m.CustomTopicTopic.custom_topic_id == custom_topic_id
+            )
+        )
+    )
+    new_ids = set(dict.fromkeys(topic_ids))
+    if existing_ids != new_ids:
+        topic.version += 1
+
     await session.execute(
         delete(m.CustomTopicTopic).where(
             m.CustomTopicTopic.custom_topic_id == custom_topic_id
@@ -265,6 +276,26 @@ async def list_custom_topic_topics(
     return list(result.all())
 
 
+async def get_custom_topic_topic_ids(
+    session: AsyncSession,
+    custom_topic_ids: list[int],
+) -> dict[int, set[int]]:
+    if not custom_topic_ids:
+        return {}
+    result = await session.execute(
+        select(
+            m.CustomTopicTopic.custom_topic_id,
+            m.CustomTopicTopic.topic_id,
+        ).where(
+            m.CustomTopicTopic.custom_topic_id.in_(custom_topic_ids)
+        )
+    )
+    mapping: dict[int, set[int]] = {}
+    for custom_topic_id, topic_id in result.all():
+        mapping.setdefault(custom_topic_id, set()).add(topic_id)
+    return mapping
+
+
 async def insert_grouped_news_topics(
     session: AsyncSession,
     grouped_news_id: int,
@@ -298,6 +329,40 @@ async def list_grouped_news_topics(
         select(m.GroupedNewsTopic)
         .where(m.GroupedNewsTopic.grouped_news_id == grouped_news_id)
         .order_by(m.GroupedNewsTopic.topic_id)
+    )
+    return list(result.all())
+
+
+async def get_grouped_news_topics_bulk(
+    session: AsyncSession,
+    grouped_news_ids: list[int],
+) -> dict[int, set[int]]:
+    if not grouped_news_ids:
+        return {}
+    result = await session.execute(
+        select(
+            m.GroupedNewsTopic.grouped_news_id,
+            m.GroupedNewsTopic.topic_id,
+        ).where(m.GroupedNewsTopic.grouped_news_id.in_(grouped_news_ids))
+    )
+    mapping: dict[int, set[int]] = {}
+    for grouped_news_id, topic_id in result.all():
+        mapping.setdefault(grouped_news_id, set()).add(topic_id)
+    return mapping
+
+
+async def list_grouped_news_custom_topics_for_scope(
+    session: AsyncSession,
+    grouped_news_ids: list[int],
+    custom_topic_ids: list[int],
+) -> list[m.GroupedNewsCustomTopic]:
+    if not grouped_news_ids or not custom_topic_ids:
+        return []
+    result = await session.scalars(
+        select(m.GroupedNewsCustomTopic).where(
+            m.GroupedNewsCustomTopic.grouped_news_id.in_(grouped_news_ids),
+            m.GroupedNewsCustomTopic.custom_topic_id.in_(custom_topic_ids),
+        )
     )
     return list(result.all())
 
@@ -383,8 +448,11 @@ __all__ = [
     "delete_custom_topic",
     "set_custom_topic_topics",
     "list_custom_topic_topics",
+    "get_custom_topic_topic_ids",
     "insert_grouped_news_topics",
     "list_grouped_news_topics",
+    "get_grouped_news_topics_bulk",
+    "list_grouped_news_custom_topics_for_scope",
     "delete_stale_grouped_news_custom_topics",
     "delete_grouped_news_custom_topics_for_pairs",
     "upsert_grouped_news_custom_topics",

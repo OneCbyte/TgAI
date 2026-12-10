@@ -34,6 +34,9 @@ async def _setup_channel_topic_and_event(
     include_keywords: list[str],
     status: str = "active",
     title: str = "ЦБ повысил ключевую ставку до 17%",
+    scope_mode: str = "all",
+    custom_topic_topic_codes: list[str] | None = None,
+    event_topic_codes: list[str] | None = None,
 ) -> tuple[int, int, int]:
     async with session_factory() as session:
         channel = await make_channel(
@@ -48,7 +51,7 @@ async def _setup_channel_topic_and_event(
             created_by_client_id=owner_id,
             name="Экономика",
             description="Новости экономики и ставки",
-            scope_mode="all",
+            scope_mode=scope_mode,
             include_keywords=include_keywords,
             strictness="norm",
             status=status,
@@ -57,6 +60,32 @@ async def _setup_channel_topic_and_event(
         lenta_id = await session.scalar(
             select(m.Source.id).where(m.Source.code == "lenta")
         )
+        if custom_topic_topic_codes:
+            broad_ids = list(
+                await session.scalars(
+                    select(m.Topic.id).where(
+                        m.Topic.code.in_(custom_topic_topic_codes)
+                    )
+                )
+            )
+            await repos.set_custom_topic_topics(
+                session,
+                topic_id,
+                broad_ids,
+            )
+        if event_topic_codes:
+            event_broad_ids = list(
+                await session.scalars(
+                    select(m.Topic.id).where(
+                        m.Topic.code.in_(event_topic_codes)
+                    )
+                )
+            )
+            await repos.insert_grouped_news_topics(
+                session,
+                group.id,
+                event_broad_ids,
+            )
         await repos.insert_grouped_news_source_data(
             session,
             grouped_news_id=group.id,
@@ -128,6 +157,112 @@ async def test_route_channel_writes_llm_match(
     assert decision.matcher == "llm"
     assert decision.topic_version == 1
     assert decision.matcher_version == ROUTING_MATCHER_VERSION
+
+
+@pytest.mark.asyncio
+async def test_broad_scope_requires_event_broad_label(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    channel_id, topic_id, group_id = await _setup_channel_topic_and_event(
+        session_factory,
+        make_channel,
+        make_grouped_news,
+        include_keywords=["ключевая ставка"],
+        scope_mode="broad",
+        custom_topic_topic_codes=["russia"],
+        event_topic_codes=["economics"],
+    )
+    llm = FakeLLM(_match_response(group_id, topic_id))
+
+    written = await route_channel_topics(
+        session_factory,
+        llm,
+        channel_id,
+    )
+
+    assert written == 0
+    assert llm.calls == []
+
+
+@pytest.mark.asyncio
+async def test_broad_scope_allows_intersecting_event_label(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    channel_id, topic_id, group_id = await _setup_channel_topic_and_event(
+        session_factory,
+        make_channel,
+        make_grouped_news,
+        include_keywords=["ключевая ставка"],
+        scope_mode="broad",
+        custom_topic_topic_codes=["russia"],
+        event_topic_codes=["russia"],
+    )
+    llm = FakeLLM(_match_response(group_id, topic_id))
+
+    written = await route_channel_topics(
+        session_factory,
+        llm,
+        channel_id,
+    )
+
+    assert written == 1
+    assert len(llm.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_already_solved_pair_is_not_sent_to_llm(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    channel_id, topic_id, group_id = await _setup_channel_topic_and_event(
+        session_factory,
+        make_channel,
+        make_grouped_news,
+        include_keywords=["ключевая ставка"],
+    )
+    async with session_factory() as session:
+        await repos.upsert_grouped_news_custom_topics(
+            session,
+            [
+                {
+                    "grouped_news_id": group_id,
+                    "custom_topic_id": topic_id,
+                    "relevance": "exact",
+                    "confidence": "high",
+                    "reason": "already",
+                    "matcher": "llm",
+                    "topic_version": 1,
+                    "matcher_version": ROUTING_MATCHER_VERSION,
+                    "decided_at": None,
+                }
+            ],
+        )
+        await session.commit()
+
+    llm = FakeLLM(_match_response(group_id, topic_id))
+    written = await route_channel_topics(
+        session_factory,
+        llm,
+        channel_id,
+    )
+
+    assert written == 0
+    assert llm.calls == []
+
+    async with session_factory() as session:
+        decision = await session.scalar(
+            select(m.GroupedNewsCustomTopic).where(
+                m.GroupedNewsCustomTopic.grouped_news_id == group_id,
+                m.GroupedNewsCustomTopic.custom_topic_id == topic_id,
+            )
+        )
+    assert decision is not None
+    assert decision.reason == "already"
 
 
 @pytest.mark.asyncio
@@ -265,6 +400,7 @@ async def test_stale_topic_version_is_replaced_by_empty_llm_result(
         )
 
     assert written == 0
+    assert len(llm.calls) == 1
     assert count is None
 
 

@@ -96,6 +96,8 @@ def select_candidates(
     snippets_by_event: dict[int | str, Iterable[str | None]],
     *,
     limit: int = ROUTING_CANDIDATE_LIMIT,
+    allowed_pairs: set[tuple[int, int]] | None = None,
+    excluded_pairs: set[tuple[int, int]] | None = None,
 ) -> list[TopicMatch]:
     """Return top lexical event/topic candidates for one routing tick."""
 
@@ -111,6 +113,11 @@ def select_candidates(
         if snippets is None:
             snippets = snippets_by_event.get(str(event_id), ())
         for topic in active_topics:
+            pair = (event_id, int(getattr(topic, "id")))
+            if allowed_pairs is not None and pair not in allowed_pairs:
+                continue
+            if excluded_pairs is not None and pair in excluded_pairs:
+                continue
             matched = match_event(event, topic, snippets)
             if matched is not None:
                 candidates.append(matched)
