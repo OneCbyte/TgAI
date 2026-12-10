@@ -4,13 +4,21 @@ from zoneinfo import ZoneInfo
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.keyboards import menu_exit_button
+from bot.keyboards import (
+    SCHEDULE_GENERATE,
+    SCHEDULE_QUIET,
+    menu_exit_button,
+)
 from db import repos
 
 
 MENU_MAIN = "menu:main"
 MENU_GENERATE_NOW = "menu:generate_now"
 MENU_CLEAR_QUEUE = "menu:clear_queue"
+MENU_CONTENT_STYLE = "menu:content_style"
+MENU_MODE_SCHEDULE = "menu:mode_schedule"
+MENU_CHANNELS_PEOPLE = "menu:channels_people"
+MENU_TOGGLE_PAUSE = "menu:toggle_pause"
 MENU_CABINET = "menu:cabinet"
 MENU_SETTINGS = "menu:settings"
 MENU_CHANNEL = "menu:channel"
@@ -123,6 +131,31 @@ def post_length_label(settings) -> str:
             return f"свой — {custom} символов"
         return "свой"
     return POST_LENGTH_LABELS.get(post_length, post_length)
+
+
+def short_length_label(settings) -> str:
+    post_length = getattr(settings, "post_length", None) or "medium"
+    return {
+        "short": "короткая",
+        "medium": "средняя",
+        "long": "длинная",
+        "custom": "своя",
+    }.get(post_length, post_length)
+
+
+def pause_label(settings) -> str:
+    enabled = bool(getattr(settings, "sleep_enabled", 0))
+    return "⏸ Пауза: вкл" if enabled else "▶️ Пауза: выкл"
+
+
+def notifications_label(ctx: dict) -> str:
+    enabled = bool(ctx.get("notifications_enabled"))
+    return "🔔 Уведомления: вкл" if enabled else "🔕 Уведомления: выкл"
+
+
+def links_button_label(settings) -> str:
+    enabled = bool(getattr(settings, "show_source_links", 0))
+    return "🔗 Ссылки: Вкл" if enabled else "🔗 Ссылки: Выкл"
 
 
 def format_interval(seconds: int | None) -> str:
@@ -310,6 +343,13 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
             "pending": 0,
             "drafts_limit": 0,
             "waiting": 0,
+            "event_queue": 0,
+            "channels_count": 0,
+            "notifications_enabled": False,
+            "notify_approvals": False,
+            "notify_publications": False,
+            "sleep_enabled": False,
+            "job_status": None,
             "next_run_at": None,
             "timezone": timezone_name,
         }
@@ -329,6 +369,8 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
         session,
         channel.id,
     )
+    event_queue = await repos.count_channel_event_queue(session, channel.id)
+    channels_count = len(await repos.list_client_channels(session, client_id))
     job = diagnostics["job"]
     return {
         "client_id": client_id,
@@ -341,7 +383,23 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
         "drafts_limit": (
             settings.drafts_limit if settings is not None else 50
         ),
-        "waiting": diagnostics["waiting"],
+        "waiting": event_queue,
+        "event_queue": event_queue,
+        "channels_count": channels_count,
+        "notifications_enabled": bool(
+            membership is not None
+            and (membership.notify_approvals or membership.notify_publications)
+        ),
+        "notify_approvals": bool(
+            membership is not None and membership.notify_approvals
+        ),
+        "notify_publications": bool(
+            membership is not None and membership.notify_publications
+        ),
+        "sleep_enabled": bool(
+            settings is not None and settings.sleep_enabled
+        ),
+        "job_status": job.status if job is not None else None,
         "next_run_at": job.next_run_at if job is not None else None,
         "timezone": channel_timezone,
     }
@@ -351,24 +409,152 @@ def main_menu_text(ctx: dict, user) -> str:
     channel = ctx["channel"]
     if channel is None:
         return (
-            "🤖 <b>Главное меню NewsShifter</b>\n\n"
+            "🎛 <b>Пульт управления</b>\n\n"
             f"{format_bullet('Канал', 'нет подключённого канала')}\n\n"
-            "<blockquote>🚀 Нажмите «Подключить канал» — настроим рубрики, "
-            "расписание и структуру.</blockquote>"
+            "<blockquote>🚀 Подключите канал — настроим рубрики, "
+            "источники и стиль.</blockquote>"
         )
 
     settings = ctx["settings"]
     mode = settings.mode if settings is not None else "manual"
     drafts = f"{ctx['pending']} из {ctx['drafts_limit']}"
+    event_queue = ctx.get("event_queue", ctx.get("waiting", 0))
+    paused = bool(ctx.get("sleep_enabled")) or ctx.get("job_status") == "paused"
+    if paused:
+        generation_status = "⏸ <b>Генерация на паузе</b>"
+    else:
+        next_run = format_local_dt(
+            ctx["next_run_at"],
+            ctx.get("timezone"),
+            empty="не запланирована",
+        )
+        generation_status = (
+            "🕒 <b>Следующая генерация</b>\n"
+            f"{next_run}"
+        )
     return (
-        "🤖 <b>Главное меню NewsShifter</b>\n\n"
-        f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '»')}\n"
-        f"{format_bullet('Роль', role_label(ctx['role']))}\n"
-        f"{format_bullet('Режим', mode_label(mode))}\n"
-        f"{format_bullet('Черновики', drafts)}\n"
-        f"{format_bullet('Очередь на генерацию', str(ctx['waiting']))}\n\n"
-        f"{_next_run_block(ctx)}"
+        "🎛 <b>Пульт управления</b>\n\n"
+        f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '» · ' + mode_label(mode))}\n"
+        f"{format_bullet('Черновиков', drafts)}\n"
+        f"{format_bullet('В очереди событий', str(event_queue))}\n\n"
+        f"<blockquote>{generation_status}</blockquote>"
     )
+
+
+def content_style_text(ctx: dict) -> str:
+    channel = ctx["channel"]
+    settings = ctx["settings"]
+    topics = ctx.get("topics") or []
+    style, persona, emotion = _prompt_titles(ctx)
+    return (
+        "🎨 <b>Контент и стиль</b>\n"
+        f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
+        f"{format_bullet('Рубрики', f'{len(topics)}: {topics_label(ctx)}')}\n"
+        f"{format_bullet('Длина', post_length_label(settings))}\n"
+        f"{format_bullet('Структура', style)}\n"
+        f"{format_bullet('Персона', persona)}\n"
+        f"{format_bullet('Эмоции', emotion)}"
+    )
+
+
+def mode_schedule_text(ctx: dict) -> str:
+    channel = ctx["channel"]
+    settings = ctx["settings"]
+    mode = getattr(settings, "mode", None) or "manual"
+    batch_size = int(getattr(settings, "generate_batch_size", 5) or 5)
+    effective_batch = 1 if mode == "auto" else batch_size
+    if mode == "auto":
+        mode_text = f"Авто · {effective_batch} черновик за цикл"
+    else:
+        mode_text = f"Ручной · {effective_batch} черновиков за цикл"
+    return (
+        "🕒 <b>Режим и график</b>\n"
+        f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
+        f"{format_bullet('Режим публикации', mode_text)}\n"
+        f"{format_bullet('Частота генерации', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
+        f"{format_bullet('Тихие часы', quiet_label(settings))}\n\n"
+        f"{format_hint('Сбор: задаётся оператором на источнике.')}"
+    )
+
+
+def channels_people_text(ctx: dict, user) -> str:
+    channel = ctx["channel"]
+    username = (
+        f"@{getattr(user, 'username', None)}"
+        if getattr(user, "username", None)
+        else f"ID {getattr(user, 'id', '—')}"
+    )
+    if channel is None:
+        return (
+            "👥 <b>Каналы и люди</b>\n\n"
+            f"{format_bullet('Аккаунт', html.escape(username))}\n"
+            f"{format_bullet('Всего подключено каналов', '0')}\n\n"
+            f"{format_hint('Подключите канал, чтобы управлять командой и публикациями.')}"
+        )
+    return (
+        "👥 <b>Каналы и люди</b>\n"
+        f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
+        f"{format_bullet('Аккаунт', html.escape(username))}\n"
+        f"{format_bullet('Всего подключено каналов', str(ctx.get('channels_count', 0)))}\n"
+        f"{format_bullet('Текущий канал', '«' + html.escape(channel_label(channel)) + '»')}\n"
+        f"{format_bullet('Статус', role_label(ctx.get('role')))}"
+    )
+
+
+def detailed_status_text(
+    ctx: dict,
+    metrics: dict | None = None,
+    last_grouping_at: datetime | None = None,
+) -> str:
+    channel = ctx["channel"]
+    settings = ctx["settings"]
+    mode = getattr(settings, "mode", None) or "manual"
+    style, persona, emotion = _prompt_titles(ctx)
+    event_queue = ctx.get("event_queue", ctx.get("waiting", 0))
+    drafts = f"{ctx.get('pending', 0)} из {ctx.get('drafts_limit', 0)}"
+    if ctx.get("sleep_enabled"):
+        next_run_label = "на паузе"
+    else:
+        next_run_label = format_local_dt(
+            ctx.get("next_run_at"),
+            ctx.get("timezone"),
+            empty="не запланирована",
+        )
+    last_grouping_label = format_local_dt(
+        last_grouping_at,
+        ctx.get("timezone"),
+        empty="—",
+    )
+    approvals = "вкл" if ctx.get("notify_approvals") else "выкл"
+    publications = "вкл" if ctx.get("notify_publications") else "выкл"
+    text = (
+        "📊 <b>Подробный статус</b>\n"
+        f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
+        f"{format_bullet('Статус канала', status_label(channel.status))}\n\n"
+        "<blockquote>"
+        "🔁 <b>Пайплайн и очереди</b>\n"
+        f"{format_bullet('В очереди событий', str(event_queue))}\n"
+        f"{format_bullet('Черновики', drafts)}\n"
+        f"{format_bullet('Следующая генерация', next_run_label)}\n"
+        f"{format_bullet('Последняя группировка', last_grouping_label)}"
+        "</blockquote>\n\n"
+        "<b>Текущий конфиг</b>\n"
+        f"{format_bullet('Режим', mode_label(mode))}\n"
+        f"{format_bullet('Сон', sleep_label(settings))}\n"
+        f"{format_bullet('Тихие часы', quiet_label(settings))}\n"
+        f"{format_bullet('Интервал генерации', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
+        f"{format_bullet('Структура', style)}\n"
+        f"{format_bullet('Персона', persona)}\n"
+        f"{format_bullet('Эмоции', emotion)}\n"
+        f"{format_bullet('Длина', post_length_label(settings))}\n"
+        f"{format_bullet('Ссылки', links_label(settings))}\n\n"
+        "<b>Сводка</b>\n"
+        f"{format_bullet('Всего опубликовано', str(channel.posts_count))}\n"
+        f"{format_bullet('Уведомления', f'согласования {approvals} · публикации {publications}')}"
+    )
+    if metrics is not None:
+        text += metrics_block(metrics, ctx.get("timezone"))
+    return text
 
 
 def cabinet_text(ctx: dict, user) -> str:
@@ -449,19 +635,109 @@ def channel_text(ctx: dict) -> str:
 def main_menu_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     channel = ctx["channel"]
     role = ctx["role"]
-    buttons = [_button("👤 Личный кабинет", MENU_CABINET)]
-    if role == "owner" and channel is not None:
-        buttons.append(_button("⚙️ Настройки", MENU_SETTINGS))
-    if channel is not None:
-        buttons.append(_button("📝 Канал", MENU_CHANNEL))
+    if channel is None:
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [_button("➕ Подключить канал", MENU_CABINET_CONNECT)],
+                _exit_row(),
+            ]
+        )
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [_button("⚡ Сгенерировать сейчас", MENU_GENERATE_NOW)],
+        [
+            _button("✍️ + Создать пост", MENU_CHANNEL_NEW_POST),
+            _button(pause_label(ctx["settings"]), MENU_TOGGLE_PAUSE),
+        ],
+    ]
+    if role == "owner":
+        rows.append(
+            [
+                _button("🕒 Режим и график", MENU_MODE_SCHEDULE),
+                _button(notifications_label(ctx), MENU_CABINET_NOTIFICATIONS),
+            ]
+        )
+        rows.append(
+            [
+                _button("👥 Каналы и люди", MENU_CHANNELS_PEOPLE),
+                _button("🎨 Контент и стиль", MENU_CONTENT_STYLE),
+            ]
+        )
     else:
-        buttons.append(_button("➕ Подключить канал", MENU_CABINET_CONNECT))
-    if channel is not None:
-        buttons.append(_button("⚡ Сгенерировать сейчас", MENU_GENERATE_NOW))
-        if role in ("owner", "admin"):
-            buttons.append(_button("🧹 Очистить очередь", MENU_CLEAR_QUEUE))
-    buttons.extend(_exit_row())
-    return InlineKeyboardMarkup(inline_keyboard=_two_columns(buttons))
+        rows.append(
+            [_button(notifications_label(ctx), MENU_CABINET_NOTIFICATIONS)]
+        )
+        rows.append([_button("👥 Каналы и люди", MENU_CHANNELS_PEOPLE)])
+    rows.append([_button("📊 Подробный статус", MENU_CHANNEL_STATUS)])
+    rows.append(_exit_row())
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def content_style_keyboard(ctx: dict) -> InlineKeyboardMarkup:
+    settings = ctx["settings"]
+    topics_count = len(ctx.get("topics") or [])
+    rows = [
+        [
+            _button(f"📚 Рубрики ({topics_count})", MENU_SETTINGS_TOPICS),
+            _button(
+                f"📏 Длина: {short_length_label(settings)}",
+                MENU_SETTINGS_LENGTH,
+            ),
+        ],
+        [
+            _button("🎨 Структура", MENU_SETTINGS_STYLE),
+            _button("🗣 Персона", MENU_SETTINGS_PERSONA),
+        ],
+        [
+            _button("🎭 Эмоции", MENU_SETTINGS_EMOTIONS),
+            _button(links_button_label(settings), MENU_SETTINGS_LINKS),
+        ],
+        [_button("🧩 Итоговый промпт", MENU_SETTINGS_PROMPT)],
+        [_button("← В главное меню", MENU_MAIN)],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def mode_schedule_keyboard(ctx: dict) -> InlineKeyboardMarkup:
+    settings = ctx["settings"]
+    mode = getattr(settings, "mode", None) or "manual"
+    rows = [
+        [
+            _button(f"Режим: {mode_label(mode)}", MENU_SETTINGS_PUBLICATION),
+            _button("☀️ Тихие часы", SCHEDULE_QUIET),
+        ],
+        [_button("🕒 Частота генерации", SCHEDULE_GENERATE)],
+        [_button("← В главное меню", MENU_MAIN)],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def channels_people_keyboard(ctx: dict) -> InlineKeyboardMarkup:
+    role = ctx.get("role")
+    unlink_text = (
+        "🚪 Покинуть канал" if role == "admin" else "🚪 Удалить канал"
+    )
+    rows = [
+        [
+            _button("📋 Мои каналы", MENU_CABINET_LIST),
+            _button("👥 Администраторы", MENU_CABINET_MEMBERS),
+        ],
+        [
+            _button("➕ Подключить канал", MENU_CABINET_CONNECT),
+            _button(unlink_text, MENU_CHANNEL_UNLINK),
+        ],
+        [_button("← В главное меню", MENU_MAIN)],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def status_keyboard() -> InlineKeyboardMarkup:
+    rows = [
+        [_button("🔄 Обновить данные", MENU_CHANNEL_STATUS)],
+        [_button("🧹 Очистить очередь событий", MENU_CLEAR_QUEUE)],
+        [_button("← В главное меню", MENU_MAIN)],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def cabinet_keyboard(ctx: dict) -> InlineKeyboardMarkup:
@@ -549,16 +825,14 @@ def channel_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def status_keyboard() -> InlineKeyboardMarkup:
-    rows = [
-        [_button("🔄 Обновить", MENU_CHANNEL_STATUS)],
-        _back_row(MENU_CHANNEL),
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
 __all__ = [
     "MENU_MAIN",
+    "MENU_GENERATE_NOW",
+    "MENU_CLEAR_QUEUE",
+    "MENU_CONTENT_STYLE",
+    "MENU_MODE_SCHEDULE",
+    "MENU_CHANNELS_PEOPLE",
+    "MENU_TOGGLE_PAUSE",
     "MENU_CABINET",
     "MENU_SETTINGS",
     "MENU_CHANNEL",
@@ -593,10 +867,18 @@ __all__ = [
     "wizard_text",
     "load_menu_context",
     "main_menu_text",
+    "content_style_text",
+    "mode_schedule_text",
+    "channels_people_text",
+    "detailed_status_text",
     "cabinet_text",
     "settings_text",
     "channel_text",
     "post_length_label",
+    "short_length_label",
+    "pause_label",
+    "notifications_label",
+    "links_button_label",
     "format_interval",
     "quiet_label",
     "links_label",
@@ -606,6 +888,9 @@ __all__ = [
     "status_label",
     "sleep_label",
     "main_menu_keyboard",
+    "content_style_keyboard",
+    "mode_schedule_keyboard",
+    "channels_people_keyboard",
     "cabinet_keyboard",
     "settings_keyboard",
     "channel_keyboard",

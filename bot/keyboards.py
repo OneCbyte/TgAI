@@ -192,7 +192,7 @@ def mode_keyboard(back_callback: str | None = None) -> InlineKeyboardMarkup:
 
 
 def schedule_keyboard(
-    back_callback: str | None = "menu:settings",
+    back_callback: str | None = "menu:mode_schedule",
 ) -> InlineKeyboardMarkup:
     rows = [
         [
@@ -255,7 +255,7 @@ def quiet_keyboard(
 
 def source_links_keyboard(
     show_source_links: int,
-    back_callback: str | None = None,
+    back_callback: str | None = "menu:content_style",
 ) -> InlineKeyboardMarkup:
     def label(text: str, value: int) -> str:
         return ("✅ " if bool(show_source_links) == bool(value) else "") + text
@@ -277,7 +277,7 @@ def source_links_keyboard(
 
 def publication_keyboard(
     current_mode: str,
-    back_callback: str | None = "menu:settings",
+    back_callback: str | None = "menu:mode_schedule",
 ) -> InlineKeyboardMarkup:
     def label(text: str, value: str) -> str:
         return ("✅ " if current_mode == value else "") + text
@@ -444,7 +444,7 @@ def _choice_rows(prefix: str, current: str, options: list[tuple[str, str]]):
 def length_keyboard(
     current: str,
     has_custom: bool,
-    back_callback: str | None = "menu:settings:page2",
+    back_callback: str | None = "menu:content_style",
 ) -> InlineKeyboardMarkup:
     rows = _choice_rows(
         "length",
@@ -472,7 +472,7 @@ def prompt_blocks_keyboard(
     kind: str,
     blocks: list,
     selected_block,
-    back_callback: str | None = "menu:settings:page2",
+    back_callback: str | None = "menu:content_style",
 ) -> InlineKeyboardMarkup:
     selected_id = selected_block.id if selected_block is not None else None
     rows = [

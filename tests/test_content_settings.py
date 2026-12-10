@@ -10,6 +10,7 @@ from bot import (
     handlers_prompts,
     handlers_settings,
 )
+from bot.menu import MENU_SETTINGS_PUBLICATION
 from bot.states import ContentStates, SettingsStates
 from bot.keyboards import (
     active_channel_keyboard,
@@ -120,7 +121,7 @@ class FakeSettingsState:
 
 
 @pytest.mark.asyncio
-async def test_schedule_back_renders_hub(
+async def test_schedule_back_renders_mode_schedule(
     session_factory,
     make_channel,
     monkeypatch,
@@ -148,11 +149,12 @@ async def test_schedule_back_renders_hub(
 
     assert state.state == SettingsStates.schedule_menu
     text = callback.message.edit_text.await_args.args[0]
-    assert "Расписание" in text
+    assert "Режим и график" in text
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert "schedule:quiet" in _callbacks(keyboard)
     assert "schedule:collect" not in _callbacks(keyboard)
     assert "schedule:generate" in _callbacks(keyboard)
+    assert MENU_SETTINGS_PUBLICATION in _callbacks(keyboard)
 
 
 def test_topics_keyboard_uses_two_columns_and_all_row():
@@ -278,7 +280,7 @@ async def test_settings_generation_interval_custom_flow(
     assert settings.generate_interval_sec == 600
     assert state.state == SettingsStates.schedule_menu
     text = message.answer.await_args.args[0]
-    assert "Расписание" in text
+    assert "Режим и график" in text
     assert "10 мин" in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
 
@@ -452,7 +454,7 @@ async def test_settings_quiet_custom_flow(
     assert settings.quiet_to == time(7, 30)
     assert state.state == SettingsStates.schedule_menu
     text = message.answer.await_args.args[0]
-    assert "Расписание" in text
+    assert "Режим и график" in text
     assert "22:30–07:30" in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
 
@@ -525,7 +527,7 @@ async def test_settings_quiet_preset_then_done(
 
     assert state.state == SettingsStates.schedule_menu
     text = callback.message.edit_text.await_args.args[0]
-    assert "Расписание" in text
+    assert "Режим и график" in text
 
 
 @pytest.mark.asyncio
@@ -643,7 +645,7 @@ def test_publication_keyboards_mark_current_values():
     assert "⚡ Авто" in texts
     assert "pub:mode:auto" in _callbacks(keyboard)
     assert "pub:batch" in _callbacks(keyboard)
-    assert "menu:settings" in _callbacks(keyboard)
+    assert "menu:mode_schedule" in _callbacks(keyboard)
 
     batch = publication_batch_keyboard(3)
     batch_buttons = _buttons(batch)
@@ -873,7 +875,7 @@ async def test_show_system_prompt_renders_separate_blocks():
     assert text.count("<blockquote>") == 3
     assert "Лимит: 800 символов." in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
-    assert "menu:settings:page2" in _callbacks(
+    assert "menu:content_style" in _callbacks(
         message.answer.await_args.kwargs["reply_markup"]
     )
 
@@ -924,8 +926,7 @@ async def test_source_links_choice_saves_and_returns_to_page_1(
         settings = await repos.get_channel_settings(session, channel_id)
     assert settings.show_source_links == 1
     text = callback.message.edit_text.await_args.args[0]
-    assert "Страница 1 из 2" in text
-    assert "Ссылки" in text
+    assert "Контент и стиль" in text
     callback.answer.assert_awaited_once_with("Ссылки включены")
 
 

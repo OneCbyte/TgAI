@@ -4,6 +4,7 @@ from aiogram import F, Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
+from bot import menu as menu_ui
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
 from bot.keyboards import menu_back_keyboard, prompt_blocks_keyboard
@@ -59,9 +60,7 @@ def _escape(value: str | None) -> str:
 
 
 def _block_back_callback(kind: str | None) -> str:
-    if kind in KIND_LABELS:
-        return f"menu:settings:{kind}"
-    return "menu:settings"
+    return menu_ui.MENU_CONTENT_STYLE
 
 
 async def _menu(user, chat_id, kind: str):
@@ -89,7 +88,12 @@ async def _menu(user, chat_id, kind: str):
     )
     if selected is not None and not selected.is_system:
         text += f"\n\n<blockquote>{_escape(selected.body)}</blockquote>"
-    return text, prompt_blocks_keyboard(kind, blocks, selected)
+    return text, prompt_blocks_keyboard(
+        kind,
+        blocks,
+        selected,
+        back_callback=menu_ui.MENU_CONTENT_STYLE,
+    )
 
 
 async def _refresh(callback: types.CallbackQuery, kind: str) -> None:
@@ -537,7 +541,7 @@ async def show_system_prompt(
     )
     await message.answer(
         text,
-        reply_markup=menu_back_keyboard("menu:settings:page2"),
+        reply_markup=menu_back_keyboard(menu_ui.MENU_CONTENT_STYLE),
         parse_mode="HTML",
     )
 

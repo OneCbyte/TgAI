@@ -39,7 +39,11 @@ async def _menu(user, chat_id, kind: str = "length"):
     )
     return (
         text,
-        length_keyboard(post_length, post_length_custom is not None),
+        length_keyboard(
+            post_length,
+            post_length_custom is not None,
+            back_callback=menu_ui.MENU_CONTENT_STYLE,
+        ),
     )
 
 

@@ -76,7 +76,7 @@ def _topics_menu(
     return text, topics_keyboard(
         selected,
         topics,
-        back_callback="menu:settings",
+        back_callback=menu_ui.MENU_CONTENT_STYLE,
     )
 
 
@@ -264,11 +264,47 @@ async def _edit_settings_page(
             callback.message.chat.id,
         )
         await session.commit()
-    await safe_edit_text(callback.message, 
-        menu_ui.settings_text(context, page),
-        reply_markup=menu_ui.settings_keyboard(context, page),
+    await safe_edit_text(
+        callback.message,
+        menu_ui.content_style_text(context),
+        reply_markup=menu_ui.content_style_keyboard(context),
         parse_mode="HTML",
     )
+
+
+async def show_mode_schedule(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> bool:
+    await state.clear()
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            callback.from_user,
+            callback.message.chat.id,
+        )
+        await session.commit()
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return False
+    if context["role"] != "owner":
+        await callback.answer(
+            "Режим и график доступны только владельцу канала",
+            show_alert=True,
+        )
+        return False
+    await state.set_state(SettingsStates.schedule_menu)
+    await state.update_data(
+        channel_id=context["channel"].id,
+        channel_label=channel_label(context["channel"]),
+    )
+    await safe_edit_text(
+        callback.message,
+        menu_ui.mode_schedule_text(context),
+        reply_markup=menu_ui.mode_schedule_keyboard(context),
+        parse_mode="HTML",
+    )
+    return True
 
 
 async def open_topics(
@@ -331,7 +367,7 @@ async def open_links(
         _links_text(label, show_links),
         reply_markup=source_links_keyboard(
             show_links,
-            back_callback="menu:settings",
+            back_callback=menu_ui.MENU_CONTENT_STYLE,
         ),
         parse_mode="HTML",
     )
@@ -350,7 +386,7 @@ async def open_publication(
         _publication_text(label, context["settings"]),
         reply_markup=publication_keyboard(
             getattr(context["settings"], "mode", None) or "manual",
-            back_callback="menu:settings",
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
         ),
         parse_mode="HTML",
     )
@@ -383,7 +419,7 @@ async def toggle_topic(callback: types.CallbackQuery, state: FSMContext) -> None
         reply_markup=topics_keyboard(
             selected,
             topics,
-            back_callback="menu:settings",
+            back_callback=menu_ui.MENU_CONTENT_STYLE,
         )
     )
     await callback.answer()
@@ -446,22 +482,7 @@ async def schedule_back(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    data = await state.get_data()
-    channel_id = data.get("channel_id")
-    label = data.get("channel_label", "текущий канал")
-    if channel_id is None:
-        await callback.answer(
-            "Сценарий устарел. Откройте /settings заново.",
-            show_alert=True,
-        )
-        return
-    settings = await _load_settings(channel_id)
-    await state.set_state(SettingsStates.schedule_menu)
-    await safe_edit_text(callback.message, 
-        _schedule_text(label, settings),
-        reply_markup=schedule_keyboard(back_callback="menu:settings"),
-        parse_mode="HTML",
-    )
+    await show_mode_schedule(callback, state)
     await callback.answer()
 
 
@@ -626,9 +647,16 @@ async def receive_generate_interval_custom(
         await session.commit()
 
     await state.set_state(SettingsStates.schedule_menu)
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            message.from_user,
+            message.chat.id,
+        )
+        await session.commit()
     await message.answer(
-        _schedule_text(label, settings),
-        reply_markup=schedule_keyboard(back_callback="menu:settings"),
+        menu_ui.mode_schedule_text(context),
+        reply_markup=menu_ui.mode_schedule_keyboard(context),
         parse_mode="HTML",
     )
 
@@ -759,9 +787,16 @@ async def receive_quiet_custom(
         await session.commit()
 
     await state.set_state(SettingsStates.schedule_menu)
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            message.from_user,
+            message.chat.id,
+        )
+        await session.commit()
     await message.answer(
-        _schedule_text(label, settings),
-        reply_markup=schedule_keyboard(back_callback="menu:settings"),
+        menu_ui.mode_schedule_text(context),
+        reply_markup=menu_ui.mode_schedule_keyboard(context),
         parse_mode="HTML",
     )
 
@@ -814,7 +849,7 @@ async def choose_publication_mode(
         _publication_text(saved_label, settings),
         reply_markup=publication_keyboard(
             mode,
-            back_callback="menu:settings",
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
         ),
         parse_mode="HTML",
     )
@@ -880,7 +915,7 @@ async def choose_publication_batch(
         _publication_text(saved_label, settings),
         reply_markup=publication_keyboard(
             getattr(settings, "mode", None) or "manual",
-            back_callback="menu:settings",
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
         ),
         parse_mode="HTML",
     )
@@ -907,7 +942,7 @@ async def publication_back(
         _publication_text(label, settings),
         reply_markup=publication_keyboard(
             getattr(settings, "mode", None) or "manual",
-            back_callback="menu:settings",
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
         ),
         parse_mode="HTML",
     )

@@ -120,7 +120,7 @@ def preview_text(
 ) -> str:
     header = f"📝 Черновик (версия {version})"
     footer = _source_footer_html(source_links, None)
-    actions = "\n\n—Approve/Reject/Редактировать—" if include_actions else ""
+    actions = "\n\n—Опубликовать/Отклонить/Редактировать—" if include_actions else ""
     fixed_length = (
         utf16_len(header)
         + utf16_len(footer)

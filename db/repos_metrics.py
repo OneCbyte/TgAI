@@ -230,6 +230,21 @@ async def get_channel_event_quality_metrics(
     }
 
 
+async def count_channel_event_queue(
+    session: AsyncSession,
+    channel_id: int,
+) -> int:
+    """Visible, topic-matched, not-yet-consumed events for a channel."""
+
+    return await count_fresh_grouped_news_for_channel(session, channel_id)
+
+
+async def get_last_global_grouping_at(
+    session: AsyncSession,
+) -> datetime | None:
+    return await session.scalar(select(func.max(m.GroupedNews.created_at)))
+
+
 async def get_channel_queue_and_output_metrics(
     session: AsyncSession,
     channel_id: int,
@@ -378,12 +393,14 @@ async def get_channel_metrics(
 
 
 __all__ = [
+    "count_channel_event_queue",
     "get_channel_decision_counts",
     "get_channel_event_quality_metrics",
     "get_channel_metrics",
     "get_channel_queue_and_output_metrics",
     "get_channel_topic_post_counts",
     "get_custom_topic_metrics",
+    "get_last_global_grouping_at",
     "get_last_topic_match_at",
     "get_llm_usage_summary",
     "record_llm_usage",

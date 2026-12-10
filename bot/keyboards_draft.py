@@ -10,11 +10,11 @@ def draft_keyboard(
     rows = [
         [
             InlineKeyboardButton(
-                text="✅ Approve",
+                text="✅ Опубликовать",
                 callback_data=f"draft:approve:{draft_id}",
             ),
             InlineKeyboardButton(
-                text="❌ Reject",
+                text="❌ Отклонить",
                 callback_data=f"draft:reject:{draft_id}",
             ),
         ],
