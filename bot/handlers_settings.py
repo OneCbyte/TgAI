@@ -16,11 +16,9 @@ from bot.keyboards import (
     PUBLICATION_BATCH_PREFIX,
     PUBLICATION_MODE_PREFIX,
     SCHEDULE_BACK,
-    SCHEDULE_COLLECT,
     SCHEDULE_GENERATE,
     SCHEDULE_QUIET,
     SOURCE_LINKS_SET_PREFIX,
-    collect_interval_keyboard,
     generate_interval_keyboard,
     menu_back_keyboard,
     publication_batch_keyboard,
@@ -76,7 +74,6 @@ def _schedule_text(label: str, settings) -> str:
     return (
         "🕒 <b>Расписание</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
-        f"{menu_ui.format_bullet('Сбор по рубрике (общий)', _format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
         f"{menu_ui.format_bullet('Генерация постов', _format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
         f"{menu_ui.format_bullet('Тихие часы', menu_ui.quiet_label(settings))}"
     )
@@ -136,36 +133,18 @@ def _quiet_text(label: str, data: dict) -> str:
     return text
 
 
-def _interval_text(kind: str, label: str, seconds: int) -> str:
-    title = (
-        "Сбор по рубрике (общий)"
-        if kind == "collect"
-        else "Генерация постов"
-    )
+def _interval_text(label: str, seconds: int) -> str:
     text = (
-        f"{'🕒' if kind == 'collect' else '✍️'} <b>{title}</b>\n"
+        "✍️ <b>Генерация постов</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
         f"{menu_ui.format_bullet('Сейчас', _format_interval(seconds))}"
     )
-    if kind == "collect":
-        text += (
-            "\n\n"
-            + menu_ui.format_hint(
-                "Частота сбора общая для рубрики: применяется самый "
-                "короткий интервал среди каналов."
-            )
-        )
     if seconds not in INTERVAL_PRESET_SECONDS:
         text += f"\n\n<blockquote>{_format_interval(seconds)}</blockquote>"
     return text
 
 
-def _interval_keyboard(kind: str, seconds: int):
-    if kind == "collect":
-        return collect_interval_keyboard(
-            seconds,
-            back_callback=SCHEDULE_BACK,
-        )
+def _interval_keyboard(seconds: int):
     return generate_interval_keyboard(
         seconds,
         back_callback=SCHEDULE_BACK,
@@ -502,31 +481,6 @@ async def schedule_quiet(
     await callback.answer()
 
 
-@router.callback_query(F.data == SCHEDULE_COLLECT)
-async def schedule_collect(
-    callback: types.CallbackQuery,
-    state: FSMContext,
-) -> None:
-    data = await state.get_data()
-    channel_id = data.get("channel_id")
-    label = data.get("channel_label", "текущий канал")
-    if channel_id is None:
-        await callback.answer(
-            "Сценарий устарел. Откройте /settings заново.",
-            show_alert=True,
-        )
-        return
-    settings = await _load_settings(channel_id)
-    seconds = int(getattr(settings, "collect_interval_sec", 120) or 120)
-    await state.set_state(SettingsStates.choosing_collect_interval)
-    await safe_edit_text(callback.message, 
-        _interval_text("collect", label, seconds),
-        reply_markup=_interval_keyboard("collect", seconds),
-        parse_mode="HTML",
-    )
-    await callback.answer()
-
-
 @router.callback_query(F.data == SCHEDULE_GENERATE)
 async def schedule_generate(
     callback: types.CallbackQuery,
@@ -545,120 +499,11 @@ async def schedule_generate(
     seconds = int(getattr(settings, "generate_interval_sec", 900) or 900)
     await state.set_state(SettingsStates.choosing_generate_interval)
     await safe_edit_text(callback.message, 
-        _interval_text("generate", label, seconds),
-        reply_markup=_interval_keyboard("generate", seconds),
+        _interval_text(label, seconds),
+        reply_markup=_interval_keyboard(seconds),
         parse_mode="HTML",
     )
     await callback.answer()
-
-
-@router.callback_query(F.data.startswith("cint:"))
-async def choose_collect_interval(
-    callback: types.CallbackQuery,
-    state: FSMContext,
-) -> None:
-    action = callback.data.split(":", 1)[1]
-    data = await state.get_data()
-    label = data.get("channel_label", "текущий канал")
-    if action == "done":
-        await schedule_back(callback, state)
-        return
-    if action == "custom":
-        await state.set_state(
-            SettingsStates.choosing_collect_interval_custom
-        )
-        await callback.message.answer(
-            menu_ui.wizard_text(
-                label,
-                "<b>Сбор по рубрике.</b> Пришли интервал сбора в минутах "
-                f"({INTERVAL_MIN_MINUTES}–"
-                f"{INTERVAL_MAX_MINUTES}). "
-                "Максимум — 24 часа. Частота общая для рубрики: "
-                "применяется самый короткий интервал среди каналов.",
-            ),
-            reply_markup=menu_back_keyboard(SCHEDULE_COLLECT),
-            parse_mode="HTML",
-        )
-        await callback.answer()
-        return
-
-    if not action.isdigit():
-        await callback.answer("Некорректный интервал", show_alert=True)
-        return
-
-    seconds = int(action)
-    if not INTERVAL_MIN_SECONDS <= seconds <= INTERVAL_MAX_SECONDS:
-        await callback.answer("Некорректный интервал", show_alert=True)
-        return
-    saved_label = await _save_current(
-        callback,
-        state,
-        collect_interval_sec=seconds,
-    )
-    if saved_label is None:
-        return
-    await state.set_state(SettingsStates.choosing_collect_interval)
-    await safe_edit_text(callback.message, 
-        _interval_text("collect", saved_label, seconds),
-        reply_markup=_interval_keyboard("collect", seconds),
-        parse_mode="HTML",
-    )
-    await callback.answer("Сохранено")
-
-
-@router.message(SettingsStates.choosing_collect_interval_custom)
-async def receive_collect_interval_custom(
-    message: types.Message,
-    state: FSMContext,
-) -> None:
-    text = (message.text or "").strip()
-    if not text.isdigit():
-        await message.answer(
-            "Нужно целое число минут от "
-            f"{INTERVAL_MIN_MINUTES} до {INTERVAL_MAX_MINUTES}.",
-            reply_markup=menu_back_keyboard(SCHEDULE_COLLECT),
-        )
-        return
-
-    minutes = int(text)
-    if not INTERVAL_MIN_MINUTES <= minutes <= INTERVAL_MAX_MINUTES:
-        await message.answer(
-            "Интервал должен быть от "
-            f"{INTERVAL_MIN_MINUTES} минут до 24 часов "
-            f"({INTERVAL_MAX_MINUTES} минут).",
-            reply_markup=menu_back_keyboard(SCHEDULE_COLLECT),
-        )
-        return
-
-    seconds = minutes * 60
-    data = await state.get_data()
-    label = data.get("channel_label", "текущий канал")
-    async with session_factory() as session:
-        channel, error = await _channel_from_state(
-            session,
-            message.from_user,
-            message.chat.id,
-            data.get("channel_id"),
-        )
-        if error:
-            await session.commit()
-            await message.answer(error)
-            return
-        await repos.save_settings(
-            session,
-            channel.id,
-            collect_interval_sec=seconds,
-        )
-        await session.commit()
-        settings = await repos.get_channel_settings(session, channel.id)
-        await session.commit()
-
-    await state.set_state(SettingsStates.schedule_menu)
-    await message.answer(
-        _schedule_text(label, settings),
-        reply_markup=schedule_keyboard(back_callback="menu:settings"),
-        parse_mode="HTML",
-    )
 
 
 @router.callback_query(F.data.startswith("gint:"))
@@ -707,8 +552,8 @@ async def choose_generate_interval(
         return
     await state.set_state(SettingsStates.choosing_generate_interval)
     await safe_edit_text(callback.message, 
-        _interval_text("generate", saved_label, seconds),
-        reply_markup=_interval_keyboard("generate", seconds),
+        _interval_text(saved_label, seconds),
+        reply_markup=_interval_keyboard(seconds),
         parse_mode="HTML",
     )
     await callback.answer("Сохранено")

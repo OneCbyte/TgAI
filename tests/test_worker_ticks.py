@@ -1,34 +1,35 @@
 import pytest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from db import repos
-from db.session import utcnow
 from worker.drafts_cleanup import cleanup_drafts
 from worker.main import cleanup_ttl, tick_collector
 
 
 @pytest.mark.asyncio
-async def test_tick_collector_isolates_topic_failure(session_factory, monkeypatch):
+async def test_tick_collector_isolates_source_failure(session_factory, monkeypatch):
     split = AsyncMock()
 
-    async def collect(topic_code):
-        if topic_code == "russia":
+    async def collect(source_id):
+        if source_id == 1:
             raise RuntimeError("boom")
         return 1
 
-    async def cluster(topic_code):
-        return 0
-
     split.collect = AsyncMock(side_effect=collect)
-    split.cluster = AsyncMock(side_effect=cluster)
+    split.cluster = AsyncMock(return_value=0)
 
-    monkeypatch.setattr(repos, "get_ripe_topics", AsyncMock(return_value=["russia", "world"]))
-    monkeypatch.setattr(repos, "update_topic_last_collected", AsyncMock(return_value=None))
     monkeypatch.setattr(
         repos,
-        "has_active_topic_channels",
-        AsyncMock(return_value=True),
+        "get_ripe_sources",
+        AsyncMock(
+            return_value=[
+                SimpleNamespace(id=1),
+                SimpleNamespace(id=2),
+            ]
+        ),
     )
+    monkeypatch.setattr(repos, "count_new_items", AsyncMock(return_value=1))
 
     ctx = {"session_factory": session_factory, "split": split}
     await tick_collector(ctx)  # must not raise
@@ -38,53 +39,19 @@ async def test_tick_collector_isolates_topic_failure(session_factory, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_tick_collector_groups_during_sleep_when_due(
+async def test_tick_collector_skips_grouping_without_new_items(
     session_factory, monkeypatch
 ):
     split = AsyncMock()
-    split.collect = AsyncMock(return_value=1)
+    split.collect = AsyncMock(return_value=0)
     split.cluster = AsyncMock(return_value=0)
 
-    monkeypatch.setattr(repos, "get_ripe_topics", AsyncMock(return_value=["russia"]))
-    monkeypatch.setattr(repos, "update_topic_last_collected", AsyncMock(return_value=None))
     monkeypatch.setattr(
         repos,
-        "has_active_topic_channels",
-        AsyncMock(return_value=False),
+        "get_ripe_sources",
+        AsyncMock(return_value=[SimpleNamespace(id=1)]),
     )
-    monkeypatch.setattr(
-        repos,
-        "get_topic_last_grouped",
-        AsyncMock(return_value=None),
-    )
-
-    ctx = {"session_factory": session_factory, "split": split}
-    await tick_collector(ctx)
-
-    assert split.collect.await_count == 1
-    assert split.cluster.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_tick_collector_throttles_grouping_during_sleep(
-    session_factory, monkeypatch
-):
-    split = AsyncMock()
-    split.collect = AsyncMock(return_value=1)
-    split.cluster = AsyncMock(return_value=0)
-
-    monkeypatch.setattr(repos, "get_ripe_topics", AsyncMock(return_value=["russia"]))
-    monkeypatch.setattr(repos, "update_topic_last_collected", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        repos,
-        "has_active_topic_channels",
-        AsyncMock(return_value=False),
-    )
-    monkeypatch.setattr(
-        repos,
-        "get_topic_last_grouped",
-        AsyncMock(return_value=utcnow()),
-    )
+    monkeypatch.setattr(repos, "count_new_items", AsyncMock(return_value=0))
 
     ctx = {"session_factory": session_factory, "split": split}
     await tick_collector(ctx)

@@ -43,7 +43,6 @@ async def main() -> None:
                 session,
                 channel_id,
                 mode="manual",
-                collect_interval_sec=120,
                 generate_interval_sec=900,
             )
             await repos.set_channel_topics(

@@ -693,7 +693,6 @@ async def save_settings(
     session: AsyncSession,
     channel_id: int,
     mode: str | None = None,
-    collect_interval_sec: int | None = None,
     generate_interval_sec: int | None = None,
     generate_batch_size: int | None = None,
     quiet_enabled: int | None = None,
@@ -706,12 +705,6 @@ async def save_settings(
     post_length_custom: int | None = None,
     clear_post_length_custom: bool = False,
 ) -> None:
-    if collect_interval_sec is not None and not (
-        120 <= collect_interval_sec <= 86400
-    ):
-        raise ValueError(
-            "collect_interval_sec must be between 120 and 86400 seconds"
-        )
     if generate_interval_sec is not None and not (
         120 <= generate_interval_sec <= 86400
     ):
@@ -721,7 +714,6 @@ async def save_settings(
 
     settings_values = {
         "mode": mode,
-        "collect_interval_sec": collect_interval_sec,
         "generate_interval_sec": generate_interval_sec,
         "generate_batch_size": generate_batch_size,
         "quiet_enabled": quiet_enabled,

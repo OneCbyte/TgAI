@@ -362,7 +362,6 @@ def settings_text(ctx: dict, page: int = 1) -> str:
     return (
         header
         + f"{format_bullet('Рубрики', topics_label(ctx))}\n"
-        f"{format_bullet('Сбор по рубрике (общий)', format_interval(getattr(settings, 'collect_interval_sec', 120)))}\n"
         f"{format_bullet('Генерация постов', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
         f"{format_bullet('Тихие часы', quiet_label(settings))}\n"
         f"{format_bullet('Ссылки', links_label(settings))}\n"

@@ -100,9 +100,9 @@ def test_news_item_extra_fields() -> None:
 
 
 def test_group_fingerprint_stable() -> None:
-    first = group_fingerprint("russia", ["article-2", "article-1"])
-    same_order = group_fingerprint("russia", ["article-2", "article-1"])
-    different_order = group_fingerprint("russia", ["article-1", "article-2"])
+    first = group_fingerprint(["article-2", "article-1"])
+    same_order = group_fingerprint(["article-2", "article-1"])
+    different_order = group_fingerprint(["article-1", "article-2"])
 
     assert first == same_order
     assert first == different_order

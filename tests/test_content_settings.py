@@ -13,7 +13,6 @@ from bot import (
 from bot.states import ContentStates, SettingsStates
 from bot.keyboards import (
     active_channel_keyboard,
-    collect_interval_keyboard,
     generate_interval_keyboard,
     length_keyboard,
     notification_settings_keyboard,
@@ -74,22 +73,6 @@ def _buttons(keyboard):
 
 
 def test_interval_keyboards_mark_current_and_have_next():
-    collect = collect_interval_keyboard(
-        300,
-        back_callback="schedule:back",
-    )
-    collect_buttons = _buttons(collect)
-    collect_texts = [button.text for button in collect_buttons]
-    assert "✅ 5 мин" in collect_texts
-    assert sum(text.startswith("✅") for text in collect_texts) == 1
-    assert any(
-        button.callback_data == "cint:300"
-        for button in collect_buttons
-    )
-    assert "Далее ➡️" in collect_texts
-    assert "schedule:back" in _callbacks(collect)
-    assert "menu:exit" not in _callbacks(collect)
-
     generate = generate_interval_keyboard(1800)
     generate_buttons = _buttons(generate)
     generate_texts = [button.text for button in generate_buttons]
@@ -168,7 +151,7 @@ async def test_schedule_back_renders_hub(
     assert "Расписание" in text
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert "schedule:quiet" in _callbacks(keyboard)
-    assert "schedule:collect" in _callbacks(keyboard)
+    assert "schedule:collect" not in _callbacks(keyboard)
     assert "schedule:generate" in _callbacks(keyboard)
 
 
@@ -192,9 +175,6 @@ def test_topics_keyboard_uses_two_columns_and_all_row():
 
 
 def test_schedule_keyboards_have_back_buttons():
-    assert "schedule:collect" in _callbacks(
-        collect_interval_keyboard(120, back_callback="schedule:collect")
-    )
     assert "schedule:generate" in _callbacks(
         generate_interval_keyboard(300, back_callback="schedule:generate")
     )
@@ -204,67 +184,6 @@ def test_schedule_keyboards_have_back_buttons():
     assert "menu:settings" in _callbacks(
         schedule_keyboard(back_callback="menu:settings")
     )
-
-
-def test_collect_and_generate_interval_keyboards_share_presets():
-    collect_callbacks = _callbacks(collect_interval_keyboard(120))
-    generate_callbacks = _callbacks(generate_interval_keyboard(120))
-    for seconds in (120, 300, 900, 1800):
-        assert f"cint:{seconds}" in collect_callbacks
-        assert f"gint:{seconds}" in generate_callbacks
-
-
-@pytest.mark.asyncio
-async def test_settings_collect_interval_custom_flow(
-    session_factory,
-    make_channel,
-    monkeypatch,
-):
-    async with session_factory() as session:
-        channel = await make_channel(
-            session,
-            tg_user_id=1,
-            tg_channel_id=-100960000101,
-        )
-        await session.commit()
-        channel_id = channel.id
-
-    monkeypatch.setattr(
-        handlers_settings,
-        "session_factory",
-        session_factory,
-    )
-    state = FakeSettingsState(
-        {"channel_id": channel_id, "channel_label": "Test"}
-    )
-    callback = _callback("cint:custom", 1)
-
-    await handlers_settings.choose_collect_interval(callback, state)
-
-    assert state.state == SettingsStates.choosing_collect_interval_custom
-    prompt = callback.message.answer.await_args.args[0]
-    assert "интервал сбора" in prompt
-    assert callback.message.answer.await_args.kwargs["parse_mode"] == "HTML"
-    assert "schedule:collect" in _callbacks(
-        callback.message.answer.await_args.kwargs["reply_markup"]
-    )
-
-    message = SimpleNamespace(
-        text="10",
-        from_user=SimpleNamespace(id=1, username=None, first_name="A"),
-        chat=SimpleNamespace(id=1),
-        answer=AsyncMock(),
-    )
-    await handlers_settings.receive_collect_interval_custom(message, state)
-
-    async with session_factory() as session:
-        settings = await repos.get_channel_settings(session, channel_id)
-    assert settings.collect_interval_sec == 600
-    assert state.state == SettingsStates.schedule_menu
-    text = message.answer.await_args.args[0]
-    assert "Расписание" in text
-    assert "10 мин" in text
-    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
 
 
 @pytest.mark.asyncio
@@ -1020,7 +939,6 @@ def test_submenus_do_not_have_exit_button():
             [SimpleNamespace(code="russia", name_ru="Россия")],
         ),
         schedule_keyboard(),
-        collect_interval_keyboard(120),
         generate_interval_keyboard(900),
         quiet_keyboard("off"),
         source_links_keyboard(0),

@@ -235,34 +235,45 @@ async def test_start_settings_marks_existing_topics(
 
 
 @pytest.mark.asyncio
-async def test_dev_split_collect_uses_mapping(session_factory):
+async def test_dev_split_collect_uses_source_rubrics(session_factory):
+    async with session_factory() as session:
+        lenta = await repos.get_source_by_code(session, "lenta")
+        assert lenta is not None
+        await repos.deactivate_source_topics_except(
+            session,
+            "lenta",
+            {"1"},
+        )
+        await session.commit()
+        source_id = lenta.id
+
     fake = FakeParser(items=[_news_item("russia", "ext-1")])
     split = DevSplit(session_factory, parsers={"lenta": lambda: fake})
 
-    collected = await split.collect("russia")
+    collected = await split.collect(source_id)
 
     assert collected == 1
     assert fake.calls == [("russia", "1")]
 
 
 @pytest.mark.asyncio
-async def test_dev_split_collect_resolves_alias(session_factory):
-    fake = FakeParser(items=[_news_item("economics", "ext-2")])
-    split = DevSplit(session_factory, parsers={"lenta": lambda: fake})
-
-    collected = await split.collect("economy")
-
-    assert collected == 1
-    assert fake.calls == [("economics", "4")]
-
-
-@pytest.mark.asyncio
 async def test_dev_split_creates_grouped_news_and_source(session_factory):
+    async with session_factory() as session:
+        lenta = await repos.get_source_by_code(session, "lenta")
+        assert lenta is not None
+        await repos.deactivate_source_topics_except(
+            session,
+            "lenta",
+            {"1"},
+        )
+        await session.commit()
+        source_id = lenta.id
+
     fake = FakeParser(items=[_news_item("russia", "ext-3")])
     split = DevSplit(session_factory, parsers={"lenta": lambda: fake})
 
-    assert await split.collect("russia") == 1
-    assert await split.cluster("russia") == 1
+    assert await split.collect(source_id) == 1
+    assert await split.cluster() == 1
 
     async with session_factory() as session:
         group = await session.scalar(select(m.GroupedNews))

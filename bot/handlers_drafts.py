@@ -340,7 +340,6 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
                 return
             title = _draft_title(source_text)
             fingerprint = group_fingerprint(
-                topic.code,
                 [f"manual-draft-{draft_id}"],
             )
             group_id = await repos.insert_grouped_news(

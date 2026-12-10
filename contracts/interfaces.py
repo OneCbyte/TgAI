@@ -17,11 +17,11 @@ class LLMClient(Protocol):
 
 @runtime_checkable
 class Split(Protocol):
-    async def collect(self, topic_code: str) -> int: ...
-    # Возвращает число новых новостей в буфере после этого цикла.
+    async def collect(self, source_id: int) -> int: ...
+    # Собирает один источник и возвращает число новых новостей.
 
-    async def cluster(self, topic_code: str) -> int: ...
-    # Возвращает число созданных кластеров.
+    async def cluster(self) -> int: ...
+    # Возвращает число созданных кластеров из глобального пула.
 
 
 @runtime_checkable

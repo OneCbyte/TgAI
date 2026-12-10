@@ -19,7 +19,7 @@ WIZARD_BACK_MODE = "wizard:back:mode"
 WIZARD_BACK_QUIET = "wizard:back:quiet"
 
 SCHEDULE_QUIET = "schedule:quiet"
-SCHEDULE_COLLECT = "schedule:collect"
+
 SCHEDULE_GENERATE = "schedule:generate"
 SCHEDULE_BACK = "schedule:back"
 
@@ -144,17 +144,6 @@ def _interval_keyboard(
     return _with_back(rows, back_callback=back_callback)
 
 
-def collect_interval_keyboard(
-    current: int,
-    back_callback: str | None = None,
-) -> InlineKeyboardMarkup:
-    return _interval_keyboard(
-        "cint",
-        current,
-        back_callback=back_callback,
-    )
-
-
 def generate_interval_keyboard(
     current: int,
     back_callback: str | None = None,
@@ -213,10 +202,6 @@ def schedule_keyboard(
             )
         ],
         [
-            InlineKeyboardButton(
-                text="🕒 Сбор по рубрике",
-                callback_data=SCHEDULE_COLLECT,
-            ),
             InlineKeyboardButton(
                 text="✍️ Генерация постов",
                 callback_data=SCHEDULE_GENERATE,

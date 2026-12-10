@@ -1,5 +1,4 @@
 import logging
-from datetime import timedelta
 
 from arq import cron
 from arq.connections import RedisSettings
@@ -10,7 +9,7 @@ from db import repos
 from db.session import make_engine, make_session_factory, utcnow
 from notifications import notify_chat
 from redis_config import build_redis_settings
-from redis_keys import topic_lock
+from redis_keys import source_lock
 from redis_lock import redis_lock
 from runtime_guard import verify_runtime_identity
 from bot.keyboards import retry_publication_keyboard
@@ -21,8 +20,7 @@ from worker.publishing import publish_draft
 
 
 logger = logging.getLogger(__name__)
-SLEEP_GROUP_INTERVAL_SEC = 3600
-TOPIC_LOCK_TTL_SEC = 600
+SOURCE_LOCK_TTL_SEC = 600
 
 
 def _redis_settings() -> RedisSettings:
@@ -74,105 +72,70 @@ async def on_shutdown(ctx: dict) -> None:
     await ctx["engine"].dispose()
 
 
-async def _collect_topic(ctx: dict, topic_code: str) -> None:
+async def tick_collector(ctx: dict) -> None:
     session_factory = ctx["session_factory"]
     split = ctx["split"]
 
-    try:
-        new_count = await split.collect(topic_code)
-    except Exception:
-        logger.exception("Ошибка сбора топика %s", topic_code)
-        return
-
-    try:
-        async with session_factory() as session:
-            active = await repos.has_active_topic_channels(
-                session,
-                topic_code,
-            )
-            last_grouped = await repos.get_topic_last_grouped(
-                session,
-                topic_code,
-            )
-    except Exception:
-        logger.exception("Не удалось проверить состояние топика %s", topic_code)
-        return
-
-    if (
-        not active
-        and last_grouped is not None
-        and utcnow() - last_grouped
-        < timedelta(seconds=SLEEP_GROUP_INTERVAL_SEC)
-    ):
-        try:
-            async with session_factory() as session:
-                await repos.update_topic_last_collected(session, topic_code)
-                await session.commit()
-        except Exception:
-            logger.exception(
-                "Не удалось обновить last_collected темы %s",
-                topic_code,
-            )
-            return
-        logger.info(
-            "topic=%s new=%s grouped=0 (sleep throttle)",
-            topic_code,
-            new_count,
-        )
-        return
-
-    try:
-        grouped_count = await split.cluster(topic_code)
-    except Exception:
-        logger.exception("Ошибка группировки топика %s", topic_code)
-        return
-
-    try:
-        async with session_factory() as session:
-            await repos.update_topic_last_collected(session, topic_code)
-            await session.commit()
-    except Exception:
-        logger.exception(
-            "Не удалось обновить last_collected темы %s",
-            topic_code,
-        )
-        return
-
-    logger.info(
-        "topic=%s new=%s grouped=%s",
-        topic_code,
-        new_count,
-        grouped_count,
-    )
-
-
-async def tick_collector(ctx: dict) -> None:
-    session_factory = ctx["session_factory"]
     async with session_factory() as session:
         try:
-            ripe_topics = await repos.get_ripe_topics(session)
+            ripe_sources = await repos.get_ripe_sources(session)
         except Exception:
             await session.rollback()
-            logger.exception("Не удалось получить созревшие топики")
+            logger.exception("Не удалось получить готовые источники")
             return
 
-    if not ripe_topics:
-        logger.info("нет созревших топиков")
-        return
+    if not ripe_sources:
+        logger.info("нет готовых источников")
 
-    for topic_code in ripe_topics:
+    total_new = 0
+    for source in ripe_sources:
         async with redis_lock(
             ctx.get("redis"),
-            topic_lock(topic_code),
-            TOPIC_LOCK_TTL_SEC,
+            source_lock(source.id),
+            SOURCE_LOCK_TTL_SEC,
         ) as acquired:
             if not acquired:
                 logger.info(
-                    "сбор топика уже выполняется topic=%s",
-                    topic_code,
+                    "сбор источника уже выполняется source_id=%s",
+                    source.id,
                 )
                 continue
-            await _collect_topic(ctx, topic_code)
+            try:
+                total_new += await split.collect(source.id)
+            except Exception:
+                logger.exception(
+                    "Ошибка сбора источника source_id=%s",
+                    source.id,
+                )
+
+    async with session_factory() as session:
+        try:
+            has_new = await repos.count_new_items(session) > 0
+        except Exception:
+            await session.rollback()
+            logger.exception("Не удалось проверить глобальный пул")
+            return
+
+    if not has_new:
+        logger.info(
+            "sources=%s new=%s grouped=0",
+            len(ripe_sources),
+            total_new,
+        )
+        return
+
+    try:
+        grouped_count = await split.cluster()
+    except Exception:
+        logger.exception("Ошибка глобальной группировки")
+        return
+
+    logger.info(
+        "sources=%s new=%s grouped=%s",
+        len(ripe_sources),
+        total_new,
+        grouped_count,
+    )
 
 
 async def cleanup_ttl(ctx: dict) -> None:

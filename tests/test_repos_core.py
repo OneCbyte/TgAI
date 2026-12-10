@@ -89,7 +89,7 @@ async def test_news_dedup_by_source_external(session_factory):
 
 
 @pytest.mark.asyncio
-async def test_news_dedup_is_per_topic(session_factory):
+async def test_news_dedup_is_global(session_factory):
     item = NewsItem(
         source_code=NewsSource.LENTA,
         external_id="dedup-topic-1",
@@ -102,7 +102,7 @@ async def test_news_dedup_is_per_topic(session_factory):
     async with session_factory() as session:
         assert await repos.upsert_news_item(session, item) is True
         await session.commit()
-        assert await repos.upsert_news_item(session, same_article_all) is True
+        assert await repos.upsert_news_item(session, same_article_all) is False
         await session.commit()
         assert await repos.upsert_news_item(session, item) is False
         await session.commit()
@@ -118,12 +118,12 @@ async def test_news_dedup_is_per_topic(session_factory):
             )
         )
 
-    assert news_count == 2
-    assert seen_count == 2
+    assert news_count == 1
+    assert seen_count == 1
 
 
 @pytest.mark.asyncio
-async def test_news_seen_does_not_block_another_topic(session_factory):
+async def test_news_seen_blocks_same_article_after_news_delete(session_factory):
     item = NewsItem(
         source_code=NewsSource.LENTA,
         external_id="dedup-topic-2",
@@ -146,7 +146,7 @@ async def test_news_seen_does_not_block_another_topic(session_factory):
 
         assert await repos.upsert_news_item(session, item) is False
         await session.commit()
-        assert await repos.upsert_news_item(session, same_article_all) is True
+        assert await repos.upsert_news_item(session, same_article_all) is False
         await session.commit()
 
         news_count = await session.scalar(
@@ -160,8 +160,8 @@ async def test_news_seen_does_not_block_another_topic(session_factory):
             )
         )
 
-    assert news_count == 1
-    assert seen_count == 2
+    assert news_count == 0
+    assert seen_count == 1
 
 
 @pytest.mark.asyncio
@@ -203,7 +203,6 @@ async def test_default_drafts_limit_is_50(session_factory, make_client):
     assert settings.drafts_limit == 50
     assert settings.sleep_enabled == 0
     assert settings.show_source_links == 0
-    assert settings.collect_interval_sec == 120
     assert settings.generate_interval_sec == 900
     assert settings.generate_batch_size == 5
 
@@ -255,43 +254,36 @@ async def test_news_upsert_fills_missing_body(session_factory):
 
 
 @pytest.mark.asyncio
-async def test_collection_interval_requires_at_least_two_minutes(
-    session_factory,
-    make_channel,
-):
+async def test_ripe_sources_use_source_poll_interval(session_factory):
     async with session_factory() as session:
-        channel = await make_channel(
-            session,
-            tg_user_id=810108,
-            tg_channel_id=-100810000108,
-        )
-        with pytest.raises(ValueError):
-            await repos.save_settings(
-                session,
-                channel.id,
-                collect_interval_sec=60,
-            )
-        await repos.save_settings(
-            session,
-            channel.id,
-            collect_interval_sec=120,
-        )
-        await repos.save_settings(
-            session,
-            channel.id,
-            collect_interval_sec=86400,
+        lenta = await repos.get_source_by_code(session, "lenta")
+        assert lenta is not None
+        await session.execute(
+            update(m.Source)
+            .where(m.Source.id == lenta.id)
+            .values(last_parsed_at=utcnow())
         )
         await session.commit()
-        settings = await repos.get_channel_settings(session, channel.id)
-    assert settings.collect_interval_sec == 86400
 
-    async with session_factory() as session:
-        with pytest.raises(ValueError):
-            await repos.save_settings(
-                session,
-                channel.id,
-                collect_interval_sec=86401,
+        ready_ids = {
+            source.id for source in await repos.get_ripe_sources(session)
+        }
+        assert lenta.id not in ready_ids
+
+        await session.execute(
+            update(m.Source)
+            .where(m.Source.id == lenta.id)
+            .values(
+                last_parsed_at=utcnow()
+                - timedelta(seconds=lenta.poll_interval_sec + 1)
             )
+        )
+        await session.commit()
+
+        ready_ids = {
+            source.id for source in await repos.get_ripe_sources(session)
+        }
+        assert lenta.id in ready_ids
 
 
 @pytest.mark.asyncio

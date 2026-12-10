@@ -63,16 +63,8 @@ async def test_key_unique_constraints(engine):
     assert ("draft_id", "client_id") in uniques["draft_previews"]
     assert ("channel_id", "grouped_news_id") in uniques["drafts"]
     assert any(cols == ("draft_id",) for cols in uniques["publications"])
-    assert (
-        "source_id",
-        "external_id",
-        "topic_id",
-    ) in uniques["news_items"]
-    assert (
-        "source_id",
-        "external_id",
-        "topic_id",
-    ) in uniques["news_seen"]
+    assert ("source_id", "external_id") in uniques["news_items"]
+    assert ("source_id", "external_id") in uniques["news_seen"]
     assert ("grouped_news_id", "news_item_id") in uniques["grouped_news_sources"]
     assert (
         "channel_id",
@@ -172,6 +164,48 @@ async def test_stage_three_columns(engine):
 
     assert channel_timezone_type == "varchar"
     assert source_snippet_type == "varchar"
+
+
+@pytest.mark.asyncio
+async def test_stage_five_columns(engine):
+    async with engine.connect() as conn:
+        source_last_parsed_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'sources' "
+                "AND COLUMN_NAME = 'last_parsed_at'"
+            )
+        )
+        news_topic_nullable = await conn.scalar(
+            text(
+                "SELECT IS_NULLABLE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'news_items' "
+                "AND COLUMN_NAME = 'topic_id'"
+            )
+        )
+        seen_topic_nullable = await conn.scalar(
+            text(
+                "SELECT IS_NULLABLE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'news_seen' "
+                "AND COLUMN_NAME = 'topic_id'"
+            )
+        )
+        collect_interval = await conn.scalar(
+            text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'channel_settings' "
+                "AND COLUMN_NAME = 'collect_interval_sec'"
+            )
+        )
+
+    assert source_last_parsed_type == "datetime"
+    assert news_topic_nullable == "YES"
+    assert seen_topic_nullable == "YES"
+    assert collect_interval == 0
 
 
 @pytest.mark.asyncio

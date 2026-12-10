@@ -487,7 +487,6 @@ async def process_channel_username(
             session,
             channel_id,
             mode="manual",
-            collect_interval_sec=120,
             generate_interval_sec=900,
         )
         try:
@@ -1293,9 +1292,6 @@ async def cmd_status(message: types.Message) -> None:
             channel_settings = await repos.get_channel_settings(session, channel.id)
             pending = await repos.count_pending_drafts(session, channel.id)
             mode = channel_settings.mode if channel_settings else "manual"
-            collect_interval_sec = (
-                channel_settings.collect_interval_sec if channel_settings else 120
-            )
             generate_interval_sec = (
                 channel_settings.generate_interval_sec if channel_settings else 900
             )
@@ -1353,18 +1349,9 @@ async def cmd_status(message: types.Message) -> None:
                 timezone_name,
                 empty="не запланирована",
             )
-            collect_label = f"{collect_interval_sec} сек"
             generate_label = f"{generate_interval_sec} сек"
             batch_label = (
                 f"{effective_batch} (настройка: {generate_batch_size})"
-            )
-            last_collected = menu_ui.format_local_dt(
-                diagnostics["last_collected_at"],
-                timezone_name,
-            )
-            last_grouped = menu_ui.format_local_dt(
-                diagnostics["last_grouped_at"],
-                timezone_name,
             )
             links_label = "✅ Показывать" if show_source_links else "❌ Не показывать"
             sleep_text = "включён" if sleep_enabled else "выключен"
@@ -1390,11 +1377,8 @@ async def cmd_status(message: types.Message) -> None:
                 "<b>Генерация</b>\n"
                 f"{menu_ui.format_bullet('Статус', menu_ui.status_label(channel.status))}\n"
                 f"{menu_ui.format_bullet('Режим', menu_ui.mode_label(mode))}\n"
-                f"{menu_ui.format_bullet('Сбор по рубрике (общий)', collect_label)}\n"
                 f"{menu_ui.format_bullet('Генерация', generate_label)}\n"
-                f"{menu_ui.format_bullet('Черновиков за цикл', batch_label)}\n"
-                f"{menu_ui.format_bullet('Последний сбор по рубрике', last_collected)}\n"
-                f"{menu_ui.format_bullet('Группировка', last_grouped)}\n\n"
+                f"{menu_ui.format_bullet('Черновиков за цикл', batch_label)}\n\n"
                 "<b>Контент</b>\n"
                 f"{menu_ui.format_bullet('Длина', menu_ui.post_length_label(channel_settings))}\n"
                 f"{menu_ui.format_bullet('Структура', style_label)}\n"

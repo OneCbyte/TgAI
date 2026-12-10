@@ -43,6 +43,7 @@ def test_parser_registry_contains_rbc():
 def test_redis_key_helpers():
     assert redis_keys.channel_lock(5) == "lock:channel:5"
     assert redis_keys.topic_lock("russia") == "lock:topic:russia"
+    assert redis_keys.source_lock(5) == "lock:source:5"
 
 
 @pytest.mark.asyncio

@@ -72,7 +72,6 @@ def _context(role: str, has_channel: bool = True) -> dict:
             mode="manual",
             sleep_enabled=0,
             drafts_limit=50,
-            collect_interval_sec=300,
             generate_interval_sec=900,
             generate_batch_size=3,
             quiet_enabled=1,
@@ -200,7 +199,7 @@ def test_settings_text_has_two_pages():
     assert "Страница 1 из 2" in page_1
     assert "Рубрики" in page_1
     assert "Россия, Мир" in page_1
-    assert "Сбор по рубрике" in page_1
+    assert "Сбор по рубрике" not in page_1
     assert "Режим публикации" not in page_1
     assert "Структура" not in page_1
 

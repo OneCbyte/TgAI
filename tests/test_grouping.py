@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from contracts.news import NewsItem, NewsSource
 from db import models as m
@@ -50,13 +50,12 @@ def test_grouping_prompt_contains_clarifications():
 
 def test_grouping_build_messages_uses_yaml_prompt():
     split = GroupingSplitter(None, object(), parsers={})
-    messages = split._build_messages("russia", [], [])
+    messages = split._build_messages([], [])
 
     assert "сервис кластеризации новостей" in messages[0]["content"]
     assert "source_name" in messages[0]["content"]
     assert "published_at" in messages[0]["content"]
     assert json.loads(messages[1]["content"]) == {
-        "topic_code": "russia",
         "existing_groups": [],
         "items": [],
     }
@@ -295,11 +294,12 @@ async def _add_item(
     external_id: str,
     title: str = "Same event",
     image_urls: list[str] | None = None,
+    topic_code: str = "russia",
 ) -> int:
     item = NewsItem(
         source_code=NewsSource.LENTA,
         external_id=external_id,
-        topic_code="russia",
+        topic_code=topic_code,
         title=title,
         snippet="Short lead",
         body="Full body text",
@@ -337,7 +337,7 @@ async def test_grouping_creates_group_and_copies_sources(session_factory):
     llm = FakeGroupingLLM(response)
     split = GroupingSplitter(session_factory, llm, parsers={})
 
-    assert await split.cluster("russia") == 1
+    assert await split.cluster() == 1
 
     async with session_factory() as session:
         group = await session.scalar(select(m.GroupedNews))
@@ -377,6 +377,52 @@ async def test_grouping_creates_group_and_copies_sources(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_grouping_clusters_items_from_different_topics(session_factory):
+    async with session_factory() as session:
+        first_id = await _add_item(
+            session,
+            "global-topic-1",
+            topic_code="russia",
+        )
+        second_id = await _add_item(
+            session,
+            "global-topic-2",
+            topic_code="economics",
+        )
+        await session.commit()
+
+    response = json.dumps(
+        {
+            "groups": [
+                {
+                    "existing_grouped_news_id": None,
+                    "title": "Global event",
+                    "news_item_ids": [first_id, second_id],
+                }
+            ]
+        }
+    )
+    split = GroupingSplitter(
+        session_factory,
+        FakeGroupingLLM(response),
+        parsers={},
+    )
+
+    assert await split.cluster() == 1
+
+    async with session_factory() as session:
+        source_count = await session.scalar(
+            select(func.count(m.GroupedNewsSource.id))
+        )
+        news_count = await session.scalar(
+            select(func.count(m.NewsItem.id))
+        )
+
+    assert source_count == 2
+    assert news_count == 0
+
+
+@pytest.mark.asyncio
 async def test_empty_new_group_title_falls_back_and_is_truncated(
     session_factory,
 ):
@@ -405,7 +451,7 @@ async def test_empty_new_group_title_falls_back_and_is_truncated(
         parsers={},
     )
 
-    assert await split.cluster("russia") == 1
+    assert await split.cluster() == 1
 
     async with session_factory() as session:
         group = await session.scalar(select(m.GroupedNews))
@@ -436,7 +482,7 @@ async def test_grouping_appends_to_existing_group(session_factory):
         FakeGroupingLLM(first_response),
         parsers={},
     )
-    assert await split.cluster("russia") == 1
+    assert await split.cluster() == 1
     async with session_factory() as session:
         group_id = await session.scalar(select(m.GroupedNews.id))
         second_item_id = await _add_item(session, "group-existing-2")
@@ -458,7 +504,7 @@ async def test_grouping_appends_to_existing_group(session_factory):
         FakeGroupingLLM(second_response),
         parsers={},
     )
-    assert await split.cluster("russia") == 1
+    assert await split.cluster() == 1
 
     async with session_factory() as session:
         sources = list(
@@ -491,4 +537,4 @@ async def test_grouping_rejects_missing_items(session_factory):
     )
 
     with pytest.raises(GroupingValidationError):
-        await split.cluster("russia")
+        await split.cluster()

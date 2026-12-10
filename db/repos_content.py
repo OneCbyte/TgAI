@@ -40,11 +40,11 @@ async def _touch_news_seen(
     session: AsyncSession,
     *,
     source_id: int,
-    topic_id: int,
     item: NewsItem,
     fetched_at: datetime,
+    topic_id: int | None = None,
 ) -> bool:
-    """Return True if this is the first sighting of the item in the topic."""
+    """Return True if this is the first sighting of the item globally."""
 
     statement = (
         mysql_insert(m.NewsSeen)
@@ -67,7 +67,6 @@ async def _touch_news_seen(
         update(m.NewsSeen)
         .where(
             m.NewsSeen.source_id == source_id,
-            m.NewsSeen.topic_id == topic_id,
             m.NewsSeen.external_id == item.external_id,
         )
         .values(
@@ -86,28 +85,31 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
     if source_id is None:
         raise ValueError(f"Unknown source code: {source_code}")
 
-    if item.topic_code is None:
-        raise ValueError("topic_code is required until global pool migration")
-
-    topic_id = await session.scalar(
-        select(m.Topic.id).where(m.Topic.code == item.topic_code)
-    )
-    if topic_id is None:
-        raise ValueError(f"Unknown topic code: {item.topic_code}")
+    topic_id: int | None = None
+    if item.topic_code is not None:
+        topic_id = await session.scalar(
+            select(m.Topic.id).where(m.Topic.code == item.topic_code)
+        )
+        if topic_id is None:
+            raise ValueError(f"Unknown topic code: {item.topic_code}")
 
     fetched_at = item.fetched_at or utcnow()
-    existing_id = await session.scalar(
-        select(m.NewsItem.id).where(
-            m.NewsItem.source_id == source_id,
-            m.NewsItem.topic_id == topic_id,
-            m.NewsItem.external_id == item.external_id,
+    existing = (
+        await session.execute(
+            select(m.NewsItem.id, m.NewsItem.topic_id).where(
+                m.NewsItem.source_id == source_id,
+                m.NewsItem.external_id == item.external_id,
+            )
         )
-    )
-    if existing_id is not None:
+    ).one_or_none()
+    if existing is not None:
+        values = _update_news_item_values(item)
+        if existing.topic_id is None and topic_id is not None:
+            values["topic_id"] = topic_id
         await session.execute(
             update(m.NewsItem)
-            .where(m.NewsItem.id == existing_id)
-            .values(**_update_news_item_values(item))
+            .where(m.NewsItem.id == existing.id)
+            .values(**values)
         )
         await _touch_news_seen(
             session,
@@ -154,7 +156,6 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
         update(m.NewsItem)
         .where(
             m.NewsItem.source_id == source_id,
-            m.NewsItem.topic_id == topic_id,
             m.NewsItem.external_id == item.external_id,
         )
         .values(**_update_news_item_values(item))
@@ -164,13 +165,11 @@ async def upsert_news_item(session: AsyncSession, item: NewsItem) -> bool:
 
 async def get_new_items(
     session: AsyncSession,
-    topic_code: str,
     limit: int | None = None,
 ) -> list[m.NewsItem]:
     statement = (
         select(m.NewsItem)
-        .join(m.Topic, m.Topic.id == m.NewsItem.topic_id)
-        .where(m.Topic.code == topic_code, m.NewsItem.status == "new")
+        .where(m.NewsItem.status == "new")
         .order_by(m.NewsItem.published_at.desc(), m.NewsItem.fetched_at.desc())
     )
     if limit is not None:
@@ -181,7 +180,6 @@ async def get_new_items(
 
 async def get_recent_grouped_news(
     session: AsyncSession,
-    topic_code: str,
     hours: int = GROUPED_NEWS_TTL_HOURS,
     limit: int = 20,
 ) -> list[m.GroupedNews]:
@@ -189,9 +187,7 @@ async def get_recent_grouped_news(
     cutoff = now - timedelta(hours=hours)
     result = await session.scalars(
         select(m.GroupedNews)
-        .join(m.Topic, m.Topic.id == m.GroupedNews.topic_id)
         .where(
-            m.Topic.code == topic_code,
             m.GroupedNews.status == "fresh",
             m.GroupedNews.created_at >= cutoff,
             m.GroupedNews.expires_at > now,
@@ -456,30 +452,101 @@ async def upsert_manual_grouped_news_source(
     await session.flush()
 
 
-async def get_ripe_topics(session: AsyncSession) -> list[str]:
+async def get_ripe_sources(session: AsyncSession) -> list[m.Source]:
     now = utcnow()
     elapsed_seconds = func.timestampdiff(
         literal_column("SECOND"),
-        m.Topic.last_collected_at,
+        m.Source.last_parsed_at,
         now,
     )
     statement = (
-        select(m.Topic.code)
-        .select_from(m.Topic)
-        .join(m.ChannelTopic, m.ChannelTopic.topic_id == m.Topic.id)
-        .join(m.Channel, m.Channel.id == m.ChannelTopic.channel_id)
-        .join(m.ChannelSetting, m.ChannelSetting.channel_id == m.Channel.id)
-        .where(m.Channel.status == "active")
-        .group_by(m.Topic.id, m.Topic.code, m.Topic.last_collected_at)
-        .having(
+        select(m.Source)
+        .where(
+            m.Source.is_enabled == 1,
+            m.Source.kind.in_(("site", "telegram")),
             or_(
-                m.Topic.last_collected_at.is_(None),
-                elapsed_seconds >= func.min(m.ChannelSetting.collect_interval_sec),
-            )
+                m.Source.last_parsed_at.is_(None),
+                elapsed_seconds >= m.Source.poll_interval_sec,
+            ),
         )
+        .order_by(m.Source.last_parsed_at.asc(), m.Source.id.asc())
     )
     result = await session.scalars(statement)
     return list(result.all())
+
+
+async def update_source_last_parsed(
+    session: AsyncSession,
+    source_id: int,
+) -> None:
+    await session.execute(
+        update(m.Source)
+        .where(m.Source.id == source_id)
+        .values(last_parsed_at=utcnow())
+    )
+
+
+async def list_source_rubrics(
+    session: AsyncSession,
+    source_id: int,
+) -> list[dict]:
+    result = await session.execute(
+        select(
+            m.SourceTopicRubric.rubric_code,
+            m.Topic.code,
+        )
+        .join(m.Topic, m.Topic.id == m.SourceTopicRubric.topic_id)
+        .where(
+            m.SourceTopicRubric.source_id == source_id,
+            m.SourceTopicRubric.is_active == 1,
+        )
+        .order_by(m.Topic.code, m.SourceTopicRubric.rubric_code)
+    )
+    return [
+        {"rubric_code": rubric_code, "topic_code": topic_code}
+        for rubric_code, topic_code in result.all()
+    ]
+
+
+async def get_telegram_source(
+    session: AsyncSession,
+    source_id: int,
+) -> m.TelegramSource | None:
+    return await session.scalar(
+        select(m.TelegramSource).where(
+            m.TelegramSource.source_id == source_id
+        )
+    )
+
+
+async def update_telegram_source_cursor(
+    session: AsyncSession,
+    source_id: int,
+    last_message_id: int | None,
+) -> None:
+    if last_message_id is None:
+        return
+    await session.execute(
+        update(m.TelegramSource)
+        .where(m.TelegramSource.source_id == source_id)
+        .values(last_message_id=last_message_id)
+    )
+
+
+async def get_topic_codes(session: AsyncSession) -> dict[int, str]:
+    result = await session.execute(
+        select(m.Topic.id, m.Topic.code).order_by(m.Topic.sort_order)
+    )
+    return {topic_id: code for topic_id, code in result.all()}
+
+
+async def count_new_items(session: AsyncSession) -> int:
+    count = await session.scalar(
+        select(func.count(m.NewsItem.id)).where(
+            m.NewsItem.status == "new"
+        )
+    )
+    return int(count or 0)
 
 
 async def update_topic_last_collected(

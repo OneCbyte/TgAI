@@ -16,8 +16,6 @@ class NewPostStates(StatesGroup):
 class SettingsStates(StatesGroup):
     choosing_topics = State()
     schedule_menu = State()
-    choosing_collect_interval = State()
-    choosing_collect_interval_custom = State()
     choosing_generate_interval = State()
     choosing_generate_interval_custom = State()
     choosing_quiet = State()

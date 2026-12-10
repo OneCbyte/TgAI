@@ -158,29 +158,26 @@ class GroupingSplitter(DevSplit):
         self.max_items = max_items
         self.existing_limit = existing_limit
 
-    async def cluster(self, topic_code: str) -> int:
-        canonical = repos.resolve_topic_code(topic_code)
-
+    async def cluster(self) -> int:
         async with self.session_factory() as session:
             rows = await repos.get_new_items(
                 session,
-                canonical,
                 limit=self.max_items,
             )
             if not rows:
-                await repos.update_topic_last_grouped(session, canonical)
-                await session.commit()
                 return 0
             existing = await repos.get_recent_grouped_news(
                 session,
-                canonical,
                 limit=self.existing_limit,
             )
             source_names = await repos.list_source_names(session)
+            topic_codes = await repos.get_topic_codes(session)
 
         items = [
             {
                 "news_item_id": row.id,
+                "external_id": row.external_id,
+                "topic_code": topic_codes.get(row.topic_id),
                 "source_id": row.source_id,
                 "source_name": source_names.get(
                     row.source_id,
@@ -204,7 +201,7 @@ class GroupingSplitter(DevSplit):
             }
             for group in existing
         ]
-        messages = self._build_messages(canonical, items, existing_payload)
+        messages = self._build_messages(items, existing_payload)
         raw = await self.llm_client.chat(
             messages,
             json_mode=True,
@@ -229,18 +226,20 @@ class GroupingSplitter(DevSplit):
                     grouped_news_id = existing_id
                     title = existing_by_id[existing_id]["title"]
                 else:
-                    fingerprint = group_fingerprint(
-                        canonical,
-                        [str(item_id) for item_id in group["news_item_ids"]],
-                    )
+                    first_item = items_by_id[group["news_item_ids"][0]]
+                    external_ids = [
+                        items_by_id[item_id]["external_id"]
+                        for item_id in group["news_item_ids"]
+                    ]
+                    fingerprint = group_fingerprint(external_ids)
                     title = (
                         group["title"]
-                        or items_by_id[group["news_item_ids"][0]]["title"]
+                        or first_item["title"]
                     ).strip()
                     title = title[:MAX_GROUP_TITLE_CHARS]
                     grouped_news_id = await repos.insert_grouped_news(
                         session,
-                        canonical,
+                        first_item["topic_code"] or "all",
                         fingerprint,
                         title=title,
                     )
@@ -281,12 +280,10 @@ class GroupingSplitter(DevSplit):
                 processed += 1
 
             await repos.delete_news_items(session, processed_item_ids)
-            await repos.update_topic_last_grouped(session, canonical)
             await session.commit()
 
         logger.info(
-            "grouped topic=%s items=%s groups=%s",
-            canonical,
+            "grouped items=%s groups=%s",
             len(items),
             processed,
         )
@@ -294,13 +291,11 @@ class GroupingSplitter(DevSplit):
 
     def _build_messages(
         self,
-        topic_code: str,
         items: list[dict],
         existing_groups: list[dict],
     ) -> list[dict]:
         prompt = load_prompt("grouping_v1")
         payload = {
-            "topic_code": topic_code,
             "existing_groups": existing_groups,
             "items": [
                 {

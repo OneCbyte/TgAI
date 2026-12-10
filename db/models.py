@@ -270,14 +270,6 @@ class ChannelSetting(TimestampMixin, Base):
     __tablename__ = "channel_settings"
     __table_args__ = (
         CheckConstraint(
-            "collect_interval_sec >= 120",
-            name="ck_channel_settings_collect_interval_min",
-        ),
-        CheckConstraint(
-            "collect_interval_sec <= 86400",
-            name="ck_channel_settings_collect_interval_max",
-        ),
-        CheckConstraint(
             "generate_interval_sec >= 120",
             name="ck_channel_settings_generate_interval_min",
         ),
@@ -304,11 +296,6 @@ class ChannelSetting(TimestampMixin, Base):
     mode: Mapped[str] = mapped_column(
         Enum("manual", "auto", name="channel_mode"),
         default="manual",
-        nullable=False,
-    )
-    collect_interval_sec: Mapped[int] = mapped_column(
-        INTEGER_UNSIGNED,
-        default=120,
         nullable=False,
     )
     generate_interval_sec: Mapped[int] = mapped_column(
@@ -448,6 +435,10 @@ class Source(Base):
         nullable=False,
     )
     config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    last_parsed_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
     is_enabled: Mapped[int] = mapped_column(
         SMALLINT_AS_TINYINT,
         default=1,
@@ -635,8 +626,7 @@ class NewsItem(Base):
         UniqueConstraint(
             "source_id",
             "external_id",
-            "topic_id",
-            name="uq_news_items_source_external_topic",
+            name="uq_news_items_source_external",
         ),
         Index(
             "ix_news_items_topic_status_published_at",
@@ -659,10 +649,10 @@ class NewsItem(Base):
         ForeignKey("sources.id"),
         nullable=False,
     )
-    topic_id: Mapped[int] = mapped_column(
+    topic_id: Mapped[int | None] = mapped_column(
         INTEGER_UNSIGNED,
         ForeignKey("topics.id"),
-        nullable=False,
+        nullable=True,
     )
     external_id: Mapped[str] = mapped_column(String(191), nullable=False)
     dedup_hash: Mapped[str | None] = mapped_column(CHAR_64_ASCII_BIN, nullable=True)
@@ -692,8 +682,7 @@ class NewsSeen(Base):
         UniqueConstraint(
             "source_id",
             "external_id",
-            "topic_id",
-            name="uq_news_seen_source_external_topic",
+            name="uq_news_seen_source_external",
         ),
         Index("ix_news_seen_expires_at", "expires_at"),
     )
@@ -708,10 +697,10 @@ class NewsSeen(Base):
         ForeignKey("sources.id"),
         nullable=False,
     )
-    topic_id: Mapped[int] = mapped_column(
+    topic_id: Mapped[int | None] = mapped_column(
         INTEGER_UNSIGNED,
         ForeignKey("topics.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     external_id: Mapped[str] = mapped_column(String(191), nullable=False)
     dedup_hash: Mapped[str | None] = mapped_column(CHAR_64_ASCII_BIN, nullable=True)
