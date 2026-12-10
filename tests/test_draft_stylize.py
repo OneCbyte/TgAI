@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 
 from bot import handlers_drafts
 from bot.keyboards_draft import draft_keyboard
+from bot.previews import fanout_draft_preview
 from db import models as m
 from db import repos
 
@@ -20,6 +21,14 @@ class FakeStylizeLLM:
     async def chat(self, messages, **kwargs):
         self.messages = messages
         return self.reply
+
+
+def _keyboard_callbacks(keyboard) -> list[str]:
+    return [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    ]
 
 
 def test_manual_stylize_client_never_falls_back_to_mock(monkeypatch):
@@ -71,27 +80,27 @@ def _callback(data: str, user_id: int):
 def test_stylize_button_only_for_manual_drafts():
     manual = draft_keyboard(1, allow_stylize=True)
     generated = draft_keyboard(1)
-    manual_callbacks = [
-        button.callback_data
-        for row in manual.inline_keyboard
-        for button in row
-    ]
-    generated_callbacks = [
-        button.callback_data
-        for row in generated.inline_keyboard
-        for button in row
-    ]
-    assert "draft:stylize:1" in manual_callbacks
-    assert "draft:stylize:1" not in generated_callbacks
+
+    assert "draft:stylize:1" in _keyboard_callbacks(manual)
+    assert "draft:stylize:1" not in _keyboard_callbacks(generated)
+
+
+def test_restore_button_only_with_original_text():
+    with_restore = draft_keyboard(1, allow_stylize=True, allow_restore=True)
+    without_restore = draft_keyboard(1, allow_stylize=True)
+
+    assert "draft:restore:1" in _keyboard_callbacks(with_restore)
+    assert "draft:restore:1" not in _keyboard_callbacks(without_restore)
 
 
 @pytest.mark.asyncio
-async def test_manual_draft_stylize_creates_group_and_updates_draft(
+async def test_manual_draft_stylize_uses_memory_group_without_persist(
     session_factory,
     make_channel,
     monkeypatch,
 ):
     tg_user_id = 970001
+    original_text = "Первый абзац\n\nРучной текст для стилизации"
     async with session_factory() as session:
         channel = await make_channel(
             session,
@@ -102,7 +111,7 @@ async def test_manual_draft_stylize_creates_group_and_updates_draft(
             session,
             channel.id,
             None,
-            "Ручной текст для стилизации",
+            original_text,
             source="manual",
         )
         persona = await repos.get_prompt_block_by_code(
@@ -134,40 +143,45 @@ async def test_manual_draft_stylize_creates_group_and_updates_draft(
 
     async with session_factory() as session:
         draft = await repos.get_draft(session, draft_id)
-        assert draft is not None
-        group = await session.get(m.GroupedNews, draft.grouped_news_id)
-        sources = await repos.get_grouped_news_sources(
-            session,
-            draft.grouped_news_id,
+        group_count = await session.scalar(
+            select(func.count(m.GroupedNews.id))
         )
+        source_count = await session.scalar(
+            select(func.count(m.GroupedNewsSource.id))
+        )
+        assert draft is not None
         draft_text = draft.text
         draft_version = draft.version
         draft_meta = draft.generation_meta
-        group_title = group.title if group is not None else None
-        source_names = [source.source_name for source in sources]
-        source_bodies = [source.body for source in sources]
-        await session.commit()
+        draft_group_id = draft.grouped_news_id
 
+    user_content = fake_llm.messages[1]["content"]
+    system_content = fake_llm.messages[0]["content"]
     assert draft_text == "STYLIZED TEXT"
     assert draft_version == 2
+    assert draft_group_id is None
+    assert group_count == 0
+    assert source_count == 0
     assert draft_meta["mode"] == "manual_stylize"
     assert draft_meta["model"] == "test-model"
     assert draft_meta["persona"]["code"] == "zek"
-    assert "тюремного жаргона" in fake_llm.messages[0]["content"]
-    assert group_title == "Ручной текст для стилизации"
-    assert source_names == ["Ручной черновик"]
-    assert source_bodies == ["Ручной текст для стилизации"]
+    assert draft_meta["source_count"] == 1
+    assert draft_meta["original_text"] == original_text
+    assert "Первый абзац" in user_content
+    assert "Тема:" not in user_content
+    assert "тюремного жаргона" in system_content
     refresh.assert_awaited_once()
     callback.answer.assert_awaited_once_with("🎨 Стилизую…")
 
 
 @pytest.mark.asyncio
-async def test_manual_draft_stylize_reuses_group(
+async def test_manual_draft_repeated_stylize_uses_original_text(
     session_factory,
     make_channel,
     monkeypatch,
 ):
     tg_user_id = 970002
+    original_text = "Исходный текст без искажений"
     async with session_factory() as session:
         channel = await make_channel(
             session,
@@ -178,17 +192,25 @@ async def test_manual_draft_stylize_reuses_group(
             session,
             channel.id,
             None,
-            "Первый вариант",
+            original_text,
             source="manual",
         )
         await session.commit()
 
-    refresh = AsyncMock()
+    refreshes = 0
+    llm_one = FakeStylizeLLM("Первый стиль")
+    llm_two = FakeStylizeLLM("Второй стиль")
+    clients = iter([llm_one, llm_two])
+
+    async def refresh(*args, **kwargs):
+        nonlocal refreshes
+        refreshes += 1
+
     monkeypatch.setattr(handlers_drafts, "session_factory", session_factory)
     monkeypatch.setattr(
         handlers_drafts,
         "_make_llm_client",
-        lambda: FakeStylizeLLM("Второй вариант"),
+        lambda: next(clients),
     )
     monkeypatch.setattr(handlers_drafts, "refresh_draft_previews", refresh)
 
@@ -196,20 +218,159 @@ async def test_manual_draft_stylize_reuses_group(
     await handlers_drafts.stylize_draft(callback, AsyncMock())
     await handlers_drafts.stylize_draft(callback, AsyncMock())
 
+    second_user_content = llm_two.messages[1]["content"]
     async with session_factory() as session:
         draft = await repos.get_draft(session, draft_id)
         group_count = await session.scalar(
-            select(func.count(m.GroupedNews.id)).where(
-                m.GroupedNews.id == draft.grouped_news_id
-            )
+            select(func.count(m.GroupedNews.id))
         )
         source_count = await session.scalar(
-            select(func.count(m.GroupedNewsSource.id)).where(
-                m.GroupedNewsSource.grouped_news_id == draft.grouped_news_id
-            )
+            select(func.count(m.GroupedNewsSource.id))
         )
-        assert draft.text == "Второй вариант"
+        assert draft is not None
+        assert draft.text == "Второй стиль"
+        assert draft.version == 3
+        assert draft.generation_meta["original_text"] == original_text
+        assert draft.grouped_news_id is None
+
+    assert group_count == 0
+    assert source_count == 0
+    assert original_text in second_user_content
+    assert "Первый стиль" not in second_user_content
+    assert refreshes == 2
+
+
+@pytest.mark.asyncio
+async def test_manual_stylize_works_without_channel_topics(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 970003
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100970000003,
+        )
+        draft_id = await repos.create_draft(
+            session,
+            channel.id,
+            None,
+            "Текст без топиков канала",
+            source="manual",
+        )
         await session.commit()
 
-    assert group_count == 1
-    assert source_count == 1
+    monkeypatch.setattr(handlers_drafts, "session_factory", session_factory)
+    monkeypatch.setattr(
+        handlers_drafts,
+        "_make_llm_client",
+        lambda: FakeStylizeLLM("Готовый текст"),
+    )
+    monkeypatch.setattr(
+        handlers_drafts,
+        "refresh_draft_previews",
+        AsyncMock(return_value=None),
+    )
+
+    callback = _callback(f"draft:stylize:{draft_id}", tg_user_id)
+    await handlers_drafts.stylize_draft(callback, AsyncMock())
+
+    async with session_factory() as session:
+        draft = await repos.get_draft(session, draft_id)
+        assert draft is not None
+        assert draft.text == "Готовый текст"
+        assert draft.generation_meta["original_text"] == (
+            "Текст без топиков канала"
+        )
+
+
+@pytest.mark.asyncio
+async def test_restore_original_text_restores_and_refreshes(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 970004
+    original_text = "Верни меня как было"
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100970000004,
+        )
+        draft_id = await repos.create_draft(
+            session,
+            channel.id,
+            None,
+            original_text,
+            source="manual",
+        )
+        await session.commit()
+
+    refresh = AsyncMock(return_value=None)
+    monkeypatch.setattr(handlers_drafts, "session_factory", session_factory)
+    monkeypatch.setattr(
+        handlers_drafts,
+        "_make_llm_client",
+        lambda: FakeStylizeLLM("Стилизованный текст"),
+    )
+    monkeypatch.setattr(handlers_drafts, "refresh_draft_previews", refresh)
+
+    stylize_callback = _callback(f"draft:stylize:{draft_id}", tg_user_id)
+    await handlers_drafts.stylize_draft(stylize_callback, AsyncMock())
+
+    restore_callback = _callback(f"draft:restore:{draft_id}", tg_user_id)
+    await handlers_drafts.restore_original_text(restore_callback, AsyncMock())
+
+    async with session_factory() as session:
+        draft = await repos.get_draft(session, draft_id)
+        assert draft is not None
+        assert draft.text == original_text
+        assert draft.version == 3
+        assert draft.generation_meta["original_text"] == original_text
+        assert draft.generation_meta["mode"] == "manual_stylize"
+
+    assert refresh.await_count == 2
+    restore_callback.answer.assert_awaited_once_with(
+        "↩️ Возвращаю исходный текст…"
+    )
+
+
+@pytest.mark.asyncio
+async def test_preview_has_restore_button_after_stylize(
+    session_factory,
+    make_channel,
+    make_draft,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=970005,
+            tg_channel_id=-100970000005,
+        )
+        draft = await make_draft(session, channel.id, source="manual")
+        draft.generation_meta = {
+            "original_text": "Исходный текст",
+            "mode": "manual_stylize",
+        }
+        await session.commit()
+        draft_id = draft.id
+        channel_title = channel.title
+
+    async with session_factory() as session:
+        sent = await fanout_draft_preview(
+            mock_bot,
+            session,
+            draft_id,
+            "Стилизованный текст",
+            2,
+            channel_title,
+        )
+        await session.commit()
+
+    assert sent == 1
+    keyboard = mock_bot.send_message.await_args.kwargs["reply_markup"]
+    assert "draft:restore:{}".format(draft_id) in _keyboard_callbacks(keyboard)

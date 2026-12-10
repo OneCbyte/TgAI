@@ -115,8 +115,8 @@ end note
 note bottom of group_sources
   Это снимок, а не ссылка на живой news_items.
   body, url, image_urls и published_at копируются при группировке.
-  Для ручной стилизации news_item_id и source_id = NULL,
-  source_name = 'Ручной черновик'.
+  Ручная стилизация не создаёт group_sources:
+  генератор получает in-memory источник.
 end note
 
 note bottom of buffer

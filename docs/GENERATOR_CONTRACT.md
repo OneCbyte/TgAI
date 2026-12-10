@@ -578,7 +578,8 @@ markdown. Если модель нарушила формат, это остан
 
 ```json
 {
-  "mode": "manual_stylize"
+  "mode": "manual_stylize",
+  "original_text": "Исходный текст ручного черновика"
 }
 ```
 
@@ -586,6 +587,7 @@ markdown. Если модель нарушила формат, это остан
 
 - `generation_meta` есть только у новых черновиков;
 - старые драфты могут быть без метаданных;
+- `original_text` используется для повторной стилизации и кнопки возврата;
 - версия **base prompt** в метаданные не пишется;
 - версия блока — это номер, а не снимок текста;
 - после изменения body старый текст блока восстановить из БД нельзя.
@@ -644,42 +646,43 @@ Worker:
 
 ### 10.2. Что происходит при нажатии
 
-1. Проверяется доступ и статус.
-2. Если у черновика ещё нет `grouped_news_id`:
-   - выбирается основной топик канала (первый по `sort_order`) или первый
-     доступный топик;
-   - считается fingerprint:
-     `sha256(topic_code + "|" + "manual-draft-{draft_id}")`;
-   - создаётся `grouped_news`;
-   - создаётся `grouped_news_sources`:
-     - `news_item_id = NULL`;
-     - `source_id = NULL`;
-     - `source_name = "Ручной черновик"`;
-     - `title` — первая непустая строка текста, до 200 символов;
-     - `body` — полный текст черновика;
-     - `url = NULL`;
-     - `position = 0`;
-   - черновик привязывается к группе.
-3. Если группа уже есть, она переиспользуется, а текст источника обновляется.
-4. Генератор вызывается **сразу**, без ожидания FIFO.
+1. Проверяется доступ, `source='manual'`, статус `pending` и наличие текста.
+2. Определяется исходный текст:
+   - при первой стилизации в `generation_meta.original_text` сохраняется
+     текущий текст черновика;
+   - при повторной стилизации берётся `generation_meta.original_text`, а не
+     текущий текст черновика. Это убирает накопление искажений.
+3. Из исходного текста собираются **in-memory** объекты:
+   - группа: `title` — первая непустая строка (до 120 символов);
+   - источник: `title` — то же значение, `body` — полный исходный текст.
+   `grouped_news` и `grouped_news_sources` **не создаются**.
+4. Генератор вызывается **сразу**, без ожидания FIFO, с
+   `prompt_id="stylize_v1"` и пустой темой. Строка «Тема:» в user-шаблон
+   стилизации не подставляется.
 5. Результат записывается в **тот же** `draft`:
    - `text` заменяется;
    - `version` увеличивается;
    - `generation_meta.mode = "manual_stylize"`;
+   - `generation_meta.original_text` сохраняется;
    - старые превью помечаются устаревшими и отправляется новое превью.
-6. Если LLM вернул ошибку, текст черновика не меняется.
+6. Если LLM вернул ошибку или пустой текст, текст черновика не меняется.
+7. Кнопка **«↩️ Вернуть исходный текст»** показывается у ручного черновика,
+   если в `generation_meta` есть `original_text`. Она восстанавливает
+   `draft.text` из оригинала, увеличивает `version` и обновляет превью.
+   `original_text` при этом не удаляется, поэтому стилизацию можно повторить.
 
 ### 10.3. Почему worker не создаёт второй черновик
 
-Группа связывается с черновиком до вызова LLM. Worker исключает группы,
-по которым у канала уже есть любой черновик. Поэтому дубликата нет.
+Ручной черновик не связан с `grouped_news` (`grouped_news_id = NULL`).
+Worker выбирает только `grouped_news`, поэтому ручные черновики в
+автоматическую генерацию не попадают.
 
 ### 10.4. Повторное нажатие
 
 Повторная стилизация:
 
-- переиспользует ту же `grouped_news`;
-- обновляет `grouped_news_sources.body`;
+- не создаёт и не переиспользует `grouped_news`;
+- берёт текст из `generation_meta.original_text`;
 - снова вызывает LLM;
 - снова обновляет тот же draft.
 
@@ -872,7 +875,7 @@ Breaking change оформляется как версия 2 контракта.
 | Нет выбранной persona | Persona не добавляется |
 | Нет выбранной emotion | Инструкция о тоне не добавляется |
 | Кастомный блок удалён | Выбор сбрасывается; style → `news` |
-| Канал без топиков | Manual stylize не сможет создать группу |
+| Канал без топиков | Manual stylize работает: топик и группа не нужны |
 | Runtime mock mode | отсутствует; production Worker использует DeepSeek, тесты подменяют LLM через `tests/fakes.py` |
 | Нет `DEEPSEEK_GENERATOR_API_KEY` и legacy `DEEPSEEK_API_KEY` | Ручная стилизация возвращает ошибку, mock не используется |
 
@@ -955,9 +958,10 @@ print(prompt)
 | [`examples/generator/prompt_blocks.yaml`](examples/generator/prompt_blocks.yaml) | Пример style/persona/emotion-блоков |
 | [`examples/generator/system_prompt.txt`](examples/generator/system_prompt.txt) | Собранный system prompt |
 | [`examples/generator/draft.json`](examples/generator/draft.json) | Черновик и `generation_meta` |
-| [`examples/generator/manual_stylize.json`](examples/generator/manual_stylize.json) | Ручная стилизация: до/после, группа и источник |
+| [`examples/generator/manual_stylize.json`](examples/generator/manual_stylize.json) | Ручная стилизация: до/после, `original_text` без создания группы |
 | `prompts/base_prompt.txt` | Реальный рабочий base prompt |
 | `prompts/generate_post_v1.yaml` | User-шаблон для `generate_post_from_group()` |
+| `prompts/stylize_v1.yaml` | User-шаблон ручной стилизации (заготовка для Александра) |
 
 ---
 
@@ -967,8 +971,9 @@ print(prompt)
 
 1. Тексты системных блоков загружаются из `prompts/Style`, `prompts/Persona`
    и `prompts/Emotion` через seed-скрипт.
-2. Base prompt загружается из `prompts/base_prompt.txt`; user-шаблон — из
-   `prompts/generate_post_v1.yaml`.
+2. Base prompt загружается из `prompts/base_prompt.txt`; user-шаблон
+   автогенерации — из `prompts/generate_post_v1.yaml`, ручной стилизации — из
+   `prompts/stylize_v1.yaml`.
 3. Версия base prompt не пишется в `generation_meta`.
 4. История версий `prompt_blocks` не хранится: есть только текущий body и
    номер версии.
@@ -992,6 +997,7 @@ print(prompt)
 | Лимиты | `gen/generate.py` (`MAX_SOURCE_CHARS`, `MAX_TOTAL_SOURCE_CHARS`, `MAX_SYSTEM_CHARS`) |
 | Автогенерация | `worker/generation.py` |
 | Ручная стилизация | `bot/handlers_drafts.py` → `stylize_draft()` |
+| Возврат исходного текста | `bot/handlers_drafts.py` → `restore_original_text()` |
 | Кнопки черновика | `bot/keyboards_draft.py` |
 | Превью | `bot/previews.py` |
 | Модель `prompt_blocks` | `db/models.py` → `PromptBlock` |
@@ -1012,3 +1018,4 @@ print(prompt)
 | 1.1 | 2026-12-01 | Base prompt вынесен в `prompts/base_prompt.txt`; системные блоки загружаются seed-скриптом из `prompts/Style|Persona|Emotion` |
 | 1.2 | 2026-12-01 | Добавлены эмоции `neutral` и `no_emotion`; обновлён текст персоны `zhirinovsky` |
 | 1.3 | 2026-12-01 | Удалены legacy style/emotion; из промпта убраны имя источника и URL; добавлены правила против смешивания тонов |
+| 1.4 | 2026-12-10 | Ручная стилизация больше не создаёт `grouped_news`: генератор получает in-memory группу и источник. `original_text` сохраняется в `generation_meta`, повторная стилизация идёт от оригинала, добавлен возврат исходного текста и ветка `stylize_v1` |

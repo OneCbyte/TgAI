@@ -11,6 +11,7 @@
 | `tests/fakes.py` | `MockLLMClient` для тестов; runtime-переключателя на mock нет | `llm/deepseek.py` в production | Роман |
 | `llm/deepseek.py` | клиент DeepSeek: JSON mode, ретраи 429/5xx, 402 | circuit breaker — следующий этап | Роман |
 | `prompts/generate_post_v1.yaml` | боевой промпт генерации по группе и источникам | — | Александр |
+| `prompts/stylize_v1.yaml` | заготовка промпта ручной стилизации; финальный текст — за Александром | — | Александр |
 | `prompts/generate_post_v0.yaml` | старый промпт для обратной совместимости | v1 | Александр |
 
 ## Правила замены

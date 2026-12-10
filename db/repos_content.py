@@ -436,45 +436,6 @@ async def insert_grouped_news_source(
     )
 
 
-async def upsert_manual_grouped_news_source(
-    session: AsyncSession,
-    grouped_news_id: int,
-    *,
-    title: str,
-    body: str,
-) -> None:
-    existing = await session.scalar(
-        select(m.GroupedNewsSource)
-        .where(
-            m.GroupedNewsSource.grouped_news_id == grouped_news_id,
-            m.GroupedNewsSource.news_item_id.is_(None),
-            m.GroupedNewsSource.source_name == "Ручной черновик",
-        )
-        .order_by(m.GroupedNewsSource.id)
-        .limit(1)
-    )
-    if existing is None:
-        session.add(
-            m.GroupedNewsSource(
-                grouped_news_id=grouped_news_id,
-                news_item_id=None,
-                source_id=None,
-                source_name="Ручной черновик",
-                title=title,
-                body=body,
-                image_urls=None,
-                url=None,
-                published_at=None,
-                position=0,
-                created_at=utcnow(),
-            )
-        )
-    else:
-        existing.title = title
-        existing.body = body
-    await session.flush()
-
-
 async def get_ripe_sources(session: AsyncSession) -> list[m.Source]:
     now = utcnow()
     elapsed_seconds = func.timestampdiff(

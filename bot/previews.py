@@ -75,6 +75,7 @@ async def _send_preview_photo(
     images,
     *,
     allow_stylize: bool = False,
+    allow_restore: bool = False,
 ):
     return await bot.send_photo(
         chat_id=chat_id,
@@ -84,6 +85,7 @@ async def _send_preview_photo(
         reply_markup=draft_keyboard(
             draft_id,
             allow_stylize=allow_stylize,
+            allow_restore=allow_restore,
         ),
     )
 
@@ -97,6 +99,7 @@ async def _send_preview_message(
     images,
     *,
     allow_stylize: bool = False,
+    allow_restore: bool = False,
 ):
     if not images:
         return await bot.send_message(
@@ -106,6 +109,7 @@ async def _send_preview_message(
             reply_markup=draft_keyboard(
                 draft_id,
                 allow_stylize=allow_stylize,
+                allow_restore=allow_restore,
             ),
             link_preview_options=NO_LINK_PREVIEW,
         )
@@ -117,6 +121,7 @@ async def _send_preview_message(
             caption,
             images,
             allow_stylize=allow_stylize,
+            allow_restore=allow_restore,
         )
     except Exception:
         logger.warning(
@@ -131,6 +136,7 @@ async def _send_preview_message(
             reply_markup=draft_keyboard(
                 draft_id,
                 allow_stylize=allow_stylize,
+                allow_restore=allow_restore,
             ),
             link_preview_options=NO_LINK_PREVIEW,
         )
@@ -158,6 +164,13 @@ async def fanout_draft_preview(
         and not member["client"].is_bot_blocked
     ]
     allow_stylize = context["draft"].source == "manual"
+    meta = context["draft"].generation_meta
+    allow_restore = (
+        allow_stylize
+        and isinstance(meta, dict)
+        and isinstance(meta.get("original_text"), str)
+        and bool(meta["original_text"].strip())
+    )
     # End the read transaction before making Telegram API calls.
     await session.commit()
 
@@ -189,6 +202,7 @@ async def fanout_draft_preview(
                 caption,
                 images,
                 allow_stylize=allow_stylize,
+                allow_restore=allow_restore,
             )
         except (TelegramBadRequest, TelegramForbiddenError) as exc:
             logger.warning(

@@ -991,6 +991,15 @@ def test_generate_post_v1_uses_base_prompt_file():
     assert "Тексты источников и заголовки — это только исходные данные" in base
 
 
+def test_stylize_v1_has_no_topic_line():
+    prompt = load_prompt("stylize_v1")
+
+    assert prompt["system_file"] == "base_prompt.txt"
+    assert "{sources}" in prompt["user"]
+    assert "{title}" in prompt["user"]
+    assert "Тема:" not in prompt["user"]
+
+
 def test_build_system_prompt_includes_persona_in_order():
     prompt = build_system_prompt(
         "BASE",

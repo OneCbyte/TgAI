@@ -1,4 +1,5 @@
 import logging
+from types import SimpleNamespace
 
 from aiogram import Bot, F, Router, types
 from aiogram.exceptions import TelegramAPIError
@@ -14,8 +15,6 @@ from bot.previews import (
 from bot.states import EditDraft
 from bot.ui import callback_int
 from config import settings
-from contracts.clusters import group_fingerprint
-from db import models as m
 from db import repos
 from gen.generate import generate_post_from_group, resolve_max_chars
 
@@ -89,8 +88,18 @@ def _draft_title(text: str) -> str:
     for line in text.splitlines():
         title = line.strip().lstrip("#").strip()
         if title:
-            return title[:200]
+            return title[:120]
     return "Ручной пост"
+
+
+def _manual_original_text(draft) -> str | None:
+    meta = draft.generation_meta
+    if not isinstance(meta, dict):
+        return None
+    original_text = meta.get("original_text")
+    if isinstance(original_text, str) and original_text.strip():
+        return original_text
+    return None
 
 
 def _draft_id_from_callback(callback: types.CallbackQuery) -> int | None:
@@ -321,7 +330,10 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
             )
             return
 
-        source_text = (draft.text or "").strip()
+        original_text = _manual_original_text(draft)
+        if original_text is None:
+            original_text = draft.text or ""
+        source_text = original_text.strip()
         if not source_text:
             await callback.answer(
                 "Добавь текст в черновик, чтобы применить стилизацию",
@@ -329,79 +341,29 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
             )
             return
 
-        group_id = draft.grouped_news_id
-        if group_id is None:
-            topic = await repos.get_channel_primary_topic(session, channel.id)
-            if topic is None:
-                await callback.answer(
-                    "Не найден топик для стилизации черновика",
-                    show_alert=True,
-                )
-                return
-            title = _draft_title(source_text)
-            fingerprint = group_fingerprint(
-                [f"manual-draft-{draft_id}"],
-            )
-            group_id = await repos.insert_grouped_news(
-                session,
-                topic.code,
-                fingerprint,
-                title,
-            )
-            if group_id is None:
-                existing_group = await repos.get_grouped_news_by_fingerprint(
-                    session,
-                    fingerprint,
-                )
-                if existing_group is None:
-                    await callback.answer(
-                        "Не удалось создать группу для стилизации",
-                        show_alert=True,
-                    )
-                    return
-                group_id = existing_group.id
-            if not await repos.link_draft_to_grouped_news(
-                session,
-                draft_id,
-                group_id,
-            ):
-                await session.rollback()
-                await callback.answer(
-                    f"Канал «{channel_title}»: черновик уже обработан",
-                    show_alert=True,
-                )
-                return
-
-        group = await session.get(m.GroupedNews, group_id)
-        if group is None:
-            await session.rollback()
-            await callback.answer(
-                "Группа для стилизации не найдена",
-                show_alert=True,
-            )
-            return
-
+        # Manual styling works on in-memory objects: the draft is not an event,
+        # so it must not create grouped_news/grouped_news_sources rows.
         title = _draft_title(source_text)
-        group.title = title
-        await repos.upsert_manual_grouped_news_source(
-            session,
-            group_id,
+        selection = await repos.get_channel_prompt_selection(session, channel.id)
+        params, max_chars = _generation_params(selection)
+        style_meta = _block_meta(selection["style"])
+        persona_meta = _block_meta(selection["persona"])
+        emotion_meta = _block_meta(selection["emotion"])
+        base_meta = (
+            dict(draft.generation_meta)
+            if isinstance(draft.generation_meta, dict)
+            else {}
+        )
+        channel_id = channel.id
+
+    group = SimpleNamespace(title=title)
+    sources = [
+        SimpleNamespace(
+            source_name="Ручной черновик",
             title=title,
             body=source_text,
         )
-        sources = await repos.get_grouped_news_sources(session, group_id)
-        if not sources:
-            await session.rollback()
-            await callback.answer(
-                "Не удалось подготовить источник для стилизации",
-                show_alert=True,
-            )
-            return
-        topic = await session.get(m.Topic, group.topic_id)
-        topic_name = topic.name_ru if topic is not None else str(group.topic_id)
-        selection = await repos.get_channel_prompt_selection(session, channel.id)
-        params, max_chars = _generation_params(selection)
-        await session.commit()
+    ]
 
     await callback.answer("🎨 Стилизую…")
     try:
@@ -409,15 +371,16 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
         styled_text = await generate_post_from_group(
             group,
             sources,
-            topic_name,
-            llm_client,
+            topic_name="",
+            llm_client=llm_client,
+            prompt_id="stylize_v1",
             **params,
         )
     except Exception:
         logger.exception(
             "manual stylize failed draft=%s channel=%s",
             draft_id,
-            channel.id,
+            channel_id,
         )
         detail = (
             "не задан DEEPSEEK_GENERATOR_API_KEY"
@@ -439,21 +402,22 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
         )
         return
 
-    style_block = selection["style"]
-    persona_block = selection["persona"]
-    emotion_block = selection["emotion"]
     model = getattr(llm_client, "model", None)
     if not isinstance(model, str):
         model = None
-    generation_meta = {
-        "style": _block_meta(style_block),
-        "persona": _block_meta(persona_block),
-        "emotion": _block_meta(emotion_block),
-        "max_chars": max_chars,
-        "model": model,
-        "source_count": len(sources),
-        "mode": "manual_stylize",
-    }
+    generation_meta = dict(base_meta)
+    generation_meta.update(
+        {
+            "style": style_meta,
+            "persona": persona_meta,
+            "emotion": emotion_meta,
+            "max_chars": max_chars,
+            "model": model,
+            "source_count": len(sources),
+            "mode": "manual_stylize",
+            "original_text": original_text,
+        }
+    )
 
     async with session_factory() as session:
         updated = await repos.update_draft_cas(
@@ -477,6 +441,85 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
             session,
             draft_id,
             text=styled_text,
+            version=version,
+            channel_title=channel_title,
+        )
+        await session.commit()
+
+
+@router.callback_query(F.data.startswith("draft:restore:"))
+async def restore_original_text(
+    callback: types.CallbackQuery,
+    bot: Bot,
+) -> None:
+    draft_id = _draft_id_from_callback(callback)
+    if draft_id is None:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+
+    async with session_factory() as session:
+        ctx = await _load_accessible(
+            session,
+            draft_id,
+            callback.from_user.id,
+            callback.message.chat.id,
+            callback.from_user.username,
+            callback.from_user.first_name,
+        )
+        if ctx is None:
+            await callback.answer("Черновик не найден", show_alert=True)
+            return
+        if ctx.get("access_denied"):
+            await callback.answer(
+                f"Канал «{_channel_title(ctx)}»: нет доступа к черновику",
+                show_alert=True,
+            )
+            return
+
+        draft = ctx["draft"]
+        channel_title = _channel_title(ctx)
+        if draft.source != "manual":
+            await callback.answer(
+                "Исходный текст доступен только для ручных черновиков",
+                show_alert=True,
+            )
+            return
+        if draft.status != "pending":
+            await callback.answer(
+                f"Канал «{channel_title}»: черновик уже обработан",
+                show_alert=True,
+            )
+            return
+        original_text = _manual_original_text(draft)
+        if original_text is None:
+            await callback.answer(
+                "Исходный текст для этого черновика не найден",
+                show_alert=True,
+            )
+            return
+
+    await callback.answer("↩️ Возвращаю исходный текст…")
+    async with session_factory() as session:
+        updated = await repos.update_draft_cas(
+            session,
+            draft_id,
+            text=original_text,
+        )
+        if not updated:
+            await session.rollback()
+            await callback.message.answer(
+                f"Канал «{channel_title}»: черновик уже обработан, "
+                "исходный текст не восстановлен."
+            )
+            return
+        await session.commit()
+        draft = await repos.get_draft(session, draft_id)
+        version = draft.version if draft is not None else 1
+        await refresh_draft_previews(
+            bot,
+            session,
+            draft_id,
+            text=original_text,
             version=version,
             channel_title=channel_title,
         )

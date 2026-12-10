@@ -263,35 +263,6 @@ async def update_draft_cas(
     return result.rowcount == 1
 
 
-async def link_draft_to_grouped_news(
-    session: AsyncSession,
-    draft_id: int,
-    grouped_news_id: int,
-) -> bool:
-    result = await session.execute(
-        update(m.Draft)
-        .where(m.Draft.id == draft_id, m.Draft.status == "pending")
-        .values(
-            grouped_news_id=grouped_news_id,
-            updated_at=utcnow(),
-        )
-    )
-    if result.rowcount != 1:
-        return False
-
-    channel_id = await session.scalar(
-        select(m.Draft.channel_id).where(m.Draft.id == draft_id)
-    )
-    if channel_id is not None:
-        await mark_group_consumed(
-            session,
-            channel_id=channel_id,
-            grouped_news_id=grouped_news_id,
-            kind="draft",
-        )
-    return True
-
-
 async def set_draft_status(
     session: AsyncSession,
     draft_id: int,

@@ -135,10 +135,16 @@ rect rgb(255,240,235)
   B->>TG: fanout previews, сохранять draft_previews
   opt нажата кнопка Stylize у manual pending draft
     U->>B: draft:stylize
-    B->>DB: связать тот же draft с manual grouped_news/source
+    B->>DB: прочитать draft, настройки и generation_meta
+    B->>B: original_text или текущий текст; in-memory группа/источник
     B->>DS: generate_post_from_group (всегда DeepSeek)
     DS-->>B: новый текст
-    B->>DB: update_draft_cas, version += 1, сохранить meta
+    B->>DB: update_draft_cas, version += 1, original_text в meta
+    B->>TG: закрыть старые previews и разослать новые
+  end
+  opt нажата кнопка «Вернуть исходный текст»
+    U->>B: draft:restore
+    B->>DB: text = generation_meta.original_text, version += 1
     B->>TG: закрыть старые previews и разослать новые
   end
 end
