@@ -10,6 +10,7 @@ from db.session import make_engine, make_session_factory, utcnow
 from notifications import notify_chat
 from redis_config import build_redis_settings
 from redis_keys import source_lock
+from routing.service import route_groups
 from redis_lock import redis_lock
 from runtime_guard import verify_runtime_identity
 from bot.keyboards import retry_publication_keyboard
@@ -59,10 +60,12 @@ async def on_startup(ctx: dict) -> None:
     )
     from split.grouping import GroupingSplitter
 
+    grouper_llm = build_grouper_client()
     ctx["llm"] = build_generator_client()
+    ctx["routing_llm"] = grouper_llm
     ctx["split"] = GroupingSplitter(
         ctx["session_factory"],
-        build_grouper_client(),
+        grouper_llm,
     )
 
 
@@ -212,6 +215,7 @@ class WorkerSettings:
             timeout=300,
         ),
         cron(tick_generator, second={15, 45}, timeout=600),
+        cron(route_groups, minute=set(range(2, 60, 5)), timeout=900),
         cron(cleanup_ttl, minute={0}, timeout=300),
         cron(cleanup_drafts, minute={5, 20, 35, 50}, timeout=300),
         cron(

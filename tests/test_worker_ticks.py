@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock
 
 from db import repos
 from worker.drafts_cleanup import cleanup_drafts
-from worker.main import cleanup_ttl, tick_collector
+from routing.service import route_groups
+from worker.main import WorkerSettings, cleanup_ttl, tick_collector
 
 
 @pytest.mark.asyncio
@@ -58,6 +59,14 @@ async def test_tick_collector_skips_grouping_when_trigger_not_ready(
 
     assert split.collect.await_count == 1
     assert split.cluster.await_count == 0
+
+
+def test_routing_cron_is_registered():
+    coroutines = [
+        getattr(job, "coroutine", None)
+        for job in WorkerSettings.cron_jobs
+    ]
+    assert route_groups in coroutines
 
 
 @pytest.mark.asyncio

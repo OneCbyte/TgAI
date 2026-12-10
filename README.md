@@ -108,7 +108,7 @@ publications            — результат публикации
 - `notification_log` удаляется через 5 дней, `image_cache` — через 7 дней.
 - `channel_settings` содержит `sleep_enabled`, `show_source_links`, `generate_interval_sec` (120–86400 секунд), `generate_batch_size` и выбранные `style_block_id`/`persona_block_id`/`emotion_block_id`.
 - `prompt_blocks` хранит системные и кастомные блоки промпта; `drafts.source_links` — JSON-снимок ссылок, `drafts.generation_meta` — коды/версии блоков, модель и `max_chars`.
-- Текущая голова Alembic: `a1b2c3d4e5f6`.
+- Текущая голова Alembic: `b7c8d9e0f1a2`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
 ### Надёжность и сервисные события

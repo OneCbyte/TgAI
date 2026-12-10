@@ -252,6 +252,31 @@ async def test_custom_topic_columns(engine):
 
 
 @pytest.mark.asyncio
+async def test_routing_decision_columns(engine):
+    async with engine.connect() as conn:
+        columns = {
+            row[0]: (row[1], row[2])
+            for row in (
+                await conn.execute(
+                    text(
+                        "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE "
+                        "FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = 'grouped_news_custom_topics'"
+                    )
+                )
+            ).all()
+        }
+
+    assert "verdict" not in columns
+    assert columns["relevance"][0] == "enum"
+    assert "exact" in columns["relevance"][1]
+    assert "related" in columns["relevance"][1]
+    assert columns["confidence"][0] == "enum"
+    assert "high" in columns["confidence"][1]
+
+
+@pytest.mark.asyncio
 async def test_event_history_columns(engine):
     async with engine.connect() as conn:
         columns = {

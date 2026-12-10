@@ -6,7 +6,6 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
-    Float,
     ForeignKey,
     func,
     Index,
@@ -1008,11 +1007,14 @@ class GroupedNewsCustomTopic(Base):
         ForeignKey("custom_topics.id", ondelete="CASCADE"),
         nullable=False,
     )
-    verdict: Mapped[str] = mapped_column(
-        Enum("relevant", "irrelevant", name="custom_topic_verdict"),
+    relevance: Mapped[str] = mapped_column(
+        Enum("exact", "related", name="custom_topic_relevance"),
         nullable=False,
     )
-    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence: Mapped[str | None] = mapped_column(
+        Enum("high", "medium", "low", name="routing_confidence"),
+        nullable=True,
+    )
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     matcher: Mapped[str | None] = mapped_column(String(32), nullable=True)
     topic_version: Mapped[int] = mapped_column(

@@ -3,6 +3,7 @@
 CHANNEL_LOCK = "lock:channel:{channel_id}"
 TOPIC_LOCK = "lock:topic:{topic_code}"
 SOURCE_LOCK = "lock:source:{source_id}"
+ROUTING_LOCK = "lock:routing"
 
 
 def channel_lock(channel_id: int) -> str:
@@ -17,11 +18,17 @@ def source_lock(source_id: int) -> str:
     return SOURCE_LOCK.format(source_id=source_id)
 
 
+def routing_lock() -> str:
+    return ROUTING_LOCK
+
+
 __all__ = [
     "CHANNEL_LOCK",
     "TOPIC_LOCK",
     "SOURCE_LOCK",
+    "ROUTING_LOCK",
     "channel_lock",
     "topic_lock",
     "source_lock",
+    "routing_lock",
 ]

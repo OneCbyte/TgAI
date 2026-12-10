@@ -1,4 +1,4 @@
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +42,18 @@ async def _require_topic_manager(
         raise AccessDenied(
             f"Client {client_id} cannot manage topics of channel {channel_id}"
         )
+
+
+async def list_channels_with_active_custom_topics(
+    session: AsyncSession,
+) -> list[int]:
+    result = await session.scalars(
+        select(m.CustomTopic.channel_id)
+        .where(m.CustomTopic.status == "active")
+        .distinct()
+        .order_by(m.CustomTopic.channel_id)
+    )
+    return list(result.all())
 
 
 async def get_custom_topic(
@@ -290,8 +302,78 @@ async def list_grouped_news_topics(
     return list(result.all())
 
 
+async def delete_stale_grouped_news_custom_topics(
+    session: AsyncSession,
+    custom_topic_id: int,
+    topic_version: int,
+    matcher_version: str,
+) -> int:
+    result = await session.execute(
+        delete(m.GroupedNewsCustomTopic).where(
+            m.GroupedNewsCustomTopic.custom_topic_id == custom_topic_id,
+            or_(
+                m.GroupedNewsCustomTopic.topic_version < topic_version,
+                m.GroupedNewsCustomTopic.matcher_version.is_(None),
+                m.GroupedNewsCustomTopic.matcher_version != matcher_version,
+            ),
+        )
+    )
+    return result.rowcount or 0
+
+
+async def delete_grouped_news_custom_topics_for_pairs(
+    session: AsyncSession,
+    pairs: list[tuple[int, int]],
+) -> int:
+    deleted = 0
+    for grouped_news_id, custom_topic_id in pairs:
+        result = await session.execute(
+            delete(m.GroupedNewsCustomTopic).where(
+                m.GroupedNewsCustomTopic.grouped_news_id == grouped_news_id,
+                m.GroupedNewsCustomTopic.custom_topic_id == custom_topic_id,
+            )
+        )
+        deleted += result.rowcount or 0
+    return deleted
+
+
+async def upsert_grouped_news_custom_topics(
+    session: AsyncSession,
+    rows: list[dict],
+) -> int:
+    if not rows:
+        return 0
+    statement = mysql_insert(m.GroupedNewsCustomTopic).values(rows)
+    statement = statement.on_duplicate_key_update(
+        relevance=statement.inserted.relevance,
+        confidence=statement.inserted.confidence,
+        reason=statement.inserted.reason,
+        matcher=statement.inserted.matcher,
+        topic_version=statement.inserted.topic_version,
+        matcher_version=statement.inserted.matcher_version,
+        decided_at=statement.inserted.decided_at,
+    )
+    result = await session.execute(statement)
+    return max(result.rowcount or 0, 0)
+
+
+async def list_grouped_news_custom_topics(
+    session: AsyncSession,
+    grouped_news_id: int,
+) -> list[m.GroupedNewsCustomTopic]:
+    result = await session.scalars(
+        select(m.GroupedNewsCustomTopic)
+        .where(
+            m.GroupedNewsCustomTopic.grouped_news_id == grouped_news_id
+        )
+        .order_by(m.GroupedNewsCustomTopic.custom_topic_id)
+    )
+    return list(result.all())
+
+
 __all__ = [
     "CustomTopicLimitExceeded",
+    "list_channels_with_active_custom_topics",
     "get_custom_topic",
     "list_custom_topics",
     "list_active_custom_topics",
@@ -303,4 +385,8 @@ __all__ = [
     "list_custom_topic_topics",
     "insert_grouped_news_topics",
     "list_grouped_news_topics",
+    "delete_stale_grouped_news_custom_topics",
+    "delete_grouped_news_custom_topics_for_pairs",
+    "upsert_grouped_news_custom_topics",
+    "list_grouped_news_custom_topics",
 ]
