@@ -22,6 +22,7 @@ from bot.menu import (
     MENU_GENERATE_NOW,
     MENU_MAIN,
     MENU_MODE_SCHEDULE,
+    MENU_MY_TOPICS,
     MENU_SETTINGS,
     MENU_SETTINGS_LINKS,
     MENU_SETTINGS_PAGE_1,
@@ -136,6 +137,7 @@ def test_owner_main_and_cabinet_show_all_sections():
     assert MENU_CHANNELS_PEOPLE in main
     assert MENU_CHANNEL_STATUS in main
     assert MENU_TOGGLE_PAUSE in main
+    assert MENU_MY_TOPICS in main
 
     content = _callbacks(content_style_keyboard(context))
     assert {
@@ -157,6 +159,7 @@ def test_admin_channels_people_hides_owner_only_actions_and_can_leave():
     main = _callbacks(main_menu_keyboard(context))
     assert MENU_MODE_SCHEDULE not in main
     assert MENU_CONTENT_STYLE not in main
+    assert MENU_MY_TOPICS in main
 
     people = _callbacks(channels_people_keyboard(context))
     assert MENU_CABINET_LIST in people

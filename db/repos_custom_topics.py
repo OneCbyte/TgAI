@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,6 +63,63 @@ async def get_custom_topic(
     custom_topic_id: int,
 ) -> m.CustomTopic | None:
     return await session.get(m.CustomTopic, custom_topic_id)
+
+
+async def list_broad_topics(session: AsyncSession) -> list[m.Topic]:
+    """Broad rubrics available for custom topic scope filters."""
+
+    result = await session.scalars(
+        select(m.Topic)
+        .where(m.Topic.code != "all")
+        .order_by(m.Topic.sort_order, m.Topic.id)
+    )
+    return list(result.all())
+
+
+async def get_custom_topics_last_match(
+    session: AsyncSession,
+    custom_topic_ids: list[int],
+) -> dict[int, datetime]:
+    if not custom_topic_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            m.GroupedNewsCustomTopic.custom_topic_id,
+            func.max(m.GroupedNewsCustomTopic.decided_at),
+        )
+        .where(
+            m.GroupedNewsCustomTopic.custom_topic_id.in_(custom_topic_ids)
+        )
+        .group_by(m.GroupedNewsCustomTopic.custom_topic_id)
+    )
+    return {
+        custom_topic_id: last_match_at
+        for custom_topic_id, last_match_at in rows.all()
+        if last_match_at is not None
+    }
+
+
+async def add_custom_topic_feedback(
+    session: AsyncSession,
+    *,
+    custom_topic_id: int,
+    client_id: int,
+    grouped_news_id: int | None,
+    label: str = "irrelevant",
+    reason: str | None = None,
+) -> int:
+    if label not in ("relevant", "irrelevant"):
+        raise ValueError(f"Unknown custom topic feedback label: {label}")
+    row = m.CustomTopicFeedback(
+        custom_topic_id=custom_topic_id,
+        client_id=client_id,
+        grouped_news_id=grouped_news_id,
+        label=label,
+        reason=reason,
+    )
+    session.add(row)
+    await session.flush()
+    return row.id
 
 
 async def list_custom_topics(
@@ -219,6 +278,8 @@ async def set_custom_topic_topics(
     session: AsyncSession,
     custom_topic_id: int,
     topic_ids: list[int],
+    *,
+    bump_version: bool = True,
 ) -> int:
     topic = await session.get(m.CustomTopic, custom_topic_id)
     if topic is None:
@@ -232,7 +293,7 @@ async def set_custom_topic_topics(
         )
     )
     new_ids = set(dict.fromkeys(topic_ids))
-    if existing_ids != new_ids:
+    if existing_ids != new_ids and bump_version:
         topic.version += 1
 
     await session.execute(
@@ -439,6 +500,9 @@ async def list_grouped_news_custom_topics(
 __all__ = [
     "CustomTopicLimitExceeded",
     "list_channels_with_active_custom_topics",
+    "list_broad_topics",
+    "get_custom_topics_last_match",
+    "add_custom_topic_feedback",
     "get_custom_topic",
     "list_custom_topics",
     "list_active_custom_topics",

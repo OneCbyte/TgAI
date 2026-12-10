@@ -33,3 +33,16 @@ class ContentStates(StatesGroup):
 
 class EditDraft(StatesGroup):
     waiting_content = State()
+
+
+class CustomTopicStates(StatesGroup):
+    waiting_name = State()
+    waiting_description = State()
+    choosing_scope = State()
+    choosing_broad_topics = State()
+    choosing_keywords = State()
+    waiting_keywords_edit = State()
+    choosing_strictness = State()
+    preview = State()
+    waiting_feedback_numbers = State()
+    confirming_delete = State()

@@ -232,19 +232,13 @@ async def route_channel_topics(
         if topic_id in candidate_topic_ids
     ]
 
-    messages = _build_messages(
+    matches = await verify_candidates(
+        llm_client,
         candidate_topics,
         candidate_events,
         snippets_by_event,
-        sorted(candidate_pairs),
+        candidate_pairs,
     )
-    with usage_scope(purpose="routing"):
-        raw = await llm_client.chat(
-            messages,
-            json_mode=True,
-            timeout=60,
-        )
-    matches = parse_routing_response(raw, candidate_pairs)
     passed = filter_by_strictness(matches, topics_by_id)
 
     now = utcnow()
@@ -286,6 +280,35 @@ async def route_channel_topics(
         len(passed),
     )
     return len(passed)
+
+
+async def verify_candidates(
+    llm_client,
+    topics: list[Any],
+    events: list[Any],
+    snippets_by_event: dict[int, list[str]],
+    candidate_pairs: set[tuple[int, int]],
+) -> list[RoutingMatch]:
+    """Read-only lexical-candidate verification.
+
+    Builds the routing prompt, asks the LLM and validates the response.
+    The function never writes routing decisions, so the topic preview can
+    reuse it for unsaved topics.
+    """
+
+    messages = _build_messages(
+        topics,
+        events,
+        snippets_by_event,
+        sorted(candidate_pairs),
+    )
+    with usage_scope(purpose="routing"):
+        raw = await llm_client.chat(
+            messages,
+            json_mode=True,
+            timeout=60,
+        )
+    return parse_routing_response(raw, candidate_pairs)
 
 
 async def route_groups(ctx: dict) -> None:
@@ -422,6 +445,7 @@ __all__ = [
     "parse_routing_response",
     "strictness_allows",
     "filter_by_strictness",
+    "verify_candidates",
     "route_channel_topics",
     "route_groups",
 ]

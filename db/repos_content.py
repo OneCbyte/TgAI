@@ -695,6 +695,30 @@ async def insert_event_history(
     return (result.rowcount or 0) > 0
 
 
+async def list_recent_event_history(
+    session: AsyncSession,
+    *,
+    days: int = EVENT_HISTORY_TTL_DAYS,
+    limit: int = 300,
+) -> list[m.EventHistory]:
+    """Recent grouping snapshots used by the read-only topic preview."""
+
+    cutoff = utcnow() - timedelta(days=days)
+    result = await session.scalars(
+        select(m.EventHistory)
+        .where(
+            m.EventHistory.origin == "grouping",
+            m.EventHistory.created_at >= cutoff,
+        )
+        .order_by(
+            m.EventHistory.created_at.desc(),
+            m.EventHistory.id.desc(),
+        )
+        .limit(max(0, limit))
+    )
+    return list(result.all())
+
+
 async def delete_expired_event_history(session: AsyncSession) -> int:
     result = await session.execute(
         delete(m.EventHistory).where(m.EventHistory.expires_at < utcnow())

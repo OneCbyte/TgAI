@@ -18,6 +18,7 @@ MENU_CLEAR_QUEUE = "menu:clear_queue"
 MENU_CONTENT_STYLE = "menu:content_style"
 MENU_MODE_SCHEDULE = "menu:mode_schedule"
 MENU_CHANNELS_PEOPLE = "menu:channels_people"
+MENU_MY_TOPICS = "menu:my_topics"
 MENU_TOGGLE_PAUSE = "menu:toggle_pause"
 MENU_CABINET = "menu:cabinet"
 MENU_SETTINGS = "menu:settings"
@@ -668,6 +669,7 @@ def main_menu_keyboard(ctx: dict) -> InlineKeyboardMarkup:
             [_button(notifications_label(ctx), MENU_CABINET_NOTIFICATIONS)]
         )
         rows.append([_button("👥 Каналы и люди", MENU_CHANNELS_PEOPLE)])
+    rows.append([_button("🗂 Мои темы", MENU_MY_TOPICS)])
     rows.append([_button("📊 Подробный статус", MENU_CHANNEL_STATUS)])
     rows.append(_exit_row())
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -832,6 +834,7 @@ __all__ = [
     "MENU_CONTENT_STYLE",
     "MENU_MODE_SCHEDULE",
     "MENU_CHANNELS_PEOPLE",
+    "MENU_MY_TOPICS",
     "MENU_TOGGLE_PAUSE",
     "MENU_CABINET",
     "MENU_SETTINGS",

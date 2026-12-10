@@ -293,6 +293,52 @@ async def get_custom_topic_metrics(
     }
 
 
+async def get_custom_topic_quality_metrics(
+    session: AsyncSession,
+    custom_topic_id: int,
+    channel_id: int,
+) -> dict:
+    matches = await session.scalar(
+        select(func.count(m.GroupedNewsCustomTopic.id)).where(
+            m.GroupedNewsCustomTopic.custom_topic_id == custom_topic_id
+        )
+    )
+    irrelevant = await session.scalar(
+        select(func.count(m.CustomTopicFeedback.id)).where(
+            m.CustomTopicFeedback.custom_topic_id == custom_topic_id,
+            m.CustomTopicFeedback.label == "irrelevant",
+        )
+    )
+    last_match_at = await session.scalar(
+        select(func.max(m.GroupedNewsCustomTopic.decided_at)).where(
+            m.GroupedNewsCustomTopic.custom_topic_id == custom_topic_id
+        )
+    )
+    delivered = await session.scalar(
+        select(
+            func.count(
+                func.distinct(m.ConsumptionJournal.grouped_news_id)
+            )
+        )
+        .select_from(m.ConsumptionJournal)
+        .join(
+            m.GroupedNewsCustomTopic,
+            m.GroupedNewsCustomTopic.grouped_news_id
+            == m.ConsumptionJournal.grouped_news_id,
+        )
+        .where(
+            m.ConsumptionJournal.channel_id == channel_id,
+            m.GroupedNewsCustomTopic.custom_topic_id == custom_topic_id,
+        )
+    )
+    return {
+        "matches": int(matches or 0),
+        "irrelevant": int(irrelevant or 0),
+        "last_match_at": last_match_at,
+        "delivered": int(delivered or 0),
+    }
+
+
 async def record_llm_usage(
     session: AsyncSession,
     *,
@@ -400,6 +446,7 @@ __all__ = [
     "get_channel_queue_and_output_metrics",
     "get_channel_topic_post_counts",
     "get_custom_topic_metrics",
+    "get_custom_topic_quality_metrics",
     "get_last_global_grouping_at",
     "get_last_topic_match_at",
     "get_llm_usage_summary",
