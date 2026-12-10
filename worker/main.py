@@ -14,7 +14,7 @@ from redis_keys import topic_lock
 from redis_lock import redis_lock
 from runtime_guard import verify_runtime_identity
 from bot.keyboards import retry_publication_keyboard
-from worker.cleanup import archive_expired_grouped_news
+from worker.cleanup import cleanup_expired_grouped_news
 from worker.drafts_cleanup import cleanup_drafts
 from worker.generation import generate_now, tick_generator
 from worker.publishing import publish_draft
@@ -178,10 +178,9 @@ async def tick_collector(ctx: dict) -> None:
 async def cleanup_ttl(ctx: dict) -> None:
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
-        archive_stats = await archive_expired_grouped_news(session)
+        group_stats = await cleanup_expired_grouped_news(session)
         new_deleted = await repos.delete_expired_news(session)
         seen_deleted = await repos.delete_expired_news_seen(session)
-        buffer_deleted = await repos.delete_expired_grouped_news_buffer(session)
         notifications_deleted = await repos.delete_expired_notification_log(
             session
         )
@@ -189,14 +188,13 @@ async def cleanup_ttl(ctx: dict) -> None:
         await session.commit()
 
     logger.info(
-        "TTL cleanup: expired_groups=%s buffered_groups=%s "
-        "deleted_news=%s deleted_seen=%s deleted_buffer=%s "
+        "TTL cleanup: expired_groups=%s deleted_groups=%s "
+        "deleted_news=%s deleted_seen=%s "
         "deleted_notifications=%s deleted_images=%s",
-        archive_stats["expired_groups"],
-        archive_stats["buffered_groups"],
-        new_deleted + archive_stats["deleted_news"],
+        group_stats["expired_groups"],
+        group_stats["deleted_groups"],
+        new_deleted + group_stats["deleted_news"],
         seen_deleted,
-        buffer_deleted,
         notifications_deleted,
         images_deleted,
     )

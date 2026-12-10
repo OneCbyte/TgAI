@@ -271,6 +271,7 @@ class GroupingSplitter(DevSplit):
                         source_name=item["source_name"],
                         title=item["title"],
                         body=item["body"],
+                        snippet=item["snippet"],
                         image_urls=item["image_urls"],
                         url=item["url"],
                         published_at=item["published_at"],

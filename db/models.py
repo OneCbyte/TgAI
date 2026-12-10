@@ -89,6 +89,7 @@ class Channel(TimestampMixin, Base):
     tg_channel_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
     username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(
         Enum("active", "paused_no_rights", "removed", "deleted", name="channel_status"),
         nullable=False,
@@ -808,6 +809,7 @@ class GroupedNewsSource(Base):
     source_name: Mapped[str] = mapped_column(String(255), nullable=False)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     body: Mapped[str | None] = mapped_column(MEDIUMTEXT, nullable=True)
+    snippet: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
@@ -816,62 +818,6 @@ class GroupedNewsSource(Base):
         nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
-
-
-class GroupedNewsBuffer(Base):
-    __tablename__ = "grouped_news_buffer"
-    __table_args__ = (
-        UniqueConstraint(
-            "origin_grouped_news_id",
-            name="uq_grouped_news_buffer_origin_group",
-        ),
-        Index("ix_grouped_news_buffer_status_expires_at", "status", "expires_at"),
-        Index("ix_grouped_news_buffer_topic_created_at", "topic_id", "created_at"),
-    )
-
-    id: Mapped[int] = mapped_column(
-        BIGINT_UNSIGNED,
-        primary_key=True,
-        autoincrement=True,
-    )
-    origin_grouped_news_id: Mapped[int | None] = mapped_column(
-        BIGINT_UNSIGNED,
-        nullable=True,
-    )
-    topic_id: Mapped[int] = mapped_column(
-        INTEGER_UNSIGNED,
-        ForeignKey("topics.id"),
-        nullable=False,
-    )
-    title: Mapped[str] = mapped_column(String(1024), nullable=False)
-    sources: Mapped[list[dict]] = mapped_column(JSON, nullable=False)
-    image_urls: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
-    channel_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False)
-    channel_reasons: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    reason: Mapped[str] = mapped_column(
-        Enum(
-            "sleep",
-            "quiet_hours",
-            "unprocessed",
-            "mixed",
-            name="grouped_news_buffer_reason",
-        ),
-        nullable=False,
-    )
-    status: Mapped[str] = mapped_column(
-        Enum(
-            "buffered",
-            "consumed",
-            "expired",
-            name="grouped_news_buffer_status",
-        ),
-        default="buffered",
-        nullable=False,
-    )
-    created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
-    buffered_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
-    consumed_at: Mapped[datetime | None] = mapped_column(DATETIME_3, nullable=True)
 
 
 class Draft(TimestampMixin, Base):

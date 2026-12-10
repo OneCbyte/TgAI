@@ -366,6 +366,7 @@ async def insert_grouped_news_source_data(
     url: str | None,
     published_at,
     position: int,
+    snippet: str | None = None,
     image_urls: list[str] | None = None,
 ) -> None:
     statement = mysql_insert(m.GroupedNewsSource).values(
@@ -375,6 +376,7 @@ async def insert_grouped_news_source_data(
         source_name=source_name,
         title=title,
         body=body,
+        snippet=snippet,
         image_urls=image_urls,
         url=url,
         published_at=published_at,
@@ -407,6 +409,7 @@ async def insert_grouped_news_source(
         source_name=source_name or str(item.source_id),
         title=item.title,
         body=item.body or item.snippet,
+        snippet=item.snippet,
         url=item.url,
         published_at=item.published_at,
         position=position,
@@ -570,15 +573,6 @@ async def delete_news_items_for_groups(
 async def delete_expired_news_seen(session: AsyncSession) -> int:
     result = await session.execute(
         delete(m.NewsSeen).where(m.NewsSeen.expires_at < utcnow())
-    )
-    return result.rowcount or 0
-
-
-async def delete_expired_grouped_news_buffer(session: AsyncSession) -> int:
-    result = await session.execute(
-        delete(m.GroupedNewsBuffer).where(
-            m.GroupedNewsBuffer.expires_at < utcnow()
-        )
     )
     return result.rowcount or 0
 
@@ -760,21 +754,6 @@ async def get_active_topic_channels(
             }
         )
     return result
-
-
-async def insert_grouped_news_buffer(
-    session: AsyncSession,
-    rows: list[dict],
-) -> int:
-    if not rows:
-        return 0
-    statement = (
-        mysql_insert(m.GroupedNewsBuffer)
-        .values(rows)
-        .prefix_with("IGNORE")
-    )
-    result = await session.execute(statement)
-    return result.rowcount or 0
 
 
 async def delete_grouped_news_by_ids(

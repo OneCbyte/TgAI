@@ -370,6 +370,7 @@ async def test_grouping_creates_group_and_copies_sources(session_factory):
     assert len(sources) == 2
     assert [source.source_name for source in sources] == ["Lenta.ru", "Lenta.ru"]
     assert sources[0].body == "Full body text"
+    assert sources[0].snippet == "Short lead"
     assert sources[0].image_urls == ["https://example.test/group-1.jpg"]
     assert items == []
     assert seen_count is not None

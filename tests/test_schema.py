@@ -19,7 +19,6 @@ EXPECTED_TABLES = {
     "image_cache",
     "grouped_news",
     "grouped_news_sources",
-    "grouped_news_buffer",
     "grouped_news_consumption",
     "drafts",
     "draft_previews",
@@ -34,6 +33,7 @@ async def test_expected_tables_exist(engine):
         names = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
     missing = EXPECTED_TABLES - names
     assert not missing, f"missing tables: {sorted(missing)}"
+    assert "grouped_news_buffer" not in names
 
 
 @pytest.mark.asyncio
@@ -148,6 +148,30 @@ async def test_phase_one_columns(engine):
     assert snippet_type == "varchar"
     assert source_links_type == "json"
     assert show_links_default == "0"
+
+
+@pytest.mark.asyncio
+async def test_stage_three_columns(engine):
+    async with engine.connect() as conn:
+        channel_timezone_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'channels' "
+                "AND COLUMN_NAME = 'timezone'"
+            )
+        )
+        source_snippet_type = await conn.scalar(
+            text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'grouped_news_sources' "
+                "AND COLUMN_NAME = 'snippet'"
+            )
+        )
+
+    assert channel_timezone_type == "varchar"
+    assert source_snippet_type == "varchar"
 
 
 @pytest.mark.asyncio
