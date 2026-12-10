@@ -1,4 +1,4 @@
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 import secrets
 
 from sqlalchemy import delete, func, or_, select, update
@@ -37,8 +37,15 @@ class DraftLimitExceeded(Exception):
     pass
 
 
+class SourceLimitExceeded(Exception):
+    pass
+
+
 class TopicSelectionError(ValueError):
     pass
+
+
+CHANNEL_SOURCE_LIMIT = 5
 
 
 async def upsert_client(
@@ -1076,6 +1083,120 @@ async def create_topic(
     if topic_id is None:
         raise RuntimeError(f"Topic {code} was not created")
     return topic_id
+
+
+async def get_source_by_id(
+    session: AsyncSession,
+    source_id: int,
+) -> m.Source | None:
+    return await session.get(m.Source, source_id)
+
+
+async def get_source_by_code(
+    session: AsyncSession,
+    code: str,
+) -> m.Source | None:
+    return await session.scalar(
+        select(m.Source).where(m.Source.code == code)
+    )
+
+
+async def create_telegram_source(
+    session: AsyncSession,
+    *,
+    source_id: int,
+    tg_channel_id: int,
+    username: str | None = None,
+    title: str | None = None,
+    last_message_id: int | None = None,
+    last_parsed_at: datetime | None = None,
+    status: str = "active",
+    error_count: int = 0,
+    created_by_client_id: int | None = None,
+) -> int:
+    source = await session.get(m.Source, source_id)
+    if source is None:
+        raise ValueError(f"Unknown source id: {source_id}")
+
+    row = m.TelegramSource(
+        source_id=source_id,
+        tg_channel_id=tg_channel_id,
+        username=username,
+        title=title,
+        last_message_id=last_message_id,
+        last_parsed_at=last_parsed_at,
+        status=status,
+        error_count=error_count,
+        created_by_client_id=created_by_client_id,
+    )
+    session.add(row)
+    await session.flush()
+    return row.id
+
+
+async def subscribe_channel_to_source(
+    session: AsyncSession,
+    channel_id: int,
+    source_id: int,
+    *,
+    added_by_client_id: int | None = None,
+) -> int:
+    locked_channel_id = await session.scalar(
+        select(m.Channel.id)
+        .where(m.Channel.id == channel_id)
+        .with_for_update()
+    )
+    if locked_channel_id is None:
+        raise ValueError(f"Unknown channel id: {channel_id}")
+
+    source = await session.get(m.Source, source_id)
+    if source is None:
+        raise ValueError(f"Unknown source id: {source_id}")
+
+    existing = await session.scalar(
+        select(m.ChannelSource).where(
+            m.ChannelSource.channel_id == channel_id,
+            m.ChannelSource.source_id == source_id,
+        )
+    )
+    if existing is not None:
+        if existing.is_enabled != 1:
+            existing.is_enabled = 1
+            await session.flush()
+        return existing.id
+
+    source_count = await session.scalar(
+        select(func.count(m.ChannelSource.id)).where(
+            m.ChannelSource.channel_id == channel_id
+        )
+    )
+    if int(source_count or 0) >= CHANNEL_SOURCE_LIMIT:
+        raise SourceLimitExceeded(
+            f"Channel {channel_id} already has {CHANNEL_SOURCE_LIMIT} sources"
+        )
+
+    row = m.ChannelSource(
+        channel_id=channel_id,
+        source_id=source_id,
+        added_by_client_id=added_by_client_id,
+    )
+    session.add(row)
+    await session.flush()
+    return row.id
+
+
+async def unsubscribe_channel_from_source(
+    session: AsyncSession,
+    channel_id: int,
+    source_id: int,
+) -> bool:
+    result = await session.execute(
+        delete(m.ChannelSource).where(
+            m.ChannelSource.channel_id == channel_id,
+            m.ChannelSource.source_id == source_id,
+        )
+    )
+    return (result.rowcount or 0) > 0
 
 
 async def upsert_source_topic(

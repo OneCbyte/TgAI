@@ -14,13 +14,15 @@ SOURCES = [
     {
         "code": "lenta",
         "display_name": "Lenta.ru",
-        "kind": "web_api",
+        "kind": "site",
+        "poll_interval_sec": 120,
         "is_enabled": 1,
     },
     {
         "code": "rbc",
         "display_name": "РБК",
-        "kind": "web_api",
+        "kind": "site",
+        "poll_interval_sec": 120,
         "is_enabled": 1,
     },
 ]
@@ -130,11 +132,12 @@ RBC_TOPIC_RUBRICS = {
 
 
 async def seed_sources(session: AsyncSession) -> int:
-    existing = set(await session.scalars(select(Source.code)))
-    rows = [source for source in SOURCES if source["code"] not in existing]
-    if not rows:
-        return 0
-    statement = mysql_insert(Source).values(rows).prefix_with("IGNORE")
+    statement = mysql_insert(Source).values(SOURCES)
+    statement = statement.on_duplicate_key_update(
+        display_name=statement.inserted.display_name,
+        kind=statement.inserted.kind,
+        poll_interval_sec=statement.inserted.poll_interval_sec,
+    )
     result = await session.execute(statement)
     return max(result.rowcount or 0, 0)
 

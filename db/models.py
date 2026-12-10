@@ -430,19 +430,132 @@ class Source(Base):
     __tablename__ = "sources"
 
     id: Mapped[int] = mapped_column(
-        SMALLINT_UNSIGNED_AS_TINYINT,
+        INTEGER_UNSIGNED,
         primary_key=True,
         autoincrement=True,
     )
     code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     kind: Mapped[str] = mapped_column(
-        Enum("web_api", "telegram", "tbd", name="source_kind"),
+        Enum("site", "telegram", "tbd", name="source_kind"),
         nullable=False,
+    )
+    poll_interval_sec: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=120,
+        server_default="120",
+        nullable=False,
+    )
+    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    is_enabled: Mapped[int] = mapped_column(
+        SMALLINT_AS_TINYINT,
+        default=1,
+        nullable=False,
+    )
+
+
+class TelegramSource(TimestampMixin, Base):
+    __tablename__ = "telegram_sources"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_id",
+            name="uq_telegram_sources_source_id",
+        ),
+        UniqueConstraint(
+            "tg_channel_id",
+            name="uq_telegram_sources_tg_channel_id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    source_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    tg_channel_id: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_message_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+    last_parsed_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(
+        Enum(
+            "active",
+            "paused",
+            "error",
+            "removed",
+            name="telegram_source_status",
+        ),
+        default="active",
+        server_default="active",
+        nullable=False,
+    )
+    error_count: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+    created_by_client_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class ChannelSource(Base):
+    __tablename__ = "channel_sources"
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_id",
+            "source_id",
+            name="uq_channel_sources_channel_source",
+        ),
+        Index("ix_channel_sources_source_id", "source_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_id: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    added_by_client_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("clients.id", ondelete="SET NULL"),
+        nullable=True,
     )
     is_enabled: Mapped[int] = mapped_column(
         SMALLINT_AS_TINYINT,
         default=1,
+        server_default="1",
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.current_timestamp(),
         nullable=False,
     )
 
@@ -464,7 +577,7 @@ class SourceTopicRubric(TimestampMixin, Base):
         autoincrement=True,
     )
     source_id: Mapped[int] = mapped_column(
-        SMALLINT_UNSIGNED_AS_TINYINT,
+        INTEGER_UNSIGNED,
         ForeignKey("sources.id", ondelete="CASCADE"),
         nullable=False,
     )
@@ -541,7 +654,7 @@ class NewsItem(Base):
         autoincrement=True,
     )
     source_id: Mapped[int] = mapped_column(
-        SMALLINT_UNSIGNED_AS_TINYINT,
+        INTEGER_UNSIGNED,
         ForeignKey("sources.id"),
         nullable=False,
     )
@@ -590,7 +703,7 @@ class NewsSeen(Base):
         autoincrement=True,
     )
     source_id: Mapped[int] = mapped_column(
-        SMALLINT_UNSIGNED_AS_TINYINT,
+        INTEGER_UNSIGNED,
         ForeignKey("sources.id"),
         nullable=False,
     )
@@ -688,7 +801,7 @@ class GroupedNewsSource(Base):
         nullable=True,
     )
     source_id: Mapped[int | None] = mapped_column(
-        SMALLINT_UNSIGNED_AS_TINYINT,
+        INTEGER_UNSIGNED,
         ForeignKey("sources.id", ondelete="SET NULL"),
         nullable=True,
     )
