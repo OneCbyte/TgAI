@@ -1,10 +1,11 @@
 import json
 import logging
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 import yaml
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from contracts.news import NewsItem, NewsSource
 from db import models as m
@@ -374,6 +375,61 @@ async def test_grouping_creates_group_and_copies_sources(session_factory):
     assert sources[0].image_urls == ["https://example.test/group-1.jpg"]
     assert items == []
     assert seen_count is not None
+
+
+@pytest.mark.asyncio
+async def test_grouping_sends_lexically_similar_existing_group(
+    session_factory,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        similar = await make_grouped_news(
+            session,
+            title="ЦБ повысил ключевую ставку до 17%",
+        )
+        for index in range(5):
+            await make_grouped_news(
+                session,
+                title=f"Другое событие {index}",
+            )
+        await session.execute(
+            update(m.GroupedNews)
+            .where(m.GroupedNews.id == similar.id)
+            .values(created_at=utcnow() - timedelta(hours=1))
+        )
+        item_id = await _add_item(
+            session,
+            "candidate-similar-1",
+            title="Банк России поднял ключевую ставку до 17%",
+        )
+        await session.commit()
+
+    response = _response(
+        [
+            {
+                "existing_grouped_news_id": similar.id,
+                "title": "ЦБ повысил ключевую ставку до 17%",
+                "news_item_ids": [item_id],
+            }
+        ]
+    )
+    llm = FakeGroupingLLM(response)
+    split = GroupingSplitter(
+        session_factory,
+        llm,
+        parsers={},
+        existing_limit=1,
+    )
+
+    assert await split.cluster() == 1
+
+    payload = json.loads(llm.messages[1]["content"])
+    assert payload["existing_groups"] == [
+        {
+            "grouped_news_id": similar.id,
+            "title": "ЦБ повысил ключевую ставку до 17%",
+        }
+    ]
 
 
 @pytest.mark.asyncio

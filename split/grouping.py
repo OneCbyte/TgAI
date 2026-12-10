@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from contracts.clusters import group_fingerprint
 from db import repos
 from gen.generate import load_prompt
+from split.candidates import select_group_candidates
 from split.dev import DevSplit
 
 
@@ -168,7 +169,7 @@ class GroupingSplitter(DevSplit):
                 return 0
             existing = await repos.get_recent_grouped_news(
                 session,
-                limit=self.existing_limit,
+                limit=repos.GROUPING_INDEX_MAX_GROUPS,
             )
             source_names = await repos.list_source_names(session)
             topic_codes = await repos.get_topic_codes(session)
@@ -194,12 +195,17 @@ class GroupingSplitter(DevSplit):
             }
             for row in rows
         ]
+        candidates = select_group_candidates(
+            items,
+            existing,
+            limit=self.existing_limit,
+        )
         existing_payload = [
             {
                 "grouped_news_id": group.id,
                 "title": group.title,
             }
-            for group in existing
+            for group in candidates
         ]
         messages = self._build_messages(items, existing_payload)
         raw = await self.llm_client.chat(
