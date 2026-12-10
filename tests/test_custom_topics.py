@@ -137,6 +137,38 @@ async def test_custom_topic_requires_owner_or_admin(
 
 
 @pytest.mark.asyncio
+async def test_only_active_topics_are_available_for_routing(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950007,
+            tg_channel_id=-100950000007,
+        )
+        owner_id = channel.created_by_client_id
+        first_id = await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id, 1),
+        )
+        second_id = await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id, 2),
+        )
+        await repos.set_custom_topic_status(session, first_id, "active")
+        await repos.set_custom_topic_status(session, second_id, "paused")
+        await session.commit()
+
+        active = await repos.list_active_custom_topics(
+            session,
+            channel.id,
+        )
+
+    assert [topic.id for topic in active] == [first_id]
+
+
+@pytest.mark.asyncio
 async def test_update_pause_and_version_bump(
     session_factory,
     make_channel,

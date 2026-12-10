@@ -63,6 +63,21 @@ async def list_custom_topics(
     return list(result.all())
 
 
+async def list_active_custom_topics(
+    session: AsyncSession,
+    channel_id: int,
+) -> list[m.CustomTopic]:
+    result = await session.scalars(
+        select(m.CustomTopic)
+        .where(
+            m.CustomTopic.channel_id == channel_id,
+            m.CustomTopic.status == "active",
+        )
+        .order_by(m.CustomTopic.created_at.asc(), m.CustomTopic.id.asc())
+    )
+    return list(result.all())
+
+
 async def create_custom_topic(
     session: AsyncSession,
     *,
@@ -279,6 +294,7 @@ __all__ = [
     "CustomTopicLimitExceeded",
     "get_custom_topic",
     "list_custom_topics",
+    "list_active_custom_topics",
     "create_custom_topic",
     "update_custom_topic",
     "set_custom_topic_status",
