@@ -115,6 +115,35 @@ async def test_set_channel_topics_allows_all_alone(
 
 
 @pytest.mark.asyncio
+async def test_set_channel_topics_allows_empty_selection(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810204,
+            tg_channel_id=-100810200204,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await session.commit()
+        assert await repos.get_channel_topic_codes(session, channel.id) == [
+            "russia"
+        ]
+
+        await repos.set_channel_topics(session, channel.id, [])
+        await session.commit()
+
+        assert await repos.get_channel_topic_codes(session, channel.id) == []
+        count = await session.scalar(
+            select(func.count(m.ChannelTopic.channel_id)).where(
+                m.ChannelTopic.channel_id == channel.id
+            )
+        )
+        assert count == 0
+
+
+@pytest.mark.asyncio
 async def test_set_channel_topics_normalizes_aliases(
     session_factory,
     make_channel,

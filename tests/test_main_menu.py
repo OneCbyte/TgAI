@@ -218,7 +218,7 @@ def test_content_style_text_has_only_broad_topics():
     text = content_style_text(_context("owner"))
 
     assert "Контент и стиль" in text
-    assert "2: Россия, Мир" in text
+    assert "2 | Россия, Мир" in text
     assert "Длина" in text
     assert "Структура" in text
     assert "Персона" in text
@@ -1110,6 +1110,54 @@ async def test_topics_done_saves_only_topics_and_opens_page_1(
     assert "Контент и стиль" in text
     assert "Россия, Мир" in text
     callback.answer.assert_awaited_once_with("Рубрики сохранены")
+
+
+@pytest.mark.asyncio
+async def test_topics_done_allows_empty_selection(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    from bot import handlers_settings
+
+    tg_user_id = 995016
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100995000016,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
+    state = AsyncMock()
+    state.get_data = AsyncMock(
+        return_value={
+            "channel_id": channel_id,
+            "channel_label": "Test channel",
+            "topics": [],
+        }
+    )
+    callback = _callback("topics:done", tg_user_id)
+
+    await handlers_settings.finish_topic_selection(callback, state)
+
+    async with session_factory() as session:
+        codes = await repos.get_channel_topic_codes(session, channel_id)
+    assert codes == []
+    state.clear.assert_awaited()
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Контент и стиль" in text
+    assert "0 | не выбраны" in text
+    answer_text = callback.answer.await_args.args[0]
+    assert "Рубрики сохранены" in answer_text
+    assert "не будет получать посты" in answer_text
+    assert callback.answer.await_args.kwargs["show_alert"] is True
 
 
 @pytest.mark.asyncio

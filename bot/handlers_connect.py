@@ -236,7 +236,11 @@ async def _start_settings(
     await message.answer(
         menu_ui.wizard_text(
             channel_label,
-            "<b>Рубрики.</b> Выбери темы (можно несколько):",
+            "<b>Рубрики.</b> Выбери темы (можно несколько).\n"
+            + menu_ui.format_hint(
+                "Можно не выбирать ни одной: канал будет получать только "
+                "события активных кастомных тем."
+            ),
         ),
         reply_markup=topics_keyboard(
             selected_codes=set(selected_codes),

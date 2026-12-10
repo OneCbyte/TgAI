@@ -450,7 +450,7 @@ def content_style_text(ctx: dict) -> str:
     return (
         "🎨 <b>Контент и стиль</b>\n"
         f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
-        f"{format_bullet('Рубрики', f'{len(topics)}: {topics_label(ctx)}')}\n"
+        f"{format_bullet('Рубрики', f'{len(topics)} | {topics_label(ctx)}')}\n"
         f"{format_bullet('Длина', post_length_label(settings))}\n"
         f"{format_bullet('Структура', style)}\n"
         f"{format_bullet('Персона', persona)}\n"

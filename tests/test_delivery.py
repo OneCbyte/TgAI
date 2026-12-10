@@ -160,6 +160,112 @@ async def test_custom_topic_only_event_is_delivered(
 
 
 @pytest.mark.asyncio
+async def test_custom_topic_only_event_is_delivered_without_broad_topics(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=970012,
+            tg_channel_id=-100970000012,
+        )
+        topic_id = await repos.create_custom_topic(
+            session,
+            channel_id=channel.id,
+            created_by_client_id=channel.created_by_client_id,
+            name="Ставка",
+            description="События о ключевой ставке",
+            scope_mode="all",
+            include_keywords=["ставка"],
+            strictness="norm",
+            status="active",
+        )
+        group = await make_grouped_news(
+            session,
+            title="ЦБ повысил ключевую ставку",
+        )
+        await _attach_source(
+            session,
+            group.id,
+            await _lenta_id(session),
+            title="Lenta.ru",
+            url="https://example.test/custom-only",
+            position=0,
+        )
+        await repos.upsert_grouped_news_custom_topics(
+            session,
+            [
+                {
+                    "grouped_news_id": group.id,
+                    "custom_topic_id": topic_id,
+                    "relevance": "exact",
+                    "confidence": "high",
+                    "reason": "Совпадение",
+                    "matcher": "llm",
+                    "topic_version": 1,
+                    "matcher_version": "llm_v1",
+                    "decided_at": None,
+                }
+            ],
+        )
+        await session.commit()
+        channel_id = channel.id
+        group_id = group.id
+
+    async with session_factory() as session:
+        assert await repos.get_channel_topic_codes(session, channel_id) == []
+        picked = await repos.pick_fresh_grouped_news(session, channel_id)
+        waiting = await repos.count_fresh_grouped_news_for_channel(
+            session,
+            channel_id,
+        )
+
+    assert picked is not None
+    assert picked.id == group_id
+    assert waiting == 1
+
+
+@pytest.mark.asyncio
+async def test_channel_without_topics_or_custom_topics_gets_nothing(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=970013,
+            tg_channel_id=-100970000013,
+        )
+        group = await make_grouped_news(
+            session,
+            title="Обычная новость без темы канала",
+        )
+        await _attach_source(
+            session,
+            group.id,
+            await _lenta_id(session),
+            title="Lenta.ru",
+            url="https://example.test/no-topics",
+            position=0,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    async with session_factory() as session:
+        picked = await repos.pick_fresh_grouped_news(session, channel_id)
+        waiting = await repos.count_fresh_grouped_news_for_channel(
+            session,
+            channel_id,
+        )
+
+    assert picked is None
+    assert waiting == 0
+
+
+@pytest.mark.asyncio
 async def test_generation_projects_sources_title_and_links(
     session_factory,
     make_channel,

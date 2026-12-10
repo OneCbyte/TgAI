@@ -62,7 +62,11 @@ def _topics_menu(
 ):
     text = menu_ui.wizard_text(
         label,
-        "<b>Рубрики.</b> Выбери темы (можно несколько):",
+        "<b>Рубрики.</b> Выбери темы (можно несколько).\n"
+        + menu_ui.format_hint(
+            "Можно не выбирать ни одной: канал будет получать только "
+            "события активных кастомных тем."
+        ),
     )
     if post_counts:
         summary = ", ".join(
@@ -432,13 +436,7 @@ async def finish_topic_selection(
 ) -> None:
     data = await state.get_data()
     selected = set(data.get("topics", []))
-    label = data.get("channel_label", "текущий канал")
-    if not selected:
-        await callback.answer(
-            f"Канал «{label}»: выбери хотя бы одну тему",
-            show_alert=True,
-        )
-        return
+    has_custom_topics = True
 
     async with session_factory() as session:
         channel, error = await _channel_from_state(
@@ -463,6 +461,13 @@ async def finish_topic_selection(
                 status="scheduled",
                 next_run_at=utcnow(),
             )
+            if not selected:
+                has_custom_topics = bool(
+                    await repos.list_active_custom_topics(
+                        session,
+                        channel.id,
+                    )
+                )
             await session.commit()
         except (repos.TopicSelectionError, ValueError) as exc:
             await session.rollback()
@@ -474,7 +479,14 @@ async def finish_topic_selection(
 
     await state.clear()
     await _edit_settings_page(callback, state, 1)
-    await callback.answer("Рубрики сохранены")
+    if not selected and not has_custom_topics:
+        await callback.answer(
+            "Рубрики сохранены. Канал не будет получать посты: "
+            "нет ни рубрик, ни активных кастомных тем.",
+            show_alert=True,
+        )
+    else:
+        await callback.answer("Рубрики сохранены")
 
 
 @router.callback_query(F.data == SCHEDULE_BACK)
