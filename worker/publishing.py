@@ -11,10 +11,12 @@ from aiogram.exceptions import (
 
 from aiogram.types import InputMediaPhoto, LinkPreviewOptions
 
+from bot.previews import fanout_draft_preview
 from bot.render import render_post_html, utf16_len
 from db import models as m
 from db import repos
 from db.session import utcnow
+from text.links import contains_bare_url
 
 
 logger = logging.getLogger(__name__)
@@ -225,6 +227,53 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             return
         if channel.status != "active":
             logger.info("канал %s неактивен", channel.id)
+            return
+
+        generation_meta = (
+            dict(draft.generation_meta)
+            if isinstance(draft.generation_meta, dict)
+            else {}
+        )
+        if (
+            generation_meta.get("auto_approved")
+            and contains_bare_url(draft.text)
+        ):
+            generation_meta["auto_approved"] = False
+            reset = await repos.reset_draft_for_review(
+                session,
+                draft_id,
+                generation_meta=generation_meta,
+            )
+            await session.commit()
+            if not reset:
+                logger.info(
+                    "черновик %s уже обработан, авто-публикация с ссылкой отменена",
+                    draft_id,
+                )
+                return
+            logger.warning(
+                "авто-публикация draft=%s остановлена: в тексте голая ссылка; "
+                "черновик переведён в ручное согласование",
+                draft_id,
+            )
+            channel_title = (
+                channel.title or channel.username or str(channel.id)
+            )
+            try:
+                await fanout_draft_preview(
+                    ctx["bot"],
+                    session,
+                    draft_id,
+                    draft.text,
+                    draft.version,
+                    channel_title,
+                )
+                await session.commit()
+            except Exception:
+                logger.exception(
+                    "не удалось отправить превью ручного согласования draft=%s",
+                    draft_id,
+                )
             return
 
         publication = await repos.get_publication_by_draft(session, draft_id)

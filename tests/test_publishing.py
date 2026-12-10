@@ -3,10 +3,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from db import models as m
 from db import repos
+from worker import publishing
 from worker.publishing import _send_post, publish_draft
 
 
@@ -200,6 +201,52 @@ async def test_publish_long_image_draft_sends_text_then_photo(
     ) > 1024
     mock_bot.send_photo.assert_awaited()
     assert mock_bot.send_photo.await_args.kwargs["caption"] is None
+
+
+@pytest.mark.asyncio
+async def test_publish_auto_with_bare_url_goes_to_review(
+    session_factory,
+    make_channel,
+    make_draft,
+    mock_bot,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=830008,
+            tg_channel_id=-100830000008,
+            mode="auto",
+        )
+        draft = await make_draft(
+            session,
+            channel.id,
+            status="approved",
+            source="generated",
+            text="Подробности: example.com/news",
+        )
+        draft.generation_meta = {"auto_approved": True}
+        await session.commit()
+        draft_id = draft.id
+
+    preview = AsyncMock(return_value=None)
+    monkeypatch.setattr(publishing, "fanout_draft_preview", preview)
+
+    await publish_draft(_ctx(session_factory, mock_bot), draft_id)
+
+    mock_bot.send_message.assert_not_awaited()
+    preview.assert_awaited_once()
+    async with session_factory() as session:
+        draft = await repos.get_draft(session, draft_id)
+        publication_count = await session.scalar(
+            select(func.count(m.Publication.id)).where(
+                m.Publication.draft_id == draft_id
+            )
+        )
+    assert draft is not None
+    assert draft.status == "pending"
+    assert draft.generation_meta["auto_approved"] is False
+    assert publication_count == 0
 
 
 @pytest.mark.asyncio

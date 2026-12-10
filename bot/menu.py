@@ -207,6 +207,63 @@ def _next_run_block(ctx: dict) -> str:
     )
 
 
+def _format_number(value: int) -> str:
+    return f"{int(value):,}".replace(",", " ")
+
+
+def metrics_block(
+    metrics: dict,
+    timezone_name: str | None = None,
+    days: int = 7,
+) -> str:
+    topic_posts = metrics.get("topic_posts") or []
+    if topic_posts:
+        topics = ", ".join(
+            f"{html.escape(str(item['name']))} — {item['count']}"
+            for item in topic_posts[:3]
+        )
+    else:
+        topics = "нет публикаций"
+
+    approved = int(metrics.get("approved") or 0)
+    rejected = int(metrics.get("rejected") or 0)
+    events = int(metrics.get("events") or 0)
+    unmatched = int(metrics.get("unmatched") or 0)
+    avg_sources = float(metrics.get("avg_sources") or 0.0)
+    share = float(metrics.get("multi_source_share") or 0.0)
+    quality = f"событий {events}"
+    if events:
+        quality += (
+            f" · {avg_sources:.1f} ист./событие"
+            f" · ≥2 источников {round(share * 100)}%"
+            f" · без темы {unmatched}"
+        )
+    else:
+        quality += f" · без темы {unmatched}"
+
+    tokens = int(metrics.get("llm_tokens") or 0)
+    calls = int(metrics.get("llm_calls") or 0)
+    usage = (
+        f"{_format_number(tokens)} токенов · {calls} вызовов"
+        if calls
+        else "нет данных"
+    )
+    last_match = format_local_dt(
+        metrics.get("last_match_at"),
+        timezone_name,
+        empty="—",
+    )
+    return (
+        f"\n\n<blockquote>📈 <b>Метрики за {days} дней</b>\n"
+        f"{format_bullet('Темы', topics)}\n"
+        f"{format_bullet('Решения', f'✅ {approved} · ❌ {rejected}')}\n"
+        f"{format_bullet('События', quality)}\n"
+        f"{format_bullet('LLM', usage)}\n"
+        f"{format_bullet('Последнее совпадение', last_match)}"
+        "</blockquote>"
+    )
+
+
 def _prompt_titles(ctx: dict) -> tuple[str, str, str]:
     selection = ctx.get("prompt_selection") or {}
 
@@ -257,6 +314,8 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
             "timezone": timezone_name,
         }
 
+    channel_timezone = channel.timezone or timezone_name
+
     membership = await repos.get_membership(session, client_id, channel.id)
     settings = await repos.get_channel_settings(session, channel.id)
     selection = await repos.get_channel_prompt_selection(
@@ -284,7 +343,7 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
         ),
         "waiting": diagnostics["waiting"],
         "next_run_at": job.next_run_at if job is not None else None,
-        "timezone": timezone_name,
+        "timezone": channel_timezone,
     }
 
 

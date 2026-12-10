@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from contracts.clusters import group_fingerprint
 from db import repos
 from gen.generate import load_prompt
+from llm.usage import usage_scope
 from split.broad_topics import collect_inherited_topic_ids
 from split.candidates import select_group_candidates
 from split.dev import DevSplit
@@ -212,11 +213,12 @@ class GroupingSplitter(DevSplit):
             for group in candidates
         ]
         messages = self._build_messages(items, existing_payload)
-        raw = await self.llm_client.chat(
-            messages,
-            json_mode=True,
-            timeout=60,
-        )
+        with usage_scope(purpose="grouping"):
+            raw = await self.llm_client.chat(
+                messages,
+                json_mode=True,
+                timeout=60,
+            )
         groups = validate_group_response(
             raw,
             item_ids={item["news_item_id"] for item in items},

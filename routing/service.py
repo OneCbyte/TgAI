@@ -10,6 +10,7 @@ from db import repos
 from db.repos_core import ROUTING_CANDIDATE_LIMIT
 from db.session import utcnow
 from gen.generate import load_prompt
+from llm.usage import usage_scope
 from redis_keys import routing_lock
 from redis_lock import redis_lock
 from routing.matcher import select_candidates, source_texts
@@ -237,11 +238,12 @@ async def route_channel_topics(
         snippets_by_event,
         sorted(candidate_pairs),
     )
-    raw = await llm_client.chat(
-        messages,
-        json_mode=True,
-        timeout=60,
-    )
+    with usage_scope(purpose="routing"):
+        raw = await llm_client.chat(
+            messages,
+            json_mode=True,
+            timeout=60,
+        )
     matches = parse_routing_response(raw, candidate_pairs)
     passed = filter_by_strictness(matches, topics_by_id)
 

@@ -28,12 +28,14 @@ from bot.menu import (
     cabinet_keyboard,
     channel_keyboard,
     format_local_dt,
+    load_menu_context,
     main_menu_keyboard,
     main_menu_text,
     settings_keyboard,
     settings_text,
     status_keyboard,
 )
+from db import models as m
 from db import repos
 
 
@@ -278,6 +280,86 @@ def test_main_menu_buttons_use_two_columns():
     status = _callbacks(status_keyboard())
     assert MENU_CHANNEL_STATUS in status
     assert MENU_CHANNEL in status
+
+
+@pytest.mark.asyncio
+async def test_load_menu_context_uses_channel_timezone(
+    session_factory,
+    make_channel,
+):
+    tg_user_id = 995008
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100995000008,
+        )
+        client = await session.get(m.Client, channel.created_by_client_id)
+        assert client is not None
+        client.timezone = "Asia/Tokyo"
+        channel.timezone = "Europe/Berlin"
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await session.commit()
+
+    user = SimpleNamespace(
+        id=tg_user_id,
+        username="tester",
+        first_name="Tester",
+    )
+    async with session_factory() as session:
+        context = await load_menu_context(session, user, tg_user_id)
+        await session.commit()
+
+    assert context["timezone"] == "Europe/Berlin"
+
+
+@pytest.mark.asyncio
+async def test_status_uses_channel_timezone_and_shows_metrics(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 995009
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100995000009,
+        )
+        client = await session.get(m.Client, channel.created_by_client_id)
+        assert client is not None
+        client.timezone = "Asia/Tokyo"
+        channel.timezone = "Europe/Berlin"
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await repos.set_job_status(
+            session,
+            channel.id,
+            status="scheduled",
+            next_run_at=datetime(2026, 12, 10, 10, 0),
+        )
+        await session.commit()
+
+    monkeypatch.setattr(
+        handlers_connect,
+        "session_factory",
+        session_factory,
+    )
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(
+            id=tg_user_id,
+            username="tester",
+            first_name="Tester",
+        ),
+        chat=SimpleNamespace(id=tg_user_id),
+        answer=AsyncMock(),
+    )
+
+    await handlers_connect.cmd_status(message)
+
+    text = message.answer.await_args.args[0]
+    assert "10.12 в 11:00 (UTC+01:00)" in text
+    assert "Метрики за 7 дней" in text
+    assert "Ожидает генерации" in text
 
 
 @pytest.mark.asyncio

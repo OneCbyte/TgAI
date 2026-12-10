@@ -6,7 +6,7 @@ flowchart LR
   subgraph ns["NewsShifter — Python 3.11"]
     bot["TG-бот · aiogram 3<br/>Long polling, FSM, роли, меню,<br/>настройки, prompts, ручной пост,<br/>согласование и ручная стилизация"]
     worker["Worker · ARQ<br/>Сбор, группировка, генерация,<br/>публикация, TTL cleanup,<br/>stale recovery"]
-    mysql[("MySQL 8.0 · InnoDB<br/>23 таблицы<br/>Каналы, пользователи, настройки,<br/>новости, группы, drafts, публикации")]
+    mysql[("MySQL 8.0 · InnoDB<br/>28 таблиц<br/>Каналы, пользователи, настройки,<br/>новости, группы, drafts, публикации, llm_usage")]
     redis[("Redis 7<br/>ARQ queue + FSM + locks<br/>polling, topic, channel")]
     cli["CLI / эксплуатация<br/>notify.py, Alembic, seeds, smoke"]
   end

@@ -4,6 +4,7 @@ import logging
 import aiohttp
 
 from config import settings
+from llm.usage import record_usage
 
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ class DeepSeekClient:
         for attempt in range(MAX_ATTEMPTS):
             try:
                 data = await self._request(payload, timeout or self.timeout)
+                await record_usage(self.model, data.get("usage"))
                 choices = data.get("choices") or []
                 if not choices:
                     raise DeepSeekError("DeepSeek response has no choices")

@@ -87,6 +87,13 @@ async def upsert_client(
     return client_id
 
 
+def resolve_timezone_name(
+    channel_timezone: str | None,
+    client_timezone: str | None,
+) -> str:
+    return channel_timezone or client_timezone or "Europe/Moscow"
+
+
 async def get_client_timezone(
     session: AsyncSession,
     client_id: int,

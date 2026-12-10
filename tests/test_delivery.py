@@ -149,9 +149,14 @@ async def test_custom_topic_only_event_is_delivered(
 
     async with session_factory() as session:
         picked = await repos.pick_fresh_grouped_news(session, channel_id)
+        waiting = await repos.count_fresh_grouped_news_for_channel(
+            session,
+            channel_id,
+        )
 
     assert picked is not None
     assert picked.id == group_id
+    assert waiting == 1
 
 
 @pytest.mark.asyncio

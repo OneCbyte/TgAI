@@ -419,6 +419,55 @@ async def test_channel_generation_diagnostics(
 
 
 @pytest.mark.asyncio
+async def test_channel_timezone_prefers_channel_and_falls_back_to_client(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810105,
+            tg_channel_id=-100810000105,
+        )
+        client = await session.get(m.Client, channel.created_by_client_id)
+        assert client is not None
+        client.timezone = "Asia/Tokyo"
+        channel.timezone = "Europe/Berlin"
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        topic = await repos.get_topic_by_code(session, "russia")
+        assert topic is not None
+        topic_id = topic.id
+        channel_id = channel.id
+        await session.commit()
+
+    async with session_factory() as session:
+        info = await repos.get_channel_generation_info(session, channel_id)
+        due = await repos.get_channels_due_for_generation(session)
+        active = await repos.get_active_topic_channels(
+            session,
+            [topic_id],
+        )
+
+    assert info is not None
+    assert info["timezone"] == "Europe/Berlin"
+    assert due[0]["timezone"] == "Europe/Berlin"
+    assert active[topic_id][0]["timezone"] == "Europe/Berlin"
+
+    async with session_factory() as session:
+        channel = await session.get(m.Channel, channel_id)
+        assert channel is not None
+        channel.timezone = None
+        await session.commit()
+
+    async with session_factory() as session:
+        info = await repos.get_channel_generation_info(session, channel_id)
+    assert info is not None
+    assert info["timezone"] == "Asia/Tokyo"
+
+
+
+@pytest.mark.asyncio
 async def test_has_active_topic_channels_respects_sleep(
     session_factory, make_channel
 ):

@@ -10,8 +10,8 @@ System_Ext(tg, "Telegram Bot API", "Updates, сообщения, превью, �
 Container_Boundary(boundary, "NewsShifter") {
   Container(bot, "TG-бот", "Python 3.11, aiogram 3", "Long polling, меню и FSM,\nканалы, роли, настройки,\nпромпты, ручные посты,\nсогласование и стилизация")
   Container(worker, "Worker", "Python, ARQ", "Cron-задачи: сбор, группировка,\nгенерация, публикация,\nTTL-очистка, stale-публикации")
-  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "23 таблицы: пользователи,\nканалы, новости, группы,\nчерновики, публикации,\nуведомления и настройки")
-  ContainerDb(redis, "Redis 7", "ARQ + FSM + locks", "Очередь ARQ, состояния FSM,\nlock:bot:polling,\nlock:topic:{code},\nlock:channel:{id}")
+  ContainerDb(mysql, "MySQL 8.0", "InnoDB, utf8mb4", "28 таблиц: пользователи,\nканалы, новости, группы,\nчерновики, публикации,\nуведомления, метрики и настройки")
+  ContainerDb(redis, "Redis 7", "ARQ + FSM + locks", "Очередь ARQ, состояния FSM,\nlock:bot:polling,\nlock:source:{id},\nlock:routing,\nlock:channel:{id}")
 }
 
 Rel(owner, tg, "Команды и согласование", "чат Telegram")
@@ -20,7 +20,7 @@ Rel(tg, bot, "Updates", "long polling")
 Rel(bot, tg, "Превью, уведомления,\ngetChat/getChatMember", "Bot API")
 Rel(bot, mysql, "Клиенты, каналы, роли,\nнастройки, промпты, черновики", "SQL")
 Rel(bot, redis, "FSM, ARQ-задачи,\npolling lock", "RESP")
-Rel(worker, redis, "ARQ consume, topic/channel locks", "RESP")
+Rel(worker, redis, "ARQ consume, source/routing/channel locks", "RESP")
 Rel(worker, mysql, "Новости, группы, черновики,\nпубликации, TTL", "SQL")
 Rel(worker, tg, "Посты, превью,\nуведомления", "Bot API")
 

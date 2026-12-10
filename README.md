@@ -26,7 +26,7 @@ worker/ ── Redis (ARQ / locks) ──> Telegram Bot API
 - Dev-режим: `docker-compose.yml` поднимает MySQL 8 и Redis 7; bot и worker запускаются из conda.
 - Containerized production stack: `docker-compose.prod.yml` поднимает bot, worker, MySQL и Redis. На текущем этапе его можно запускать на ПК; перенос на VPS отложен. Команды — в [`deploy_readme.md`](deploy_readme.md).
 - MySQL хранит клиентов, каналы, настройки, темы, источники, сырые новости, сгруппированные новости, источники групп, черновики, публикации и задания.
-- Redis используется ARQ (очередь задач), aiogram FSM, topic/channel locks и отдельный polling lock. Реестр прикладных ключей — `redis_keys.py` и `docs/REDIS_KEYS.md`.
+- Redis используется ARQ (очередь задач), aiogram FSM, channel/source/routing locks и отдельный polling lock. Реестр прикладных ключей — `redis_keys.py` и `docs/REDIS_KEYS.md`.
 - `contracts/` содержит общие модели данных и протоколы для бота, парсеров, Split и LLM.
 
 ### Модель новостей
@@ -59,6 +59,7 @@ publications            — результат публикации
 - `/connect`: подключение публичного канала. Сначала добавьте бота администратором с правом публикации, затем отправьте username (`@name`) или публичную ссылку `t.me`; после проверки настраиваются темы, интервалы, режим и тихие часы.
 - `/list`: показывает каналы, роли и активный канал; кнопка переключает `active_channel_id` пользователя. Повторное нажатие на уже активный канал показывает уведомление, что канал уже добавлен и выбран. Команды `/settings`, `/length`, `/style`, `/emotions`, `/status`, `/new_post`, `/notifications`, `/invite`, `/members` и `/kick` работают с выбранным активным каналом.
 - Владелец (`owner`) управляет настройками и участниками; администратор (`admin`) получает доступ к согласованию и созданию постов. Владелец приглашает администраторов одноразовой ссылкой через `/invite`; приглашённый активирует её через `/start`.
+- `/status` показывает очередь генерации по видимым каналу событиям (без сырого глобального пула), следующую генерацию в таймзоне канала и компактные метрики за 7 дней: публикации по темам, решения, источники на событие, события без темы и расход LLM.
 - Ручной режим рассылает участникам с включённым персональным флагом согласования превью с кнопками Approve/Reject/Edit. У ручных черновиков есть кнопка «Подогнать под стилизацию (ИИ)»: генератор вызывается на in-memory группе и источнике без создания `grouped_news`, исходный текст сохраняется в `generation_meta.original_text`, а повторная стилизация идёт от оригинала. Кнопка «Вернуть исходный текст» восстанавливает оригинал. Стилизация всегда использует DeepSeek, требует `DEEPSEEK_API_KEY` и не подменяется `MockLLMClient`. После одобрения пост публикуется, а превью удаляется из чатов; после отклонения превью тоже удаляется. В авто-режиме публикация ставится в очередь после генерации.
 - `/notifications` показывает и переключает личные уведомления о согласованиях и публикациях. Настройки хранятся отдельно для каждого участника канала.
 - `/length`, `/style`, `/persona`, `/emotions` задают контент на канал: лимит длины, оформление, стиль речи и эмоциональный тон. Для стиля/персоны/эмоций используются блоки `prompt_blocks`: системные пресеты (в `/style` — новостной, выжимка и смешанный; в `/persona` — корреспондент, зек, ребёнок, первобытный и Жириновский; в `/emotions` — агрессивный, пессимистичный, оптимистичный, нейтральный и без эмоций) и кастомные блоки канала. Название своей персоны ограничено 32 символами. Если выбран кастомный блок, его текст показывается цитатой в ответе; есть кнопки создания, удаления и предпросмотра всех кастомных промптов канала (без base prompt и системных пресетов).
@@ -69,7 +70,7 @@ publications            — результат публикации
 - `worker/publishing.py`: отправка одобренных постов, ретраи 429/5xx с backoff, кэш `image_cache` (URL → `tg_file_id`), восстановление зависших `sending` (`recover_stale_publications`, порог 15 минут). `notification_log` пишет `published`, `rights_lost`, `channel_deleted`, `reactivated`, `publish_stale`.
 - Лимит ожидающих черновиков общий для всего канала (по умолчанию 50): черновики всех авторов и администраторов учитываются в одном `channel_settings.drafts_limit`.
 - Черновики очищаются автоматически: `published` — через час после публикации, остальные — через 3 часа от создания. Если pending больше `drafts_limit`, самые старые pending удаляются до лимита. Вместе с черновиком удаляются его `publications` со статусом не `sending`; Telegram-превью удаляются перед этим.
-- `worker/main.py`: ARQ-воркер. Collector запускается каждые 30 секунд, генератор — со сдвигом на 15 секунд относительно collector, TTL-очистка — раз в час, очистка черновиков — каждые 15 минут, восстановление зависших публикаций — раз в 5 минут. `cleanup_ttl` также удаляет `notification_log` старше 5 дней и `image_cache` старше 7 дней. Интервал генерации — от 2 минут до 24 часов; интервал сбора задаётся на источнике (`sources.poll_interval_sec`). На канал действует Redis-lock генерации, на источник — `lock:source`; тихие часы учитываются по `clients.timezone`. В manual-режиме генератор создаёт до `generate_batch_size` черновиков за цикл (по умолчанию 5), в auto — всегда один. Worker также исполняет задачи публикации и приоритетной генерации `generate_now` (кнопка «⚡ Сгенерировать сейчас» в главном меню).
+- `worker/main.py`: ARQ-воркер. Collector запускается каждые 30 секунд, генератор — со сдвигом на 15 секунд относительно collector, TTL-очистка — раз в час, очистка черновиков — каждые 15 минут, восстановление зависших публикаций — раз в 5 минут. `cleanup_ttl` также удаляет `notification_log` старше 5 дней и `image_cache` старше 7 дней. Интервал генерации — от 2 минут до 24 часов; интервал сбора задаётся на источнике (`sources.poll_interval_sec`). На канал действует Redis-lock генерации, на источник — `lock:source`; тихие часы и время следующей генерации считаются по `channels.timezone` с fallback на `clients.timezone`. В manual-режиме генератор создаёт до `generate_batch_size` черновиков за цикл (по умолчанию 5), в auto — всегда один. Worker также исполняет задачи публикации и приоритетной генерации `generate_now` (кнопка «⚡ Сгенерировать сейчас» в главном меню).
 
 ### Новости и топики
 
@@ -97,7 +98,7 @@ publications            — результат публикации
 ### Схема БД
 
 - `db/models.py`, `db/repos*.py`: SQLAlchemy-модели текущей схемы; единая Mermaid ERD — `uml_diagrams/mermaid/erd.mmd`.
-- Ключевые таблицы: `news_items`, `news_seen`, `grouped_news`, `grouped_news_sources`, `event_history`, `consumption_journal`, `custom_topics`, `grouped_news_topics`, `drafts`, `publications`.
+- Ключевые таблицы: `news_items`, `news_seen`, `grouped_news`, `grouped_news_sources`, `event_history`, `consumption_journal`, `custom_topics`, `grouped_news_topics`, `drafts`, `publications`, `llm_usage`.
 - `grouped_news` содержит `title`, `fingerprint`, `status`, TTL 12 часов.
 - `grouped_news_sources` содержит копии `title`/`body`/`url`/`image_urls` источников.
 - `news_seen` хранит дедупликацию 72 часа, `consumption_journal` — какие каналы уже получили событие (retention 30 дней).
@@ -108,7 +109,7 @@ publications            — результат публикации
 - `notification_log` удаляется через 5 дней, `image_cache` — через 7 дней.
 - `channel_settings` содержит `sleep_enabled`, `show_source_links`, `generate_interval_sec` (120–86400 секунд), `generate_batch_size` и выбранные `style_block_id`/`persona_block_id`/`emotion_block_id`.
 - `prompt_blocks` хранит системные и кастомные блоки промпта; `drafts.source_links` — JSON-снимок ссылок, `drafts.generation_meta` — коды/версии блоков, модель, `max_chars` и `original_text` ручной стилизации.
-- Текущая голова Alembic: `c9d0e1f2a3b4`.
+- Текущая голова Alembic: `d2e3f4a5b6c7`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
 ### Надёжность и сервисные события
@@ -151,7 +152,7 @@ publications            — результат публикации
 | `docs/` | Реестр Redis-ключей и правила контрактов. |
 | `uml_diagrams/` | PlantUML-исходники, Mermaid-сводки C4/ERD/sequence и таблица технического стека. |
 
-`db/models.py` описывает 23 актуальные таблицы. Mermaid ERD объединена в `uml_diagrams/mermaid/erd.mmd`; C4-обзор и общая sequence-схема — `uml_diagrams/mermaid/c4.mmd` и `sequence.mmd`. Реестр тестовых/legacy заглушек — `STUBS.md`.
+`db/models.py` описывает актуальные таблицы. Mermaid ERD объединена в `uml_diagrams/mermaid/erd.mmd`; C4-обзор и общая sequence-схема — `uml_diagrams/mermaid/c4.mmd` и `sequence.mmd`. Реестр тестовых/legacy заглушек — `STUBS.md`.
 
 ## Требования
 
@@ -264,7 +265,7 @@ arq worker.main.WorkerSettings
 - `/style` — оформление: системные блоки, свой блок или предпросмотр своих промптов.
 - `/persona` — стиль речи: системные блоки, свой блок или предпросмотр своих промптов.
 - `/emotions` — эмоциональный тон: системные блоки, свой блок или предпросмотр своих промптов.
-- `/status` — состояние канала, выбранные блоки, размер очереди на генерацию, следующий запуск и время последнего сбора/группировки. Время показывается в часовом поясе клиента (`clients.timezone`).
+- `/status` — состояние канала, выбранные блоки, размер очереди на генерацию, следующий запуск, время последнего сбора/группировки и метрики за 7 дней. Время показывается в часовом поясе канала (`channels.timezone`) с fallback на часовой пояс клиента (`clients.timezone`).
 - `/new_post` — создать ручной черновик для активного канала.
 - `/notifications` — включить/выключить свои уведомления.
 - `/invite` — создать ссылку для приглашения администратора (владелец).
@@ -332,7 +333,7 @@ python -m pytest tests -q
 - Руководство пользователя — [`user_readme.md`](user_readme.md).
 - Локальный dev-запуск и production Compose — [`deploy_readme.md`](deploy_readme.md).
 - Следующие задачи — [`TASKS.md`](TASKS.md).
-- Mermaid-сводки — [`uml_diagrams/mermaid/README.md`](uml_diagrams/mermaid/README.md): одна C4, одна ERD всех 23 таблиц и одна высокоуровневая sequence-схема.
+- Mermaid-сводки — [`uml_diagrams/mermaid/README.md`](uml_diagrams/mermaid/README.md): одна C4, одна ERD всех таблиц и одна высокоуровневая sequence-схема.
 - PlantUML-исходники и технический стек — [`uml_diagrams/README.md`](uml_diagrams/README.md).
 - Контракты — `contracts/`, правила — `docs/CONTRACTS.md`.
 - Контракт группировщика — `docs/SPLITTER_CONTRACT.md`, примеры — `docs/examples/grouping/`.

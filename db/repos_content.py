@@ -21,6 +21,7 @@ from db.repos_core import (
     NOTIFICATION_LOG_TTL_DAYS,
     TTL_CLEANUP_BATCH,
     _owner_member_rank_subquery,
+    resolve_timezone_name,
 )
 from db.session import utcnow
 
@@ -839,7 +840,8 @@ async def get_active_topic_channels(
             m.ChannelSetting.quiet_enabled,
             m.ChannelSetting.quiet_from,
             m.ChannelSetting.quiet_to,
-            m.Client.timezone,
+            m.Channel.timezone.label("channel_timezone"),
+            m.Client.timezone.label("client_timezone"),
         )
         .join(m.Channel, m.Channel.id == m.ChannelTopic.channel_id)
         .outerjoin(
@@ -863,7 +865,10 @@ async def get_active_topic_channels(
                 "quiet_enabled": int(row.quiet_enabled or 0),
                 "quiet_from": row.quiet_from,
                 "quiet_to": row.quiet_to,
-                "timezone": row.timezone,
+                "timezone": resolve_timezone_name(
+                    row.channel_timezone,
+                    row.client_timezone,
+                ),
             }
         )
     return result

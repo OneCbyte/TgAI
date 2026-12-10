@@ -69,6 +69,7 @@ async def reset_test_database(session_factory):
             m.SourceTopicRubric,
             m.ImageCache,
             m.NotificationLog,
+            m.LlmUsage,
             m.ConsumptionJournal,
             m.DraftPreview,
             m.Publication,

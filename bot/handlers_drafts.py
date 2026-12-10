@@ -17,6 +17,7 @@ from bot.ui import callback_int
 from config import settings
 from db import repos
 from gen.generate import generate_post_from_group, resolve_max_chars
+from llm.usage import usage_scope
 
 
 logger = logging.getLogger(__name__)
@@ -368,14 +369,18 @@ async def stylize_draft(callback: types.CallbackQuery, bot: Bot) -> None:
     await callback.answer("🎨 Стилизую…")
     try:
         llm_client = _make_llm_client()
-        styled_text = await generate_post_from_group(
-            group,
-            sources,
-            topic_name="",
-            llm_client=llm_client,
-            prompt_id="stylize_v1",
-            **params,
-        )
+        with usage_scope(
+            channel_id=channel_id,
+            purpose="manual_stylize",
+        ):
+            styled_text = await generate_post_from_group(
+                group,
+                sources,
+                topic_name="",
+                llm_client=llm_client,
+                prompt_id="stylize_v1",
+                **params,
+            )
     except Exception:
         logger.exception(
             "manual stylize failed draft=%s channel=%s",

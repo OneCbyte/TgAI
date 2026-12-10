@@ -30,6 +30,7 @@ EXPECTED_TABLES = {
     "draft_previews",
     "publications",
     "notification_log",
+    "llm_usage",
 }
 
 
@@ -281,6 +282,40 @@ async def test_consumption_journal_columns(engine):
     assert columns["kind"] == "enum"
     assert columns["consumed_at"] == "datetime"
     assert fk_to_grouped == 0
+
+
+@pytest.mark.asyncio
+async def test_llm_usage_columns(engine):
+    async with engine.connect() as conn:
+        columns = {
+            row[0]: row[1]
+            for row in (
+                await conn.execute(
+                    text(
+                        "SELECT COLUMN_NAME, DATA_TYPE "
+                        "FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = 'llm_usage'"
+                    )
+                )
+            ).all()
+        }
+        fk_to_channel = await conn.scalar(
+            text(
+                "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'llm_usage' "
+                "AND COLUMN_NAME = 'channel_id' "
+                "AND REFERENCED_TABLE_NAME = 'channels'"
+            )
+        )
+
+    assert columns["purpose"] == "varchar"
+    assert columns["prompt_tokens"] == "int"
+    assert columns["completion_tokens"] == "int"
+    assert columns["total_tokens"] == "int"
+    assert columns["created_at"] == "datetime"
+    assert fk_to_channel == 1
 
 
 @pytest.mark.asyncio

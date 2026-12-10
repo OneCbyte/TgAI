@@ -33,6 +33,13 @@ async def on_startup(ctx: dict) -> None:
     ctx["engine"] = engine
     ctx["session_factory"] = make_session_factory(engine)
 
+    from llm.usage import (
+        build_db_usage_recorder,
+        set_usage_recorder,
+    )
+
+    set_usage_recorder(build_db_usage_recorder(ctx["session_factory"]))
+
     from aiogram import Bot
     from aiogram.client.session.aiohttp import AiohttpSession
 

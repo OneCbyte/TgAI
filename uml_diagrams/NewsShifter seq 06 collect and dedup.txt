@@ -7,67 +7,53 @@ skinparam maxMessageSize 230
 participant "ARQ cron\nкаждые 30 сек" as ARQ
 participant "Worker" as W
 database "MySQL" as DB
-participant "Lenta.ru" as L
-participant "РБК" as R
+participant "Парсер источника" as P
 queue "Redis" as Redis
 
 ARQ -> W : tick_collector (секунды 0 и 30,\nrun_at_startup)
-W -> DB : get_ripe_topics()
+W -> DB : get_ripe_sources()
 note right
-  Берутся topic'и, у которых есть active-канал,
-  и с последнего сбора прошло не меньше
-  минимального collect_interval_sec среди каналов.
+  Берутся активные источники, у которых
+  с последнего сбора прошло не меньше
+  sources.poll_interval_sec.
 end note
-DB --> W : [topic_code, ...]
-alt созревших topic'ов нет
+DB --> W : [source_id, kind, ...]
+alt зрелых источников нет
   W -> W : выход
 end
 
-loop для каждого topic_code
-  W -> Redis : SET lock:topic:{code} NX EX 600
+loop для каждого source
+  W -> Redis : SET lock:source:{source_id} NX EX 600
   alt lock не получен
     W -> W : пропуск (сбор уже выполняется)
   else lock получен
-    W -> W : _collect_topic(topic_code)
-    W -> DB : resolve_topic_code + list_topic_sources()
-    note right : Алиасы: economy→economics,\ntech→science, security→forces.
-    loop каждый активный маппинг source/rubric
-      alt source_code = 'lenta'
-        W -> L : search/v2/process\n(rubric, до 3 страниц по 20)
-        L --> W : matches[] + тексты статей
-      else source_code = 'rbc'
-        W -> R : search/ajax\n(категории, до 5 страниц ленты, отбор до 20)
-        R --> W : items[] + тексты статей
-      else неизвестный source
-        W -> W : пропуск
-      end
-      W -> DB : upsert_news_item(item)
-      note right
-        Дедуп по (source_id, external_id, topic_id).
-        news_seen INSERT IGNORE:
-        первое появление → INSERT news_items (status='new',
-        expires_at = fetched_at + 72 ч);
-        повтор → обновить body/snippet/url/published_at
-        и last_seen_at, но не создавать дубль.
-      end note
-    end
-    W -> DB : has_active_topic_channels(topic_code);\nget_topic_last_grouped(topic_code)
-    alt нет active non-sleeping каналов\nИ последняя группировка < 1 часа
-      W -> DB : update_topic_last_collected()
-      W -> W : sleep throttle: группировку пропустить
-    else есть активные каналы или прошёл час
-      W -> W : split.cluster(topic_code)
-      note right : Детально — seq 07.
-    end
-    W -> DB : update_topic_last_collected()
-    W -> Redis : release lock (только свой token)
+    W -> W : split.collect(source_id)
+    W -> P : get_news(...)
+    P --> W : NewsItem[]
+    W -> DB : upsert_news_item(item)
+    note right
+      Дедуп по (source_id, external_id).
+      news_seen INSERT IGNORE на 72 часа:
+      первое появление → INSERT news_items
+      (status='new', expires_at = fetched_at + 72 ч);
+      повтор → обновить body/snippet/url/published_at,
+      но не создавать дубль.
+    end note
   end
+end
+
+W -> DB : grouping_is_due()
+alt триггер не сработал
+  W -> W : выход без группировки
+else 20 новых новостей или 10 минут ожидания
+  W -> W : split.cluster()
+  note right : Глобальная группировка, детально — seq 07.
 end
 
 note over W, DB
   Collector работает всегда, даже если все каналы рубрики спят.
   Тихие часы не останавливают сбор и группировку.
-  При ошибке парсера/БД топик логируется и повторяется
+  При ошибке парсера/БД источник логируется и повторяется
   в следующем цикле; частично записанных групп нет.
 end note
 

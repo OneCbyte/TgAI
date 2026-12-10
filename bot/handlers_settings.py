@@ -58,11 +58,21 @@ def _topics_menu(
     label: str,
     selected: set[str],
     topics: list,
+    post_counts: list[dict] | None = None,
 ):
     text = menu_ui.wizard_text(
         label,
         "<b>Рубрики.</b> Выбери темы (можно несколько):",
     )
+    if post_counts:
+        summary = ", ".join(
+            f"{html.escape(str(item['name']))} — {item['count']}"
+            for item in post_counts[:3]
+        )
+        text += (
+            "\n\n"
+            + menu_ui.format_hint(f"Опубликовано за неделю: {summary}")
+        )
     return text, topics_keyboard(
         selected,
         topics,
@@ -277,8 +287,17 @@ async def open_topics(
     )
     async with session_factory() as session:
         topics = await repos.get_active_topics(session)
+        post_counts = await repos.get_channel_topic_post_counts(
+            session,
+            channel.id,
+        )
         await session.commit()
-    text, keyboard = _topics_menu(label, set(selected), topics)
+    text, keyboard = _topics_menu(
+        label,
+        set(selected),
+        topics,
+        post_counts,
+    )
     await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
 
 

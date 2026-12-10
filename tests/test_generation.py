@@ -2,7 +2,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from unittest.mock import ANY, AsyncMock
 
 from bot.render import (
@@ -14,7 +14,11 @@ from bot.render import (
 )
 from db import models as m
 from db import repos
-from worker.generation import generate_for_channel, generate_now
+from worker.generation import (
+    generate_for_channel,
+    generate_now,
+    tick_generator,
+)
 
 
 async def _lenta_source_id(session) -> int:
@@ -226,6 +230,149 @@ async def test_generate_for_channel_auto_creates_approved_draft(
     ]
     assert draft.generation_meta["style"]["code"] == "news"
     assert draft.generation_meta["emotion"] is None
+
+
+@pytest.mark.asyncio
+async def test_generate_for_channel_auto_with_bare_url_goes_to_manual_review(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+    mock_bot,
+):
+    llm = AsyncMock()
+    llm.chat = AsyncMock(
+        return_value="Подробности: example.com/news",
+    )
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=820011,
+            tg_channel_id=-100820000011,
+            mode="auto",
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        group = await make_grouped_news(session, title="Group with link")
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=await _lenta_source_id(session),
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+            url="https://example.test/news",
+            published_at=None,
+            position=0,
+        )
+        await session.commit()
+        channel_id = channel.id
+        group_id = group.id
+
+    redis = AsyncMock()
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": redis,
+    }
+    info = {
+        "channel_id": channel_id,
+        "generate_interval_sec": 900,
+        "generate_batch_size": 5,
+        "drafts_limit": 10,
+        "mode": "auto",
+    }
+    await generate_for_channel(ctx, info)
+
+    redis.enqueue_job.assert_not_awaited()
+    mock_bot.send_message.assert_awaited()
+    async with session_factory() as session:
+        draft = await session.scalar(
+            select(m.Draft).where(m.Draft.channel_id == channel_id)
+        )
+        consumption = await session.scalar(
+            select(m.ConsumptionJournal).where(
+                m.ConsumptionJournal.channel_id == channel_id,
+                m.ConsumptionJournal.grouped_news_id == group_id,
+            )
+        )
+        assert draft is not None
+        assert draft.status == "pending"
+        assert not draft.generation_meta.get("auto_approved")
+        assert consumption is not None
+        assert consumption.kind == "draft"
+
+
+@pytest.mark.asyncio
+async def test_generate_for_channel_auto_empty_response_keeps_group_fresh(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+    mock_bot,
+):
+    llm = AsyncMock()
+    llm.chat = AsyncMock(return_value="   ")
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=820012,
+            tg_channel_id=-100820000012,
+            mode="auto",
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        group = await make_grouped_news(session, title="Empty response")
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=await _lenta_source_id(session),
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+            url="https://example.test/news",
+            published_at=None,
+            position=0,
+        )
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        await session.commit()
+        channel_id = channel.id
+        group_id = group.id
+
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": AsyncMock(),
+    }
+    await tick_generator(ctx)
+
+    async with session_factory() as session:
+        draft_count = await session.scalar(
+            select(func.count(m.Draft.id)).where(
+                m.Draft.channel_id == channel_id
+            )
+        )
+        consumption_count = await session.scalar(
+            select(func.count(m.ConsumptionJournal.id)).where(
+                m.ConsumptionJournal.channel_id == channel_id
+            )
+        )
+        group_status = await session.scalar(
+            select(m.GroupedNews.status).where(
+                m.GroupedNews.id == group_id
+            )
+        )
+        job = await session.scalar(
+            select(m.Job).where(m.Job.channel_id == channel_id)
+        )
+
+    assert draft_count == 0
+    assert consumption_count == 0
+    assert group_status == "fresh"
+    assert job is not None
+    assert job.consecutive_failures == 1
+    assert "empty" in (job.last_error or "").lower()
+
 
 
 @pytest.mark.asyncio

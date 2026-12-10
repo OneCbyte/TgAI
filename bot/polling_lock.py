@@ -3,6 +3,7 @@ import contextlib
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 
 from redis.asyncio import Redis
 
@@ -14,10 +15,23 @@ logger = logging.getLogger(__name__)
 POLLING_LOCK_KEY = "lock:bot:polling"
 POLLING_LOCK_TTL_SEC = 60
 POLLING_LOCK_RENEW_SEC = 20
+MAX_RENEW_ERRORS = 3
 
 
 class PollingLockError(RuntimeError):
     pass
+
+
+@dataclass
+class PollingLockHandle:
+    lost: asyncio.Event = field(default_factory=asyncio.Event)
+    reason: str | None = None
+
+    def mark_lost(self, reason: str) -> None:
+        if not self.lost.is_set():
+            self.reason = reason
+            self.lost.set()
+
 
 _RENEW_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -57,7 +71,10 @@ async def polling_lock():
             "Другой экземпляр бота уже выполняет polling"
         )
 
+    handle = PollingLockHandle()
+
     async def renew() -> None:
+        consecutive_errors = 0
         while True:
             await asyncio.sleep(POLLING_LOCK_RENEW_SEC)
             try:
@@ -71,15 +88,35 @@ async def polling_lock():
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("Не удалось продлить polling lock")
+                consecutive_errors += 1
+                logger.exception(
+                    "Не удалось продлить polling lock "
+                    "(ошибка %s/%s подряд)",
+                    consecutive_errors,
+                    MAX_RENEW_ERRORS,
+                )
+                if consecutive_errors >= MAX_RENEW_ERRORS:
+                    reason = (
+                        "Redis недоступен для продления polling lock "
+                        f"{consecutive_errors} раза подряд"
+                    )
+                    logger.critical(reason)
+                    handle.mark_lost(reason)
+                    return
                 continue
+
+            consecutive_errors = 0
             if not renewed:
-                logger.error("Polling lock потерян: возможно, запущен второй бот")
+                reason = (
+                    "Polling lock потерян: возможно, запущен второй бот"
+                )
+                logger.critical(reason)
+                handle.mark_lost(reason)
                 return
 
     renew_task = asyncio.create_task(renew())
     try:
-        yield
+        yield handle
     finally:
         renew_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -96,4 +133,10 @@ async def polling_lock():
         await client.aclose()
 
 
-__all__ = ["POLLING_LOCK_KEY", "polling_lock"]
+__all__ = [
+    "MAX_RENEW_ERRORS",
+    "POLLING_LOCK_KEY",
+    "PollingLockHandle",
+    "PollingLockError",
+    "polling_lock",
+]

@@ -1267,6 +1267,8 @@ async def cmd_status(message: types.Message) -> None:
         )
         timezone_name = await repos.get_client_timezone(session, client_id)
         channel = await repos.resolve_active_channel(session, client_id)
+        if channel is not None:
+            timezone_name = channel.timezone or timezone_name
         access_denied = False
         membership = None
         if channel is not None:
@@ -1340,6 +1342,11 @@ async def cmd_status(message: types.Message) -> None:
                 session,
                 channel.id,
             )
+            metrics = await repos.get_channel_metrics(
+                session,
+                channel.id,
+                days=7,
+            )
             job = diagnostics["job"]
             next_run_at = job.next_run_at if job is not None else None
             effective_batch = generate_batch_size if mode == "manual" else 1
@@ -1389,6 +1396,7 @@ async def cmd_status(message: types.Message) -> None:
                 f"{menu_ui.format_bullet('Сон', sleep_text)}\n"
                 f"{menu_ui.format_bullet('Опубликовано', str(channel.posts_count))}\n"
                 f"{menu_ui.format_bullet('Уведомления', f'согласования {approvals_label} · публикации {publications_label}')}"
+                f"{menu_ui.metrics_block(metrics, timezone_name)}"
             )
             await session.commit()
 

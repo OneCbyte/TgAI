@@ -1174,6 +1174,50 @@ class ConsumptionJournal(Base):
     consumed_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
 
 
+class LlmUsage(Base):
+    __tablename__ = "llm_usage"
+    __table_args__ = (
+        Index(
+            "ix_llm_usage_channel_created",
+            "channel_id",
+            "created_at",
+        ),
+        Index("ix_llm_usage_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    channel_id: Mapped[int | None] = mapped_column(
+        BIGINT_UNSIGNED,
+        ForeignKey("channels.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    prompt_tokens: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+    completion_tokens: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+    total_tokens: Mapped[int] = mapped_column(
+        INTEGER_UNSIGNED,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+
+
 class DraftPreview(Base):
     __tablename__ = "draft_previews"
     __table_args__ = (

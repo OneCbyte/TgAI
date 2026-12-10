@@ -9,7 +9,11 @@ from sqlalchemy.orm import aliased
 
 from db import models as m
 from db.repos_content import mark_group_consumed
-from db.repos_core import DraftLimitExceeded, _owner_member_rank_subquery
+from db.repos_core import (
+    DraftLimitExceeded,
+    _owner_member_rank_subquery,
+    resolve_timezone_name,
+)
 from db.session import utcnow
 
 
@@ -263,6 +267,27 @@ async def update_draft_cas(
     return result.rowcount == 1
 
 
+async def reset_draft_for_review(
+    session: AsyncSession,
+    draft_id: int,
+    generation_meta: dict | None = None,
+) -> bool:
+    values: dict[str, Any] = {
+        "status": "pending",
+        "decided_at": None,
+        "decided_by_client_id": None,
+        "updated_at": utcnow(),
+    }
+    if generation_meta is not None:
+        values["generation_meta"] = generation_meta
+    result = await session.execute(
+        update(m.Draft)
+        .where(m.Draft.id == draft_id, m.Draft.status == "approved")
+        .values(**values)
+    )
+    return result.rowcount == 1
+
+
 async def set_draft_status(
     session: AsyncSession,
     draft_id: int,
@@ -482,7 +507,8 @@ async def get_channel_generation_info(
             m.ChannelSetting.sleep_enabled,
             m.ChannelSetting.post_length,
             m.ChannelSetting.post_length_custom,
-            m.Client.timezone.label("timezone"),
+            m.Channel.timezone.label("channel_timezone"),
+            m.Client.timezone.label("client_timezone"),
         )
         .select_from(m.Channel)
         .join(owner_rank, owner_rank.c.channel_id == m.Channel.id)
@@ -495,7 +521,14 @@ async def get_channel_generation_info(
         )
     )
     row = result.first()
-    return dict(row._mapping) if row is not None else None
+    if row is None:
+        return None
+    info = dict(row._mapping)
+    info["timezone"] = resolve_timezone_name(
+        info.pop("channel_timezone"),
+        info.pop("client_timezone"),
+    )
+    return info
 
 
 async def get_channels_due_for_generation(
@@ -518,7 +551,8 @@ async def get_channels_due_for_generation(
             m.ChannelSetting.sleep_enabled,
             m.ChannelSetting.post_length,
             m.ChannelSetting.post_length_custom,
-            m.Client.timezone.label("timezone"),
+            m.Channel.timezone.label("channel_timezone"),
+            m.Client.timezone.label("client_timezone"),
         )
         .select_from(m.Channel)
         .join(owner_rank, owner_rank.c.channel_id == m.Channel.id)
@@ -533,7 +567,15 @@ async def get_channels_due_for_generation(
             or_(m.Job.next_run_at.is_(None), m.Job.next_run_at <= now),
         )
     )
-    return [dict(row._mapping) for row in result.all()]
+    rows = []
+    for row in result.all():
+        info = dict(row._mapping)
+        info["timezone"] = resolve_timezone_name(
+            info.pop("channel_timezone"),
+            info.pop("client_timezone"),
+        )
+        rows.append(info)
+    return rows
 
 
 async def set_job_status(

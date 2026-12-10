@@ -9,9 +9,11 @@ from db import models as m
 from db import repos
 from db.session import utcnow
 from gen.generate import generate_post_from_group, resolve_max_chars
+from llm.usage import usage_scope
 from notifications import notify_chat, notify_operator
 from redis_keys import channel_lock
 from redis_lock import redis_lock
+from text.links import contains_bare_url
 
 
 logger = logging.getLogger(__name__)
@@ -19,6 +21,10 @@ logger = logging.getLogger(__name__)
 CHANNEL_LOCK_TTL_SEC = 300
 INCIDENT_THRESHOLD = 3
 FAILURE_BACKOFF_SEC = (60, 300, 900, 3600)
+
+
+class EmptyGenerationError(RuntimeError):
+    pass
 
 
 def _failure_backoff_seconds(consecutive_failures: int) -> int:
@@ -145,7 +151,7 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
     session_factory = ctx["session_factory"]
     llm_client = ctx["llm"]
 
-    created: list[tuple[int, str]] = []
+    created: list[tuple[int, str, bool]] = []
     channel_label = str(channel_id)
     last_error: Exception | None = None
 
@@ -244,28 +250,32 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
             else group.title
         )
         try:
-            text = await generate_post_from_group(
-                group,
-                sources,
-                topic_name,
-                llm_client,
-                post_length=info.get("post_length", "medium"),
-                post_length_custom=info.get("post_length_custom"),
-                style_prompt=(
-                    style_block.body if style_block is not None else None
-                ),
-                persona_prompt=(
-                    persona_block.body
-                    if persona_block is not None
-                    else None
-                ),
-                emotion_prompt=(
-                    emotion_block.body
-                    if emotion_block is not None
-                    else None
-                ),
-                title_override=projected_title,
-            )
+            with usage_scope(
+                channel_id=channel_id,
+                purpose="generation",
+            ):
+                text = await generate_post_from_group(
+                    group,
+                    sources,
+                    topic_name,
+                    llm_client,
+                    post_length=info.get("post_length", "medium"),
+                    post_length_custom=info.get("post_length_custom"),
+                    style_prompt=(
+                        style_block.body if style_block is not None else None
+                    ),
+                    persona_prompt=(
+                        persona_block.body
+                        if persona_block is not None
+                        else None
+                    ),
+                    emotion_prompt=(
+                        emotion_block.body
+                        if emotion_block is not None
+                        else None
+                    ),
+                    title_override=projected_title,
+                )
         except Exception as exc:
             last_error = exc
             logger.exception(
@@ -274,6 +284,28 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                 group.id,
             )
             continue
+
+        if not text.strip():
+            last_error = EmptyGenerationError(
+                f"LLM returned empty text for group {group.id}"
+            )
+            logger.error(
+                "generation returned empty text channel=%s group=%s mode=%s",
+                channel_id,
+                group.id,
+                mode,
+            )
+            continue
+
+        needs_manual_review = mode == "auto" and contains_bare_url(text)
+        if needs_manual_review:
+            logger.warning(
+                "auto generation contains a bare URL; switching to manual "
+                "review channel=%s group=%s",
+                channel_id,
+                group.id,
+            )
+        auto_approved = mode == "auto" and not needs_manual_review
 
         source_links = None
         if info.get("show_source_links"):
@@ -292,6 +324,8 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
             "model": model,
             "source_count": len(sources),
         }
+        if auto_approved:
+            generation_meta["auto_approved"] = True
 
         try:
             async with session_factory() as session:
@@ -303,16 +337,16 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
                     image_urls=image_urls,
                     source_links=source_links,
                     generation_meta=generation_meta,
-                    consumption_kind="auto" if mode == "auto" else "draft",
+                    consumption_kind="auto" if auto_approved else "draft",
                 )
-                if mode == "auto":
+                if auto_approved:
                     await repos.set_draft_status(session, draft_id, "approved")
                 await session.commit()
         except repos.DraftLimitExceeded:
             logger.info("очередь черновиков полна channel=%s", channel_id)
             break
 
-        created.append((draft_id, text))
+        created.append((draft_id, text, needs_manual_review))
         logger.info(
             "создан черновик %s из группы %s channel=%s",
             draft_id,
@@ -348,32 +382,35 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
     )
 
     if mode == "auto":
-        for draft_id, _ in created:
-            await ctx["redis"].enqueue_job("publish_draft", draft_id)
-    else:
-        for draft_id, text in created:
-            try:
-                async with session_factory() as preview_session:
-                    sent_count = await fanout_draft_preview(
-                        ctx["bot"],
-                        preview_session,
-                        draft_id,
-                        text,
-                        version=1,
-                        channel_title=channel_label,
-                    )
-            except Exception:
-                logger.exception(
-                    "не удалось отправить превью draft=%s channel=%s",
+        for draft_id, _, needs_review in created:
+            if not needs_review:
+                await ctx["redis"].enqueue_job("publish_draft", draft_id)
+
+    for draft_id, text, needs_review in created:
+        if mode == "auto" and not needs_review:
+            continue
+        try:
+            async with session_factory() as preview_session:
+                sent_count = await fanout_draft_preview(
+                    ctx["bot"],
+                    preview_session,
                     draft_id,
-                    channel_id,
+                    text,
+                    version=1,
+                    channel_title=channel_label,
                 )
-                continue
-            logger.info(
-                "превью черновика %s отправлено участникам: %s",
+        except Exception:
+            logger.exception(
+                "не удалось отправить превью draft=%s channel=%s",
                 draft_id,
-                sent_count,
+                channel_id,
             )
+            continue
+        logger.info(
+            "превью черновика %s отправлено участникам: %s",
+            draft_id,
+            sent_count,
+        )
 
     return len(created)
 

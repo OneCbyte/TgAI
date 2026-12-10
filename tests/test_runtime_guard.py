@@ -1,4 +1,6 @@
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import urlparse
 
 import pytest
@@ -102,3 +104,87 @@ async def test_polling_lock_blocks_second_instance_and_releases(monkeypatch):
                 pass
 
     assert not fake.values
+
+
+@pytest.mark.asyncio
+async def test_polling_lock_reports_lock_loss(monkeypatch):
+    fake = FakeRedis()
+    FakeRedisFactory.shared = fake
+    monkeypatch.setattr(polling_lock_module, "Redis", FakeRedisFactory)
+    monkeypatch.setattr(
+        polling_lock_module,
+        "POLLING_LOCK_RENEW_SEC",
+        0.01,
+    )
+
+    async with polling_lock() as handle:
+        fake.values.clear()
+        await asyncio.wait_for(handle.lost.wait(), timeout=1)
+
+    assert handle.reason is not None
+    assert "потерян" in handle.reason
+
+
+class RenewErrorRedis(FakeRedis):
+    def __init__(self) -> None:
+        super().__init__()
+        self.renew_errors = 0
+
+    async def eval(self, script, numkeys, key, *args):
+        if len(args) == 2:
+            self.renew_errors += 1
+            raise RuntimeError("redis is down")
+        return await super().eval(script, numkeys, key, *args)
+
+
+@pytest.mark.asyncio
+async def test_polling_lock_stops_after_three_renew_errors(monkeypatch):
+    fake = RenewErrorRedis()
+    FakeRedisFactory.shared = fake
+    monkeypatch.setattr(polling_lock_module, "Redis", FakeRedisFactory)
+    monkeypatch.setattr(
+        polling_lock_module,
+        "POLLING_LOCK_RENEW_SEC",
+        0.01,
+    )
+
+    async with polling_lock() as handle:
+        await asyncio.wait_for(handle.lost.wait(), timeout=1)
+
+    assert fake.renew_errors == 3
+    assert handle.reason is not None
+    assert "Redis" in handle.reason
+
+
+@pytest.mark.asyncio
+async def test_poll_until_lock_lost_stops_polling_and_exits(monkeypatch):
+    from bot import main as bot_main
+
+    class FakeDispatcher:
+        def __init__(self) -> None:
+            self.stop_event = asyncio.Event()
+            self.stopped = False
+
+        async def start_polling(self, bot):
+            await self.stop_event.wait()
+
+        async def stop_polling(self):
+            self.stopped = True
+            self.stop_event.set()
+
+    dispatcher = FakeDispatcher()
+    handle = SimpleNamespace(lost=asyncio.Event(), reason="lock lost")
+    handle.lost.set()
+    notify = AsyncMock()
+    monkeypatch.setattr(bot_main, "_notify_lock_loss", notify)
+
+    with pytest.raises(SystemExit) as exc_info:
+        await bot_main._poll_until_lock_lost(
+            dispatcher,
+            AsyncMock(),
+            handle,
+        )
+
+    assert exc_info.value.code == 1
+    assert dispatcher.stopped is True
+    notify.assert_awaited_once()
