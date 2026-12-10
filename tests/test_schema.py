@@ -20,6 +20,7 @@ EXPECTED_TABLES = {
     "grouped_news",
     "grouped_news_sources",
     "grouped_news_consumption",
+    "event_history",
     "drafts",
     "draft_previews",
     "publications",
@@ -52,6 +53,7 @@ async def test_key_unique_constraints(engine):
                     "news_seen",
                     "grouped_news_sources",
                     "grouped_news_consumption",
+                    "event_history",
                     "source_topic_rubrics",
                     "image_cache",
                 )
@@ -72,6 +74,7 @@ async def test_key_unique_constraints(engine):
     ) in uniques["grouped_news_consumption"]
     assert ("source_id", "rubric_code") in uniques["source_topic_rubrics"]
     assert ("url_hash",) in uniques["image_cache"]
+    assert ("grouped_news_id",) in uniques["event_history"]
 
 
 @pytest.mark.asyncio
@@ -206,6 +209,38 @@ async def test_stage_five_columns(engine):
     assert news_topic_nullable == "YES"
     assert seen_topic_nullable == "YES"
     assert collect_interval == 0
+
+
+@pytest.mark.asyncio
+async def test_event_history_columns(engine):
+    async with engine.connect() as conn:
+        columns = {
+            row[0]: row[1]
+            for row in (
+                await conn.execute(
+                    text(
+                        "SELECT COLUMN_NAME, DATA_TYPE "
+                        "FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = 'event_history'"
+                    )
+                )
+            ).all()
+        }
+        foreign_keys = await conn.scalar(
+            text(
+                "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'event_history' "
+                "AND REFERENCED_TABLE_NAME IS NOT NULL"
+            )
+        )
+
+    assert columns["grouped_news_id"] == "bigint"
+    assert columns["anchor_key"] == "varchar"
+    assert columns["embedding"] == "json"
+    assert columns["expires_at"] == "datetime"
+    assert foreign_keys == 0
 
 
 @pytest.mark.asyncio

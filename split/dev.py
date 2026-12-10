@@ -4,6 +4,7 @@ from contracts.clusters import group_fingerprint
 from contracts.interfaces import Split
 from db import repos
 from parsers.registry import PARSERS, create_parser
+from split.event_history import build_event_history_payload
 
 
 class DevSplit(Split):
@@ -127,6 +128,7 @@ class DevSplit(Split):
                     fingerprint,
                     title=row.title,
                 )
+                created_new = grouped_news_id is not None
                 if grouped_news_id is None:
                     existing = await repos.get_grouped_news_by_fingerprint(
                         session,
@@ -145,6 +147,26 @@ class DevSplit(Split):
                     row,
                     position=0,
                 )
+                if created_new:
+                    history = build_event_history_payload(
+                        [row.id],
+                        {
+                            row.id: {
+                                "source_id": row.source_id,
+                                "external_id": row.external_id,
+                                "published_at": row.published_at,
+                                "snippet": row.snippet,
+                                "url": row.url,
+                            }
+                        },
+                    )
+                    if history is not None:
+                        await repos.insert_event_history(
+                            session,
+                            grouped_news_id=grouped_news_id,
+                            title=row.title,
+                            **history,
+                        )
                 processed_item_ids.append(row.id)
                 count += 1
 

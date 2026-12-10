@@ -10,6 +10,7 @@ from db import repos
 from gen.generate import load_prompt
 from split.candidates import select_group_candidates
 from split.dev import DevSplit
+from split.event_history import build_event_history_payload
 
 
 logger = logging.getLogger(__name__)
@@ -228,6 +229,7 @@ class GroupingSplitter(DevSplit):
         async with self.session_factory() as session:
             for group in groups:
                 existing_id = group["existing_grouped_news_id"]
+                created_new = False
                 if existing_id is not None:
                     grouped_news_id = existing_id
                     title = existing_by_id[existing_id]["title"]
@@ -253,7 +255,9 @@ class GroupingSplitter(DevSplit):
                         fingerprint,
                         title=title,
                     )
-                    if grouped_news_id is None:
+                    if grouped_news_id is not None:
+                        created_new = True
+                    else:
                         existing_group = (
                             await repos.get_grouped_news_by_fingerprint(
                                 session,
@@ -290,6 +294,18 @@ class GroupingSplitter(DevSplit):
                         published_at=item["published_at"],
                         position=position + offset,
                     )
+                if created_new:
+                    history = build_event_history_payload(
+                        group["news_item_ids"],
+                        items_by_id,
+                    )
+                    if history is not None:
+                        await repos.insert_event_history(
+                            session,
+                            grouped_news_id=grouped_news_id,
+                            title=title,
+                            **history,
+                        )
                 processed_item_ids.extend(group["news_item_ids"])
                 processed += 1
 

@@ -809,6 +809,54 @@ class GroupedNewsSource(Base):
     created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
 
 
+class EventHistory(Base):
+    __tablename__ = "event_history"
+    __table_args__ = (
+        UniqueConstraint(
+            "grouped_news_id",
+            name="uq_event_history_grouped_news_id",
+        ),
+        Index("ix_event_history_expires_at", "expires_at"),
+        Index("ix_event_history_anchor_key", "anchor_key"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        primary_key=True,
+        autoincrement=True,
+    )
+    grouped_news_id: Mapped[int] = mapped_column(
+        BIGINT_UNSIGNED,
+        nullable=False,
+    )
+    anchor_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    title: Mapped[str] = mapped_column(String(1024), nullable=False)
+    snippet: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    origin: Mapped[str] = mapped_column(
+        Enum("grouping", name="event_history_origin"),
+        default="grouping",
+        server_default="grouping",
+        nullable=False,
+    )
+    # Reserved for the next iteration; never populated in this stage.
+    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+    embedding_version: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+    embedded_at: Mapped[datetime | None] = mapped_column(
+        DATETIME_3,
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DATETIME_3, nullable=False)
+
+
 class Draft(TimestampMixin, Base):
     __tablename__ = "drafts"
     __table_args__ = (

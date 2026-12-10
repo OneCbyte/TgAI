@@ -379,7 +379,9 @@ JSON-контракт ответа от этого не меняется.
    обрезанный до 150 символов.
 4. В `grouped_news_sources` копируются `source_id`, `source_name`,
    `title`, `body`, `url`, `image_urls`, `published_at`, `position`.
-5. Исходные `news_items` удаляются; `news_seen` хранит запись ещё 72 часа.
+5. В `event_history` пишется append-only строка на 14 дней с `anchor_key`
+   самого раннего источника; `grouped_news_id` уникален.
+6. Исходные `news_items` удаляются; `news_seen` хранит запись ещё 72 часа.
 
 ### Существующая группа
 

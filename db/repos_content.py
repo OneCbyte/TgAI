@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 from contracts.news import NewsItem
 from db import models as m
 from db.repos_core import (
+    EVENT_HISTORY_TTL_DAYS,
     GROUPED_NEWS_CANDIDATE_HOURS,
     GROUPED_NEWS_TTL_HOURS,
     GROUPING_EXISTING_LIMIT,
@@ -672,6 +673,43 @@ async def delete_news_items_for_groups(
         return 0
     result = await session.execute(
         delete(m.NewsItem).where(m.NewsItem.grouped_news_id.in_(group_ids))
+    )
+    return result.rowcount or 0
+
+
+async def insert_event_history(
+    session: AsyncSession,
+    *,
+    grouped_news_id: int,
+    anchor_key: str,
+    title: str,
+    snippet: str | None = None,
+    url: str | None = None,
+    created_at: datetime | None = None,
+) -> bool:
+    created = created_at or utcnow()
+    statement = (
+        mysql_insert(m.EventHistory)
+        .values(
+            grouped_news_id=grouped_news_id,
+            anchor_key=anchor_key,
+            title=title,
+            snippet=snippet,
+            url=url,
+            origin="grouping",
+            created_at=created,
+            expires_at=created
+            + timedelta(days=EVENT_HISTORY_TTL_DAYS),
+        )
+        .prefix_with("IGNORE")
+    )
+    result = await session.execute(statement)
+    return (result.rowcount or 0) > 0
+
+
+async def delete_expired_event_history(session: AsyncSession) -> int:
+    result = await session.execute(
+        delete(m.EventHistory).where(m.EventHistory.expires_at < utcnow())
     )
     return result.rowcount or 0
 

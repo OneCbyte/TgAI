@@ -57,6 +57,7 @@ async def reset_test_database(session_factory):
         # Remove dependants before their referenced rows; include notification_log,
         # which is intentionally not part of the minimal test seed.
         for table in (
+            m.EventHistory,
             m.ChannelSource,
             m.TelegramSource,
             m.SourceTopicRubric,
