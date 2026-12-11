@@ -168,18 +168,19 @@ def _interval_keyboard(seconds: int):
 def _publication_text(label: str, settings) -> str:
     mode = getattr(settings, "mode", None) or "manual"
     batch_size = getattr(settings, "generate_batch_size", None) or 5
-    effective = batch_size if mode == "manual" else 1
     hint = (
-        "В авторежиме публикуется 1 черновик за цикл."
+        "После создания черновик сразу ставится в публикацию; "
+        "защиты могут вернуть его на согласование."
         if mode == "auto"
-        else "В ручном режиме черновики ждут проверки."
+        else "После создания черновик ждёт согласования."
     )
     return (
-        "📣 <b>Режим публикации</b>\n"
+        "📣 <b>Публикация</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
         f"{menu_ui.format_bullet('Сейчас', menu_ui.mode_label(mode))}\n"
         f"{menu_ui.format_bullet('Черновиков за цикл', str(batch_size))}\n\n"
-        f"{menu_ui.format_hint(hint + f' Эффективно: {effective}.')}"
+        f"{menu_ui.format_hint(hint)}\n"
+        f"{menu_ui.format_hint('Режим публикации влияет только на то, что происходит после создания черновика; не влияет на сбор новостей и частоту генерации.')}"
     )
 
 
@@ -293,7 +294,7 @@ async def show_mode_schedule(
         return False
     if context["role"] != "owner":
         await callback.answer(
-            "Режим и график доступны только владельцу канала",
+            "Публикация и график доступны только владельцу канала",
             show_alert=True,
         )
         return False
@@ -892,7 +893,7 @@ async def publication_batch(
         "📦 <b>Черновиков за цикл</b>\n"
         f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
         f"{menu_ui.format_bullet('Сейчас', str(batch_size))}\n"
-        f"{menu_ui.format_hint('От 1 до 5. В авторежиме эффективно 1.')}",
+        f"{menu_ui.format_hint('От 1 до 5. Размер применяется в обоих режимах публикации.')}",
         reply_markup=publication_batch_keyboard(batch_size),
         parse_mode="HTML",
     )

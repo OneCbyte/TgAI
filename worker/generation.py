@@ -144,8 +144,6 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
     interval_sec = info["generate_interval_sec"]
     mode = info["mode"]
     batch_size = int(info.get("generate_batch_size") or 1)
-    if mode != "manual":
-        batch_size = 1
     batch_size = max(1, min(batch_size, 10))
     session_factory = ctx["session_factory"]
     llm_client = ctx["llm"]

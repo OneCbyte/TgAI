@@ -150,7 +150,7 @@ async def test_schedule_back_renders_mode_schedule(
 
     assert state.state == SettingsStates.schedule_menu
     text = callback.message.edit_text.await_args.args[0]
-    assert "Режим и график" in text
+    assert "Публикация и график" in text
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert "schedule:quiet" in _callbacks(keyboard)
     assert "schedule:collect" not in _callbacks(keyboard)
@@ -281,7 +281,7 @@ async def test_settings_generation_interval_custom_flow(
     assert settings.generate_interval_sec == 600
     assert state.state == SettingsStates.schedule_menu
     text = message.answer.await_args.args[0]
-    assert "Режим и график" in text
+    assert "Публикация и график" in text
     assert "10 мин" in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
 
@@ -455,7 +455,7 @@ async def test_settings_quiet_custom_flow(
     assert settings.quiet_to == time(7, 30)
     assert state.state == SettingsStates.schedule_menu
     text = message.answer.await_args.args[0]
-    assert "Режим и график" in text
+    assert "Публикация и график" in text
     assert "22:30–07:30" in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
 
@@ -528,7 +528,7 @@ async def test_settings_quiet_preset_then_done(
 
     assert state.state == SettingsStates.schedule_menu
     text = callback.message.edit_text.await_args.args[0]
-    assert "Режим и график" in text
+    assert "Публикация и график" in text
 
 
 @pytest.mark.asyncio
@@ -638,12 +638,30 @@ async def test_publication_mode_and_batch_flow(
     assert state.state == SettingsStates.choosing_publication
 
 
+def test_publication_text_explains_scope_and_auto_protection():
+    auto_text = handlers_settings._publication_text(
+        "Test",
+        SimpleNamespace(mode="auto", generate_batch_size=5),
+    )
+    assert "автопубликация с защитой" in auto_text
+    assert "защиты могут вернуть его на согласование" in auto_text
+    assert "не влияет на сбор новостей и частоту генерации" in auto_text
+    assert "Эффективно" not in auto_text
+
+    manual_text = handlers_settings._publication_text(
+        "Test",
+        SimpleNamespace(mode="manual", generate_batch_size=5),
+    )
+    assert "ручное согласование" in manual_text
+    assert "ждёт согласования" in manual_text
+
+
 def test_publication_keyboards_mark_current_values():
     keyboard = publication_keyboard("manual")
     buttons = _buttons(keyboard)
     texts = [button.text for button in buttons]
-    assert "✅ 📝 Ручной" in texts
-    assert "⚡ Авто" in texts
+    assert "✅ 📝 Ручное согласование" in texts
+    assert "⚡ Автопубликация с защитой" in texts
     assert "pub:mode:auto" in _callbacks(keyboard)
     assert "pub:batch" in _callbacks(keyboard)
     assert "menu:mode_schedule" in _callbacks(keyboard)

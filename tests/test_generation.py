@@ -527,6 +527,185 @@ async def test_generate_for_channel_manual_batch_creates_five_drafts(
 
 
 @pytest.mark.asyncio
+async def test_auto_mode_uses_generate_batch_size(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+    mock_bot,
+):
+    llm = AsyncMock()
+    llm.chat = AsyncMock(return_value="generated post")
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=820013,
+            tg_channel_id=-100820000013,
+            mode="auto",
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        for index in range(3):
+            group = await make_grouped_news(
+                session,
+                title=f"Auto batch group {index}",
+            )
+            await repos.insert_grouped_news_source_data(
+                session,
+                grouped_news_id=group.id,
+                news_item_id=None,
+                source_id=await _lenta_source_id(session),
+                source_name="Lenta.ru",
+                title=f"Source {index}",
+                body=f"Body {index}",
+                url=f"https://example.test/auto-batch/{index}",
+                published_at=None,
+                position=0,
+            )
+        await session.commit()
+        channel_id = channel.id
+
+    redis = AsyncMock()
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": redis,
+    }
+    info = {
+        "channel_id": channel_id,
+        "generate_interval_sec": 900,
+        "generate_batch_size": 3,
+        "mode": "auto",
+    }
+    await generate_for_channel(ctx, info)
+
+    assert llm.chat.call_count == 3
+    assert redis.enqueue_job.await_count == 3
+    async with session_factory() as session:
+        drafts = list(
+            await session.scalars(
+                select(m.Draft).where(m.Draft.channel_id == channel_id)
+            )
+        )
+    assert len(drafts) == 3
+    assert {draft.status for draft in drafts} == {"approved"}
+
+
+@pytest.mark.asyncio
+async def test_generate_now_manual_respects_preview_policy(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=820014,
+            tg_channel_id=-100820000014,
+            mode="manual",
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        group = await make_grouped_news(session, title="Manual generate now")
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=await _lenta_source_id(session),
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+            url="https://example.test/generate-now-manual",
+            published_at=None,
+            position=0,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    llm = AsyncMock()
+    llm.chat = AsyncMock(return_value="generated post")
+    redis = AsyncMock()
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": redis,
+    }
+
+    await generate_now(ctx, channel_id, None)
+
+    async with session_factory() as session:
+        drafts = list(
+            await session.scalars(
+                select(m.Draft).where(m.Draft.channel_id == channel_id)
+            )
+        )
+    assert len(drafts) == 1
+    assert drafts[0].status == "pending"
+    assert not drafts[0].generation_meta.get("auto_approved")
+    redis.enqueue_job.assert_not_awaited()
+    mock_bot.send_message.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_generate_now_auto_respects_publish_policy(
+    session_factory,
+    make_channel,
+    make_grouped_news,
+    mock_bot,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=820015,
+            tg_channel_id=-100820000015,
+            mode="auto",
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        group = await make_grouped_news(session, title="Auto generate now")
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=await _lenta_source_id(session),
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+            url="https://example.test/generate-now-auto",
+            published_at=None,
+            position=0,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    llm = AsyncMock()
+    llm.chat = AsyncMock(return_value="generated post")
+    redis = AsyncMock()
+    ctx = {
+        "session_factory": session_factory,
+        "bot": mock_bot,
+        "llm": llm,
+        "redis": redis,
+    }
+
+    await generate_now(ctx, channel_id, None)
+
+    async with session_factory() as session:
+        drafts = list(
+            await session.scalars(
+                select(m.Draft).where(m.Draft.channel_id == channel_id)
+            )
+        )
+    assert len(drafts) == 1
+    assert drafts[0].status == "approved"
+    assert drafts[0].generation_meta.get("auto_approved")
+    redis.enqueue_job.assert_awaited_once_with(
+        "publish_draft",
+        drafts[0].id,
+    )
+    mock_bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_generate_for_channel_ignores_group_without_visible_sources(
     session_factory, make_channel, make_grouped_news, mock_bot
 ):

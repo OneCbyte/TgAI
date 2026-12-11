@@ -173,24 +173,6 @@ def generate_batch_keyboard(
     return _with_back(rows, back_callback=back_callback)
 
 
-def mode_keyboard(back_callback: str | None = None) -> InlineKeyboardMarkup:
-    rows = [
-        [
-            InlineKeyboardButton(
-                text="🖐 Ручной — проверять черновики",
-                callback_data="mode:manual",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text="🤖 Авто — публиковать сразу",
-                callback_data="mode:auto",
-            )
-        ],
-    ]
-    return _with_back(rows, back_callback=back_callback)
-
-
 def schedule_keyboard(
     back_callback: str | None = "menu:mode_schedule",
 ) -> InlineKeyboardMarkup:
@@ -285,11 +267,13 @@ def publication_keyboard(
     rows = [
         [
             InlineKeyboardButton(
-                text=label("📝 Ручной", "manual"),
+                text=label("📝 Ручное согласование", "manual"),
                 callback_data=f"{PUBLICATION_MODE_PREFIX}manual",
             ),
+        ],
+        [
             InlineKeyboardButton(
-                text=label("⚡ Авто", "auto"),
+                text=label("⚡ Автопубликация с защитой", "auto"),
                 callback_data=f"{PUBLICATION_MODE_PREFIX}auto",
             ),
         ],

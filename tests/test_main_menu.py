@@ -223,18 +223,20 @@ def test_content_style_text_has_only_broad_topics():
     assert "Эмоции" in text
 
 
-def test_mode_schedule_text_auto_shows_one_draft():
+def test_mode_schedule_text_shows_batch_independent_of_publication_mode():
     context = _context("owner")
     context["settings"].mode = "auto"
     context["settings"].generate_batch_size = 5
 
     text = mode_schedule_text(context)
 
-    assert "Режим и график" in text
-    assert "1 черновик за цикл" in text
-    assert "5 черновиков" not in text
+    assert "Публикация и график" in text
+    assert "Публикация" in text
+    assert "автопубликация с защитой" in text
+    assert "5" in text
+    assert "1 черновик за цикл" not in text
+    assert "не влияет на сбор новостей и частоту генерации" in text
     assert "Частота сбора" not in text
-    assert "Сбор: задаётся оператором" in text
 
 
 def test_exit_only_in_main_menu():

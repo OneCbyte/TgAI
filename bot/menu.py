@@ -107,7 +107,11 @@ def role_label(role: str | None) -> str:
 
 
 def mode_label(mode: str | None) -> str:
-    return "авто" if mode == "auto" else "ручной"
+    return (
+        "автопубликация с защитой"
+        if mode == "auto"
+        else "ручное согласование"
+    )
 
 
 def status_label(status: str | None) -> str:
@@ -430,7 +434,8 @@ def main_menu_text(ctx: dict, user) -> str:
         )
     return (
         "📋 <b>Главное меню</b>\n\n"
-        f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '» · ' + mode_label(mode))}\n"
+        f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '»')}\n"
+        f"{format_bullet('Публикация', mode_label(mode))}\n"
         f"{format_bullet('Черновиков на согласовании', str(ctx['pending']))}\n"
         f"{format_bullet('В очереди событий', str(event_queue))}\n\n"
         f"<blockquote>{generation_status}</blockquote>"
@@ -458,18 +463,14 @@ def mode_schedule_text(ctx: dict) -> str:
     settings = ctx["settings"]
     mode = getattr(settings, "mode", None) or "manual"
     batch_size = int(getattr(settings, "generate_batch_size", 5) or 5)
-    effective_batch = 1 if mode == "auto" else batch_size
-    if mode == "auto":
-        mode_text = f"Авто · {effective_batch} черновик за цикл"
-    else:
-        mode_text = f"Ручной · {effective_batch} черновиков за цикл"
     return (
-        "🕒 <b>Режим и график</b>\n"
+        "🕒 <b>Публикация и график</b>\n"
         f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
-        f"{format_bullet('Режим публикации', mode_text)}\n"
+        f"{format_bullet('Публикация', mode_label(mode))}\n"
+        f"{format_bullet('Черновиков за цикл', str(batch_size))}\n"
         f"{format_bullet('Частота генерации', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
         f"{format_bullet('Тихие часы', quiet_label(settings))}\n\n"
-        f"{format_hint('Сбор: задаётся оператором на источнике.')}"
+        f"{format_hint('Режим публикации влияет только на то, что происходит после создания черновика; не влияет на сбор новостей и частоту генерации.')}"
     )
 
 
@@ -534,7 +535,7 @@ def detailed_status_text(
         f"{format_bullet('Последняя группировка', last_grouping_label)}"
         "</blockquote>\n\n"
         "<b>Текущий конфиг</b>\n"
-        f"{format_bullet('Режим', mode_label(mode))}\n"
+        f"{format_bullet('Публикация', mode_label(mode))}\n"
         f"{format_bullet('Сон', sleep_label(settings))}\n"
         f"{format_bullet('Тихие часы', quiet_label(settings))}\n"
         f"{format_bullet('Интервал генерации', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
@@ -604,7 +605,7 @@ def settings_text(ctx: dict, page: int = 1) -> str:
         f"{format_bullet('Генерация постов', format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
         f"{format_bullet('Тихие часы', quiet_label(settings))}\n"
         f"{format_bullet('Ссылки', links_label(settings))}\n"
-        f"{format_bullet('Режим', mode_label(mode))}\n"
+        f"{format_bullet('Публикация', mode_label(mode))}\n"
         f"{format_bullet('Черновиков за цикл', str(batch_size))}\n"
         f"{format_bullet('Сон', sleep_label(settings))}"
     )
@@ -617,7 +618,7 @@ def channel_text(ctx: dict) -> str:
     return (
         "📝 <b>Канал</b>\n"
         f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
-        f"{format_bullet('Режим', mode_label(mode))}\n"
+        f"{format_bullet('Публикация', mode_label(mode))}\n"
         f"{format_bullet('Черновиков на согласовании', str(ctx['pending']))}\n"
         f"{format_bullet('Режим сна', sleep_label(settings))}\n\n"
         f"{_next_run_block(ctx)}\n\n"
@@ -646,7 +647,7 @@ def main_menu_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     if role == "owner":
         rows.append(
             [
-                _button("🕒 Режим и график", MENU_MODE_SCHEDULE),
+                _button("🕒 Публикация и график", MENU_MODE_SCHEDULE),
                 _button(notifications_label(ctx), MENU_CABINET_NOTIFICATIONS),
             ]
         )
@@ -697,7 +698,7 @@ def mode_schedule_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     mode = getattr(settings, "mode", None) or "manual"
     rows = [
         [
-            _button(f"Режим: {mode_label(mode)}", MENU_SETTINGS_PUBLICATION),
+            _button(f"Публикация: {mode_label(mode)}", MENU_SETTINGS_PUBLICATION),
             _button("☀️ Тихие часы", SCHEDULE_QUIET),
         ],
         [_button("🕒 Частота генерации", SCHEDULE_GENERATE)],
@@ -786,7 +787,7 @@ def settings_keyboard(ctx: dict, page: int = 1) -> InlineKeyboardMarkup:
             _button("🔗 Ссылки", MENU_SETTINGS_LINKS),
             _button(sleep_text, MENU_SETTINGS_SLEEP),
         ],
-        [_button("📣 Режим публикации", MENU_SETTINGS_PUBLICATION)],
+        [_button("📣 Публикация", MENU_SETTINGS_PUBLICATION)],
         [
             _button("← Назад", MENU_CABINET),
             _button("➡️ Ещё", MENU_SETTINGS_PAGE_2),
