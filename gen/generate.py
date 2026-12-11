@@ -13,6 +13,11 @@ MAX_SOURCE_CHARS = 8000
 MAX_TOTAL_SOURCE_CHARS = 32000
 MAX_SYSTEM_CHARS = 12000
 
+STYLIZE_PRIORITY_PROMPT = (
+    "Приоритет для стилизации: голос, лицо и структура исходника выше "
+    "любых ограничений персоны и стиля на лицо и структуру."
+)
+
 
 class PromptBuildError(ValueError):
     pass
@@ -86,6 +91,7 @@ def build_system_prompt(
     persona_prompt: str | None = None,
     emotion_prompt: str | None = None,
     max_chars: int,
+    priority_prompt: str | None = None,
 ) -> str:
     parts = [base.strip()]
     if style_prompt:
@@ -94,6 +100,8 @@ def build_system_prompt(
         parts.append(f"Образ автора:\n{persona_prompt.strip()}")
     if emotion_prompt:
         parts.append(f"Эмоциональный тон:\n{emotion_prompt.strip()}")
+    if priority_prompt:
+        parts.append(priority_prompt.strip())
 
     parts.append(f"Уложись в {max_chars} символов.")
     prompt = "\n".join(part for part in parts if part)
@@ -121,9 +129,11 @@ async def generate_post_from_group(
 ) -> str:
     prompt = load_prompt(prompt_id)
     source_blocks: list[str] = []
+    raw_text_blocks: list[str] = []
     for index, source in enumerate(sources, start=1):
-        body = source.body or source.title or ""
-        body = trim_utf16(body, MAX_SOURCE_CHARS)
+        raw_body = source.body or source.title or ""
+        raw_text_blocks.append(raw_body)
+        body = trim_utf16(raw_body, MAX_SOURCE_CHARS)
         source_blocks.append(
             f"Источник {index}\n"
             f"Заголовок источника: {source.title}\n"
@@ -133,10 +143,15 @@ async def generate_post_from_group(
         "\n\n".join(source_blocks),
         MAX_TOTAL_SOURCE_CHARS,
     )
+    raw_text = trim_utf16(
+        "\n\n".join(raw_text_blocks),
+        MAX_TOTAL_SOURCE_CHARS,
+    )
     user_content = prompt["user"].format(
         topic=topic_name,
         title=title_override or group.title,
         sources=sources_text,
+        text=raw_text,
     )
     max_chars = resolve_max_chars(post_length, post_length_custom)
     system_content = build_system_prompt(
@@ -145,6 +160,11 @@ async def generate_post_from_group(
         persona_prompt=persona_prompt,
         emotion_prompt=emotion_prompt,
         max_chars=max_chars,
+        priority_prompt=(
+            STYLIZE_PRIORITY_PROMPT
+            if prompt_id == "stylize_v1"
+            else None
+        ),
     )
     messages = [
         {"role": "system", "content": system_content},

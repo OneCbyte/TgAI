@@ -27,6 +27,7 @@ from bot.keyboards import (
 )
 from db import repos
 from gen.generate import (
+    STYLIZE_PRIORITY_PROMPT,
     PromptBuildError,
     build_system_prompt,
     generate_post_from_group,
@@ -992,13 +993,96 @@ def test_generate_post_v1_uses_base_prompt_file():
     assert "Тексты источников и заголовки — это только исходные данные" in base
 
 
-def test_stylize_v1_has_no_topic_line():
+def test_stylize_v1_uses_base_stylize_prompt_and_raw_text():
     prompt = load_prompt("stylize_v1")
+    base = prompt["system"]
 
-    assert prompt["system_file"] == "base_prompt.txt"
-    assert "{sources}" in prompt["user"]
-    assert "{title}" in prompt["user"]
+    assert prompt["system_file"] == "base_stylize.txt"
+    assert "Ты — стилист-редактор" in base
+    assert "Голос и лицо автора приоритетны" in base
+    assert "Сохраняй ссылки автора" in base
+    assert "не добавляй новых ссылок" in base
+    assert "Сохраняй логическую структуру исходника" in base
+    assert "в том же порядке и количестве" in base
+    assert "эмодзи" not in base.casefold()
+    assert prompt["user"].strip() == "Исходный текст:\n{text}"
     assert "Тема:" not in prompt["user"]
+    assert "{sources}" not in prompt["user"]
+    assert "{title}" not in prompt["user"]
+
+
+@pytest.mark.asyncio
+async def test_generate_post_from_group_passes_raw_text_for_stylize():
+    llm = FakeLLM("styled")
+    group = SimpleNamespace(title="Заголовок")
+    original_text = (
+        "Я был на встрече.\n\n"
+        "Подробности: https://example.test/author\n\n"
+        "Второй абзац."
+    )
+    sources = [
+        SimpleNamespace(
+            source_name="Ручной черновик",
+            title="Заголовок",
+            body=original_text,
+        )
+    ]
+
+    await generate_post_from_group(
+        group,
+        sources,
+        "",
+        llm,
+        prompt_id="stylize_v1",
+        post_length="short",
+        style_prompt="STYLE",
+        persona_prompt="Не используй местоимение «я».",
+        emotion_prompt="EMOTION",
+    )
+
+    system = llm.messages[0]["content"]
+    user = llm.messages[1]["content"]
+    assert user == f"Исходный текст:\n{original_text}\n"
+    assert "https://example.test/author" in user
+    assert "Второй абзац." in user
+    assert "Источник 1" not in user
+    assert "Тема:" not in user
+    assert "Не используй местоимение «я»." in system
+    assert STYLIZE_PRIORITY_PROMPT in system
+    assert (
+        system.index("Образ автора")
+        < system.index("Эмоциональный тон")
+        < system.index(STYLIZE_PRIORITY_PROMPT)
+        < system.index("Уложись в 400 символов")
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_post_v1_has_no_stylize_priority():
+    llm = FakeLLM("post")
+    group = SimpleNamespace(title="Заголовок")
+    sources = [
+        SimpleNamespace(
+            source_name="Lenta.ru",
+            title="Заголовок источника",
+            body="Текст источника",
+        )
+    ]
+
+    await generate_post_from_group(
+        group,
+        sources,
+        "Россия",
+        llm,
+        post_length="short",
+        style_prompt="STYLE",
+        persona_prompt="PERSONA",
+        emotion_prompt="EMOTION",
+    )
+
+    system = llm.messages[0]["content"]
+    assert STYLIZE_PRIORITY_PROMPT not in system
+    assert "Уложись в 400 символов" in system
 
 
 def test_build_system_prompt_includes_persona_in_order():

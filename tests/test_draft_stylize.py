@@ -9,6 +9,7 @@ from bot.keyboards_draft import draft_keyboard
 from bot.previews import fanout_draft_preview
 from db import models as m
 from db import repos
+from gen.generate import STYLIZE_PRIORITY_PROMPT
 
 
 class FakeStylizeLLM:
@@ -172,6 +173,78 @@ async def test_manual_draft_stylize_uses_memory_group_without_persist(
     assert "тюремного жаргона" in system_content
     refresh.assert_awaited_once()
     callback.answer.assert_awaited_once_with("🎨 Стилизую…")
+
+
+@pytest.mark.asyncio
+async def test_manual_stylize_prompt_keeps_author_voice_over_persona(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    tg_user_id = 970004
+    original_text = (
+        "Я был на встрече.\n\n"
+        "Подробности: https://example.test/author\n\n"
+        "Второй абзац."
+    )
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=tg_user_id,
+            tg_channel_id=-100970000004,
+        )
+        draft_id = await repos.create_draft(
+            session,
+            channel.id,
+            None,
+            original_text,
+            source="manual",
+        )
+        persona = await repos.get_prompt_block_by_code(
+            session,
+            "persona",
+            "correspondent",
+        )
+        assert persona is not None
+        await repos.set_channel_prompt_block(
+            session,
+            channel.id,
+            "persona",
+            persona.id,
+        )
+        await session.commit()
+
+    fake_llm = FakeStylizeLLM(original_text)
+    monkeypatch.setattr(handlers_drafts, "session_factory", session_factory)
+    monkeypatch.setattr(
+        handlers_drafts,
+        "_make_llm_client",
+        lambda: fake_llm,
+    )
+    monkeypatch.setattr(
+        handlers_drafts,
+        "refresh_draft_previews",
+        AsyncMock(return_value=None),
+    )
+
+    callback = _callback(f"draft:stylize:{draft_id}", tg_user_id)
+    await handlers_drafts.stylize_draft(callback, AsyncMock())
+
+    system = fake_llm.messages[0]["content"]
+    user = fake_llm.messages[1]["content"]
+    assert "Не используй местоимение «я»" in system
+    assert "Ты — стилист-редактор" in system
+    assert "Сохраняй ссылки автора" in system
+    assert "Сохраняй логическую структуру исходника" in system
+    assert STYLIZE_PRIORITY_PROMPT in system
+    assert (
+        system.index("Образ автора")
+        < system.index(STYLIZE_PRIORITY_PROMPT)
+        < system.index("Уложись в")
+    )
+    assert user == f"Исходный текст:\n{original_text}\n"
+    assert "https://example.test/author" in user
+    assert "Второй абзац." in user
 
 
 @pytest.mark.asyncio
