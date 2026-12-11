@@ -35,6 +35,12 @@ class EditDraft(StatesGroup):
     waiting_content = State()
 
 
+class SourceStates(StatesGroup):
+    waiting_username = State()
+    confirming_add = State()
+    confirming_delete = State()
+
+
 class CustomTopicStates(StatesGroup):
     waiting_name = State()
     waiting_description = State()

@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     proxy_url: str | None = None
     telegram_api_id: int | None = None
     telegram_api_hash: str = ""
-    telegram_session_path: str = "data/telegram_parser"
+    telegram_session_path: str = "session_data/parser_session"
     telegram_proxy: str = ""
     mysql_dsn: str = "mysql+aiomysql://tgai:tgai@localhost:3306/tgai"
     mysql_ssl: bool = False

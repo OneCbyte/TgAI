@@ -4,7 +4,9 @@ import asyncio
 import inspect
 import logging
 import re
+import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIMIT = 100
 MAX_FLOOD_RETRIES = 2
 DEFAULT_FLOOD_BACKOFF_SEC = 5.0
-MAX_FLOOD_SLEEP_SEC = 60.0
 RECONNECT_BACKOFF_SEC = 1.0
 
 # MVP-эвристика. Список намеренно короткий, чтобы не отбрасывать обычные посты.
@@ -35,6 +36,60 @@ PROMO_WORDS = (
     "жми",
 )
 LINK_RE = re.compile(r"https?://|t\.me/", re.IGNORECASE)
+
+
+class TelegramSessionError(RuntimeError):
+    """The Telethon session is missing or not authorized."""
+
+
+class TelegramChannelError(RuntimeError):
+    """The Telegram channel cannot be read or is not a public broadcast."""
+
+
+class _TelegramFloodGate:
+    """Account-wide pause for all Telegram requests after FloodWait."""
+
+    def __init__(self) -> None:
+        self._blocked_until = 0.0
+        self._lock = asyncio.Lock()
+
+    async def wait(self) -> None:
+        while True:
+            async with self._lock:
+                delay = self._blocked_until - time.monotonic()
+            if delay <= 0:
+                return
+            logger.warning(
+                "Telegram FloodWait: пауза всех TG-запросов %.1f сек",
+                delay,
+            )
+            await asyncio.sleep(delay)
+
+    async def block(self, seconds: Any) -> float:
+        try:
+            value = max(0.0, float(seconds))
+        except (TypeError, ValueError):
+            value = DEFAULT_FLOOD_BACKOFF_SEC
+        async with self._lock:
+            until = time.monotonic() + value
+            if until > self._blocked_until:
+                self._blocked_until = until
+        logger.warning(
+            "Telegram FloodWait: блокирую все TG-запросы на %.1f сек",
+            value,
+        )
+        return value
+
+
+_FLOOD_GATE = _TelegramFloodGate()
+
+
+@dataclass(frozen=True)
+class TelegramChannelPreview:
+    tg_channel_id: int
+    username: str | None
+    title: str | None
+    items: list[NewsItem]
 
 
 class TelegramParser:
@@ -165,6 +220,33 @@ class TelegramParser:
         )
         return items
 
+    async def preview_channel(
+        self,
+        *,
+        limit: int = 10,
+    ) -> TelegramChannelPreview:
+        """Read a public broadcast channel without writing anything."""
+
+        client = await self._get_client()
+        entity = await self._get_entity(client)
+        if not bool(getattr(entity, "broadcast", False)):
+            raise TelegramChannelError(
+                "Это не публичный broadcast-канал: добавление источника "
+                "поддерживается только для каналов."
+            )
+        messages = await self._collect_messages(
+            client,
+            None,
+            max(1, int(limit)),
+            entity=entity,
+        )
+        return TelegramChannelPreview(
+            tg_channel_id=int(getattr(entity, "id", self.channel)),
+            username=getattr(entity, "username", None),
+            title=getattr(entity, "title", None),
+            items=self._map_messages(messages),
+        )
+
     async def close(self) -> None:
         if self._owns_client and self._client is not None:
             disconnect = getattr(self._client, "disconnect", None)
@@ -172,6 +254,24 @@ class TelegramParser:
                 result = disconnect()
                 if inspect.isawaitable(result):
                     await result
+
+    async def _get_entity(self, client: Any) -> Any:
+        for attempt in range(MAX_FLOOD_RETRIES + 1):
+            await _FLOOD_GATE.wait()
+            try:
+                return await client.get_entity(self.channel)
+            except Exception as exc:
+                if _is_flood_wait(exc):
+                    await _FLOOD_GATE.block(_flood_delay(exc))
+                    if attempt < MAX_FLOOD_RETRIES:
+                        continue
+                    raise TelegramChannelError(
+                        "Telegram временно ограничил запросы; попробуйте позже."
+                    ) from exc
+                raise TelegramChannelError(
+                    f"Не удалось прочитать Telegram-канал: {exc}"
+                ) from exc
+        raise TelegramChannelError("Не удалось прочитать Telegram-канал.")
 
     async def _get_client(self) -> Any:
         if self._client is None:
@@ -193,8 +293,9 @@ class TelegramParser:
                 if inspect.isawaitable(authorized):
                     authorized = await authorized
                 if not authorized:
-                    raise RuntimeError(
-                        "Telegram session is not authorized; create a session first"
+                    raise TelegramSessionError(
+                        "Telegram-сессия не авторизована. "
+                        "Перезапустите авторизацию Telethon."
                     )
         return client
 
@@ -217,10 +318,23 @@ class TelegramParser:
 
         session_path = (
             self._session_path
-            or _setting("telegram_session_path", "data/telegram_parser")
+            or _setting(
+                "telegram_session_path",
+                "session_data/parser_session",
+            )
         )
         path = Path(session_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        parent = path.parent if path.parent != Path("") else Path(".")
+        parent.mkdir(parents=True, exist_ok=True)
+        session_file = (
+            path if path.suffix == ".session" else Path(f"{path}.session")
+        )
+        if not session_file.is_file() or session_file.stat().st_size == 0:
+            raise TelegramSessionError(
+                f"Session-файл Telegram не найден: {session_file}. "
+                "Положите авторизованную session в session_data/ или "
+                "перезапустите авторизацию."
+            )
 
         proxy = self._proxy
         if proxy is None:
@@ -239,8 +353,11 @@ class TelegramParser:
         client: Any,
         last_message_id: int | None,
         limit: int,
+        *,
+        entity: Any | None = None,
     ) -> list[Any]:
         for attempt in range(MAX_FLOOD_RETRIES + 1):
+            await _FLOOD_GATE.wait()
             try:
                 messages: list[Any] = []
                 kwargs: dict[str, Any] = {"limit": limit}
@@ -248,27 +365,19 @@ class TelegramParser:
                     kwargs["min_id"] = last_message_id
                     kwargs["reverse"] = True
                 async for message in client.iter_messages(
-                    self.channel,
+                    entity or self.channel,
                     **kwargs,
                 ):
                     messages.append(message)
                 return messages
             except Exception as exc:
                 if _is_flood_wait(exc):
+                    await _FLOOD_GATE.block(_flood_delay(exc))
                     if attempt < MAX_FLOOD_RETRIES:
-                        delay = _flood_delay(exc)
-                        logger.warning(
-                            "Telegram FloodWait for %s: retry in %.1fs",
-                            self.source_code,
-                            delay,
-                        )
-                        await asyncio.sleep(delay)
                         continue
-                    logger.warning(
-                        "Telegram FloodWait for %s exhausted retries",
-                        self.source_code,
-                    )
-                    return []
+                    raise TelegramChannelError(
+                        "Telegram временно ограничил запросы; попробуйте позже."
+                    ) from exc
                 if (
                     isinstance(exc, (ConnectionError, OSError))
                     and attempt < 1
@@ -380,6 +489,21 @@ def build_telegram_parser(
     return TelegramParser.from_source(source_code, config)
 
 
+def build_telegram_preview_parser(
+    username: str,
+    *,
+    client: Any | None = None,
+) -> TelegramParser:
+    normalized = username.lstrip("@").strip()
+    return TelegramParser(
+        source_code=f"preview_{normalized}",
+        channel_id=normalized,
+        username=normalized,
+        client=client,
+        limit=10,
+    )
+
+
 def _message_text(message: Any) -> str:
     for attribute in ("text", "message", "caption"):
         value = getattr(message, attribute, None)
@@ -469,7 +593,14 @@ def _flood_delay(exc: Exception) -> float:
         value = float(seconds)
     except (TypeError, ValueError):
         value = DEFAULT_FLOOD_BACKOFF_SEC
-    return min(max(value, 0.0), MAX_FLOOD_SLEEP_SEC)
+    return max(value, 0.0)
 
 
-__all__ = ["TelegramParser", "build_telegram_parser"]
+__all__ = [
+    "TelegramParser",
+    "TelegramChannelError",
+    "TelegramChannelPreview",
+    "TelegramSessionError",
+    "build_telegram_parser",
+    "build_telegram_preview_parser",
+]

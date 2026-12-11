@@ -1103,6 +1103,98 @@ async def get_source_by_code(
     )
 
 
+async def create_source(
+    session: AsyncSession,
+    *,
+    code: str,
+    display_name: str | None,
+    kind: str,
+    config: dict | None = None,
+    poll_interval_sec: int = 120,
+    is_enabled: int = 1,
+) -> int:
+    if kind not in ("site", "telegram", "tbd"):
+        raise ValueError(f"Unknown source kind: {kind}")
+    existing = await get_source_by_code(session, code)
+    if existing is not None:
+        if existing.kind != kind:
+            raise ValueError(
+                f"Source {code} already exists with kind {existing.kind}"
+            )
+        return existing.id
+    result = await session.execute(
+        mysql_insert(m.Source).values(
+            code=code,
+            display_name=display_name,
+            kind=kind,
+            config=config,
+            poll_interval_sec=poll_interval_sec,
+            is_enabled=is_enabled,
+        )
+    )
+    source_id = result.lastrowid
+    if source_id is None:
+        source_id = await session.scalar(
+            select(m.Source.id).where(m.Source.code == code)
+        )
+    if source_id is None:
+        raise RuntimeError("Source insert completed without returning an id")
+    return int(source_id)
+
+
+async def list_channel_sources(
+    session: AsyncSession,
+    channel_id: int,
+) -> list[dict]:
+    result = await session.execute(
+        select(m.ChannelSource, m.Source, m.TelegramSource)
+        .join(m.Source, m.Source.id == m.ChannelSource.source_id)
+        .outerjoin(
+            m.TelegramSource,
+            m.TelegramSource.source_id == m.Source.id,
+        )
+        .where(m.ChannelSource.channel_id == channel_id)
+        .order_by(m.ChannelSource.id.asc())
+    )
+    return [
+        {
+            "channel_source": channel_source,
+            "source": source,
+            "telegram_source": telegram_source,
+        }
+        for channel_source, source, telegram_source in result.all()
+    ]
+
+
+async def count_source_channels(
+    session: AsyncSession,
+    source_id: int,
+    *,
+    exclude_channel_id: int | None = None,
+) -> int:
+    statement = select(func.count(m.ChannelSource.id)).where(
+        m.ChannelSource.source_id == source_id
+    )
+    if exclude_channel_id is not None:
+        statement = statement.where(
+            m.ChannelSource.channel_id != exclude_channel_id
+        )
+    return int(await session.scalar(statement) or 0)
+
+
+async def delete_source_if_unused(
+    session: AsyncSession,
+    source_id: int,
+) -> bool:
+    count = await count_source_channels(session, source_id)
+    if count:
+        return False
+    result = await session.execute(
+        delete(m.Source).where(m.Source.id == source_id)
+    )
+    return (result.rowcount or 0) > 0
+
+
 async def create_telegram_source(
     session: AsyncSession,
     *,

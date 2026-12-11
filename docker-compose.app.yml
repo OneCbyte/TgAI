@@ -27,6 +27,8 @@ services:
     environment:
       MYSQL_DSN: mysql+aiomysql://${MYSQL_USER:-tgai}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-tgai}
       REDIS_URL: redis://redis:6379/${REDIS_DB:-2}
+    volumes:
+      - ./session_data:/app/session_data:rw
     depends_on:
       mysql:
         condition: service_healthy

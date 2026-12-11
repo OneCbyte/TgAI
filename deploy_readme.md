@@ -1,6 +1,6 @@
 # Запуск NewsShifter локально (Windows / PowerShell)
 
-> **Текущее состояние:** production-поток собирает новости Lenta.ru, РБК и Telegram-источников в глобальный пул, группирует события, роутит кастомные темы через DeepSeek, создаёт черновики для каналов и публикует их вручную после согласования или автоматически. Bot, ARQ Worker, TG-parser, MySQL и Redis контейнеризованы через `docker-compose.prod.yml`; пока весь стек запускается на ПК, перенос на VPS отложен. Флага `USE_STUBS` в runtime нет. Не реализованы парсер `t.me/s`, источник `news_tbd` и DeepSeek circuit breaker.
+> **Текущее состояние:** production-поток собирает новости Lenta.ru, РБК и Telegram-источников в глобальный пул, группирует события, роутит кастомные темы через DeepSeek, создаёт черновики для каналов и публикует их вручную после согласования или автоматически. Bot, ARQ Worker, MySQL и Redis контейнеризованы через `docker-compose.prod.yml`; Telegram-сбор работает внутри Worker. Пока весь стек запускается на ПК, перенос на VPS отложен. Флага `USE_STUBS` в runtime нет. Не реализованы парсер `t.me/s`, источник `news_tbd` и DeepSeek circuit breaker.
 >
 > Канонические PlantUML-диаграммы — [`uml_diagrams/README.md`](uml_diagrams/README.md): обзорная ERD на 31 таблицу, пять доменных ERD, C4 и sequence. Mermaid-дубли и старые схемы — в `uml_diagrams/_archive/`.
 
@@ -112,6 +112,12 @@ docker compose -f docker-compose.prod.yml up -d mysql redis
 docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
 docker compose -f docker-compose.prod.yml up -d bot worker
 docker compose -f docker-compose.prod.yml ps
+```
+
+Worker монтирует `./session_data:/app/session_data:rw`. Положите авторизованную Telethon-сессию в `session_data/parser_session.session`, задайте `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` и `TELEGRAM_SESSION_PATH=session_data/parser_session`. Проверка живой сессии:
+
+```powershell
+python -m scripts.smoke_telegram --channels durov,telegram --limit 3
 ```
 
 Для DBeaver локально добавьте override ко всем командам Compose, меняющим сервисы:
@@ -402,14 +408,14 @@ Get-CimInstance Win32_Process |
 
 ## Что ещё не реализовано
 
-- Telegram-пресет и интеграция источника `news_tbd`.
+- Интеграция источника `news_tbd`.
 - Circuit breaker и расширенная обработка инцидентов DeepSeek.
 - VPS-перенос, CI/CD, метрики/трейсинг и нагрузочные тесты; текущий Docker Compose stack запускается на ПК.
 
 ## Ограничения текущего состояния
 
-- Production Worker использует реальные DeepSeek API для группировки и генерации; нужны `DEEPSEEK_GROUPER_API_KEY` и `DEEPSEEK_GENERATOR_API_KEY` либо общий legacy `DEEPSEEK_API_KEY`. `MockLLMClient` используется в тестах, переключателя `USE_STUBS` в runtime нет.
-- Подключены источники Lenta.ru и РБК. Telegram-пресет и источник `news_tbd` не реализованы. Для темы `forces` нет активного маппинга источников.
+- Production Worker использует реальные DeepSeek API для группировки, генерации и роутинга; нужны `DEEPSEEK_GROUPER_API_KEY`, `DEEPSEEK_GENERATOR_API_KEY` и `DEEPSEEK_ROUTER_API_KEY` либо общий legacy `DEEPSEEK_API_KEY`. `MockLLMClient` используется в тестах, переключателя `USE_STUBS` в runtime нет.
+- Подключены источники Lenta.ru и РБК, а также публичные Telegram-каналы через Telethon. Источник `news_tbd` не реализован. Для темы `forces` нет активного маппинга источников.
 - Просроченные необработанные группы удаляются без архива; `event_history` хранит якоря событий 14 дней.
 - Тесты мокают внешние вызовы; живые проверки Telegram и DeepSeek выполняются отдельно.
 - `docker-compose.yml` — dev-инфраструктура (MySQL/Redis); `docker-compose.prod.yml` контейнеризует также bot/worker. На текущем этапе production stack запускается на ПК, VPS-перенос отложен.

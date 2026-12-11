@@ -13,6 +13,7 @@ config.py*
 # Telegram session files
 *.session
 *.session-journal
+session_data/
 
 # Python bytecode and caches
 __pycache__/

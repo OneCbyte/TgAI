@@ -7,7 +7,7 @@ from config import settings
 from db import models as m
 from db import repos
 from db.session import make_engine, make_session_factory, utcnow
-from notifications import notify_chat
+from notifications import notify_chat, notify_operator
 from redis_config import build_redis_settings
 from redis_keys import source_lock
 from routing.service import route_groups
@@ -118,6 +118,32 @@ async def tick_collector(ctx: dict) -> None:
                     "Ошибка сбора источника source_id=%s",
                     source.id,
                 )
+                if getattr(source, "kind", None) == "telegram":
+                    async with session_factory() as session:
+                        marked = await repos.mark_telegram_source_error(
+                            session,
+                            source.id,
+                        )
+                        await session.commit()
+                    if (
+                        marked is not None
+                        and marked[1] == "paused"
+                        and ctx.get("bot") is not None
+                    ):
+                        await notify_operator(
+                            ctx["bot"],
+                            f"⚠️ Telegram-источник {source.code} остановлен "
+                            f"после {marked[0]} ошибок подряд. "
+                            "Проверьте session и доступность канала.",
+                        )
+            else:
+                if getattr(source, "kind", None) == "telegram":
+                    async with session_factory() as session:
+                        await repos.mark_telegram_source_success(
+                            session,
+                            source.id,
+                        )
+                        await session.commit()
 
     async with session_factory() as session:
         try:

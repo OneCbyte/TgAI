@@ -17,6 +17,7 @@ from bot import (
     handlers_prompts,
     handlers_queue,
     handlers_settings,
+    handlers_sources,
     handlers_topics,
 )
 from bot.commands import BOT_COMMANDS
@@ -53,6 +54,7 @@ dp = Dispatcher(storage=storage)
 dp.include_router(handlers_connect.router)
 dp.include_router(handlers_main_menu.router)
 dp.include_router(handlers_topics.router)
+dp.include_router(handlers_sources.router)
 dp.include_router(handlers_settings.router)
 dp.include_router(handlers_content.router)
 dp.include_router(handlers_prompts.router)

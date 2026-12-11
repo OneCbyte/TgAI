@@ -5,6 +5,9 @@
 .env.*
 config.py
 config.py*
+session_data
+*.session
+*.session-journal
 .venv
 venv
 env

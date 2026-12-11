@@ -1,10 +1,17 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from contracts.interfaces import NewsParser
 from parsers.registry import create_parser
-from parsers.telegram import TelegramParser
+from parsers.telegram import (
+    TelegramChannelError,
+    TelegramParser,
+    TelegramSessionError,
+    _flood_delay,
+)
+from scripts.smoke_telegram import smoke_channel
 
 
 class FloodWaitError(Exception):
@@ -51,10 +58,21 @@ class FakeTelegramClient:
         messages: list[FakeMessage],
         *,
         fail_flood_once: bool = False,
+        broadcast: bool = True,
     ) -> None:
         self.messages = list(messages)
         self.fail_flood_once = fail_flood_once
+        self.broadcast = broadcast
         self.calls: list[tuple[object, dict]] = []
+        self.entity = SimpleNamespace(
+            id=123,
+            username="demo",
+            title="Demo channel",
+            broadcast=broadcast,
+        )
+
+    async def get_entity(self, entity):
+        return self.entity
 
     async def iter_messages(self, entity, **kwargs):
         self.calls.append((entity, dict(kwargs)))
@@ -212,6 +230,79 @@ async def test_flood_wait_is_retried_without_raising() -> None:
     assert [item.external_id for item in items] == ["123:1"]
     assert cursor == 1
     assert len(client.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_preview_channel_reads_without_joining() -> None:
+    client = FakeTelegramClient(
+        [
+            FakeMessage(1, "Первый пост"),
+            FakeMessage(2, "Второй пост"),
+            FakeMessage(3, "Третий пост"),
+        ]
+    )
+    parser = _parser(client)
+
+    preview = await parser.preview_channel(limit=2)
+
+    assert preview.tg_channel_id == 123
+    assert preview.username == "demo"
+    assert preview.title == "Demo channel"
+    assert [item.title for item in preview.items] == [
+        "Второй пост",
+        "Третий пост",
+    ]
+    assert client.calls[0][1]["limit"] == 2
+
+
+@pytest.mark.asyncio
+async def test_preview_rejects_non_broadcast_channel() -> None:
+    parser = _parser(FakeTelegramClient([], broadcast=False))
+
+    with pytest.raises(TelegramChannelError, match="broadcast"):
+        await parser.preview_channel()
+
+
+@pytest.mark.asyncio
+async def test_missing_session_file_raises_clear_error(tmp_path) -> None:
+    parser = TelegramParser(
+        source_code="tg_1",
+        channel_id=1,
+        api_id=1,
+        api_hash="test-hash",
+        session_path=str(tmp_path / "missing_session"),
+    )
+
+    with pytest.raises(TelegramSessionError, match="Session-файл"):
+        await parser.fetch_after(None)
+
+
+def test_flood_wait_seconds_are_not_capped() -> None:
+    assert _flood_delay(FloodWaitError(3600)) == 3600
+
+
+@pytest.mark.asyncio
+async def test_smoke_channel_uses_preview_parser() -> None:
+    class FakePreviewParser:
+        async def preview_channel(self, *, limit: int):
+            return SimpleNamespace(
+                tg_channel_id=1,
+                username="demo",
+                title="Demo",
+                items=[],
+            )
+
+        async def close(self):
+            return None
+
+    preview = await smoke_channel(
+        "demo",
+        limit=3,
+        parser_factory=lambda username: FakePreviewParser(),
+    )
+
+    assert preview.username == "demo"
+    assert preview.tg_channel_id == 1
 
 
 def test_registry_creates_telegram_parser_from_config() -> None:

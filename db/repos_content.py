@@ -446,9 +446,18 @@ async def get_ripe_sources(session: AsyncSession) -> list[m.Source]:
     )
     statement = (
         select(m.Source)
+        .outerjoin(
+            m.TelegramSource,
+            m.TelegramSource.source_id == m.Source.id,
+        )
         .where(
             m.Source.is_enabled == 1,
             m.Source.kind.in_(("site", "telegram")),
+            or_(
+                m.Source.kind != "telegram",
+                m.TelegramSource.status.is_(None),
+                m.TelegramSource.status != "paused",
+            ),
             or_(
                 m.Source.last_parsed_at.is_(None),
                 elapsed_seconds >= m.Source.poll_interval_sec,
@@ -518,6 +527,42 @@ async def update_telegram_source_cursor(
     )
 
 
+async def mark_telegram_source_error(
+    session: AsyncSession,
+    source_id: int,
+) -> tuple[int, str] | None:
+    row = await session.scalar(
+        select(m.TelegramSource)
+        .where(m.TelegramSource.source_id == source_id)
+        .with_for_update()
+    )
+    if row is None:
+        return None
+    row.error_count += 1
+    row.status = "paused" if row.error_count >= 5 else "error"
+    await session.flush()
+    return row.error_count, row.status
+
+
+async def mark_telegram_source_success(
+    session: AsyncSession,
+    source_id: int,
+) -> bool:
+    row = await session.scalar(
+        select(m.TelegramSource)
+        .where(m.TelegramSource.source_id == source_id)
+        .with_for_update()
+    )
+    if row is None:
+        return False
+    row.error_count = 0
+    if row.status != "removed":
+        row.status = "active"
+    row.last_parsed_at = utcnow()
+    await session.flush()
+    return True
+
+
 async def get_visible_source_ids(
     session: AsyncSession,
     channel_id: int,
@@ -532,6 +577,30 @@ async def get_visible_source_ids(
     )
     result = await session.execute(site_ids.union(telegram_ids))
     return {int(source_id) for source_id in result.scalars().all()}
+
+
+async def get_source_last_post_times(
+    session: AsyncSession,
+    source_ids: list[int],
+) -> dict[int, datetime]:
+    if not source_ids:
+        return {}
+    result = await session.execute(
+        select(
+            m.GroupedNewsSource.source_id,
+            func.max(m.GroupedNewsSource.published_at),
+        )
+        .where(
+            m.GroupedNewsSource.source_id.in_(source_ids),
+            m.GroupedNewsSource.published_at.is_not(None),
+        )
+        .group_by(m.GroupedNewsSource.source_id)
+    )
+    return {
+        int(source_id): published_at
+        for source_id, published_at in result.all()
+        if published_at is not None
+    }
 
 
 async def get_source_kinds(session: AsyncSession) -> dict[int, str]:

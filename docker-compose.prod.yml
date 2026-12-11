@@ -37,6 +37,8 @@ services:
   worker:
     <<: *app
     command: ["/app/scripts/run_worker.sh"]
+    volumes:
+      - ./session_data:/app/session_data:rw
 
   migrate:
     <<: *app
