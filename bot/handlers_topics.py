@@ -16,9 +16,13 @@ from bot.topic_keywords import (
     parse_manual_keywords,
     profile_to_data,
 )
+from bot.topic_templates import TopicTemplateError, load_topic_templates
 from bot.ui import callback_int, safe_edit_text
 from db import repos
-from db.repos_custom_topics import CustomTopicLimitExceeded
+from db.repos_custom_topics import (
+    CustomTopicLimitExceeded,
+    CustomTopicTemplateExists,
+)
 from llm.deepseek import build_generator_client, build_grouper_client
 from routing.matcher import select_candidates
 from routing.service import filter_by_strictness, verify_candidates
@@ -115,6 +119,30 @@ def _channel_hint(context: dict) -> str:
     )
 
 
+def _own_topics_count(topics: list) -> int:
+    return sum(1 for topic in topics if topic.template_code is None)
+
+
+def _template_topics_count(topics: list) -> int:
+    return sum(1 for topic in topics if topic.template_code is not None)
+
+
+def _template_badge(topic) -> str:
+    return " · 🏷 шаблон" if topic.template_code else ""
+
+
+def _template_short_description(description: str) -> str:
+    return _truncate(" ".join(description.split()), 120)
+
+
+async def _load_templates_safely() -> tuple[list, str | None]:
+    try:
+        return load_topic_templates(), None
+    except TopicTemplateError as exc:
+        logger.warning("Шаблоны тем недоступны: %s", exc)
+        return [], str(exc)
+
+
 def _scope_label(scope_mode: str, rubric_names: list[str]) -> str:
     if scope_mode == "broad":
         if not rubric_names:
@@ -161,6 +189,20 @@ async def _render_topics_list(
         )
         broad_topics = await repos.list_broad_topics(session)
         await session.commit()
+    templates, template_error = await _load_templates_safely()
+    own_count = _own_topics_count(topics)
+    template_count = _template_topics_count(topics)
+    added_codes = {
+        topic.template_code
+        for topic in topics
+        if topic.template_code is not None
+    }
+    can_add_template = any(
+        template.code not in added_codes for template in templates
+    )
+    can_create = (
+        own_count < repos.CUSTOM_TOPICS_LIMIT or can_add_template
+    )
     names = {topic.id: topic.name_ru for topic in broad_topics}
     rubric_names = _rubric_names_by_topic(broad_map, names)
 
@@ -168,12 +210,19 @@ async def _render_topics_list(
         "🗂 <b>Мои темы</b>",
         _channel_hint(context),
         "",
-        f"<b>Тем: {len(topics)} из {repos.CUSTOM_TOPICS_LIMIT}</b>",
+        f"<b>Своих тем: {own_count} из {repos.CUSTOM_TOPICS_LIMIT}"
+        f" · Из шаблонов: {template_count}</b>",
         menu_ui.format_hint(
             f"Доступ: {menu_ui.role_label(context['role'])}. "
             "Создавать и править темы могут владелец и администратор."
         ),
     ]
+    if template_error:
+        lines.append(
+            menu_ui.format_hint(
+                "Шаблоны тем временно недоступны; своя тема создаётся."
+            )
+        )
     if not topics:
         lines.extend(
             [
@@ -190,7 +239,8 @@ async def _render_topics_list(
                 context.get("timezone"),
             )
             list_lines.append(
-                f"{index}. <b>{html.escape(topic.name)}</b> — "
+                f"{index}. <b>{html.escape(topic.name)}</b>"
+                f"{_template_badge(topic)} — "
                 f"{STATUS_LABELS.get(topic.status, topic.status)} · "
                 f"{_scope_label(topic.scope_mode, rubric_names.get(topic.id, []))} · "
                 f"{STRICTNESS_LABELS.get(topic.strictness, topic.strictness)} · "
@@ -201,7 +251,8 @@ async def _render_topics_list(
     items = [
         (
             f"{STATUS_EMOJI.get(topic.status, '•')} "
-            f"{_truncate(topic.name)}",
+            f"{_truncate(topic.name)}"
+            + (" 🏷" if topic.template_code else ""),
             f"{kb.TOPIC_OPEN_PREFIX}{topic.id}",
         )
         for topic in topics
@@ -209,10 +260,7 @@ async def _render_topics_list(
     await _edit(
         callback,
         "\n".join(lines),
-        kb.topics_list_keyboard(
-            items,
-            len(topics) < repos.CUSTOM_TOPICS_LIMIT,
-        ),
+        kb.topics_list_keyboard(items, can_create),
     )
     return True
 
@@ -266,7 +314,8 @@ async def _render_card(
         quality = "нет данных"
 
     lines = [
-        f"🗂 <b>Тема «{html.escape(topic.name)}»</b>",
+        f"🗂 <b>Тема «{html.escape(topic.name)}»</b>"
+        f"{_template_badge(topic)}",
         _channel_hint(context),
         "",
         f"{menu_ui.format_bullet('Область', _scope_label(topic.scope_mode, rubric_names))}",
@@ -916,8 +965,9 @@ async def _save_topic(
             await session.commit()
     except CustomTopicLimitExceeded:
         await callback.answer(
-            f"Лимит тем: {repos.CUSTOM_TOPICS_LIMIT}. "
-            "Удалите одну из тем, чтобы создать новую.",
+            f"Лимит своих тем: {repos.CUSTOM_TOPICS_LIMIT}. "
+            "Удалите одну из своих тем, чтобы создать новую. "
+            "Шаблоны добавляются отдельно и в лимит не входят.",
             show_alert=True,
         )
         return
@@ -989,6 +1039,26 @@ async def topics_list(
         await callback.answer()
 
 
+async def _creation_state(
+    channel_id: int,
+) -> tuple[list, list, list, str | None]:
+    async with session_factory() as session:
+        topics = await repos.list_custom_topics(session, channel_id)
+        await session.commit()
+    templates, template_error = await _load_templates_safely()
+    added_codes = {
+        topic.template_code
+        for topic in topics
+        if topic.template_code is not None
+    }
+    available = [
+        template
+        for template in templates
+        if template.code not in added_codes
+    ]
+    return topics, templates, available, template_error
+
+
 @router.callback_query(F.data == kb.TOPIC_CREATE)
 async def create_topic(
     callback: types.CallbackQuery,
@@ -997,15 +1067,74 @@ async def create_topic(
     context = await _access_callback(callback)
     if context is None:
         return
-    async with session_factory() as session:
-        topics = await repos.list_custom_topics(
-            session,
-            context["channel"].id,
+    topics, templates, available, template_error = await _creation_state(
+        context["channel"].id,
+    )
+    own_count = _own_topics_count(topics)
+    can_own = own_count < repos.CUSTOM_TOPICS_LIMIT
+    can_template = bool(available)
+    if not can_own and not can_template:
+        message = (
+            "Лимит своих тем исчерпан, шаблоны временно недоступны."
+            if template_error
+            else "Все шаблоны добавлены, лимит своих тем исчерпан."
         )
-        await session.commit()
-    if len(topics) >= repos.CUSTOM_TOPICS_LIMIT:
+        await callback.answer(message, show_alert=True)
+        return
+    await state.clear()
+    lines = [
+        "🧩 <b>Создать тему</b>",
+        _channel_hint(context),
+        "",
+        "<b>Как создать тему?</b>",
+        "• <b>Из шаблона</b> — готовый профиль, добавляется сразу, "
+        "без обращения к ИИ.",
+        "• <b>Своя с нуля</b> — мастер с описанием, ключами и превью.",
+    ]
+    if template_error:
+        lines.extend(
+            [
+                "",
+                menu_ui.format_hint(
+                    "Шаблоны тем временно недоступны: "
+                    f"{html.escape(template_error)}"
+                ),
+            ]
+        )
+    elif templates and not available:
+        lines.extend(
+            [
+                "",
+                menu_ui.format_hint("Все шаблоны уже добавлены."),
+            ]
+        )
+    await _edit(
+        callback,
+        "\n".join(lines),
+        kb.topic_create_choice_keyboard(
+            can_template=can_template,
+            can_own=can_own,
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == kb.TOPIC_CREATE_OWN)
+async def create_topic_own(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _access_callback(callback)
+    if context is None:
+        return
+    topics, _templates, _available, _error = await _creation_state(
+        context["channel"].id,
+    )
+    if _own_topics_count(topics) >= repos.CUSTOM_TOPICS_LIMIT:
         await callback.answer(
-            f"Лимит тем: {repos.CUSTOM_TOPICS_LIMIT}",
+            f"Лимит своих тем: {repos.CUSTOM_TOPICS_LIMIT}. "
+            "Удалите одну из своих тем, чтобы создать новую. "
+            "Шаблоны добавляются отдельно и в лимит не входят.",
             show_alert=True,
         )
         return
@@ -1024,6 +1153,162 @@ async def create_topic(
         kb.cancel_keyboard(),
     )
     await callback.answer()
+
+
+@router.callback_query(F.data == kb.TOPIC_CREATE_TEMPLATE)
+async def create_topic_template(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    context = await _access_callback(callback)
+    if context is None:
+        return
+    topics, templates, available, template_error = await _creation_state(
+        context["channel"].id,
+    )
+    if template_error:
+        await callback.answer(
+            f"Шаблоны тем недоступны: {template_error}",
+            show_alert=True,
+        )
+        return
+    if not templates:
+        await callback.answer("Шаблоны тем не найдены.", show_alert=True)
+        return
+    await state.clear()
+    added_codes = {
+        topic.template_code
+        for topic in topics
+        if topic.template_code is not None
+    }
+    lines = [
+        "🧩 <b>Темы из шаблонов</b>",
+        _channel_hint(context),
+        "",
+        menu_ui.format_hint(
+            "Готовые профили добавляются одной кнопкой. "
+            "ИИ при добавлении не вызывается."
+        ),
+    ]
+    template_lines = []
+    for index, template in enumerate(templates, start=1):
+        marker = " ✅ добавлена" if template.code in added_codes else ""
+        template_lines.append(
+            f"{index}. <b>{html.escape(template.title)}</b>{marker}\n"
+            f"{html.escape(_template_short_description(template.description))}"
+        )
+    lines.extend(["", "<blockquote>" + "\n\n".join(template_lines) + "</blockquote>"])
+    if not available:
+        lines.extend(
+            [
+                "",
+                menu_ui.format_hint("Все шаблоны уже добавлены."),
+            ]
+        )
+    await _edit(
+        callback,
+        "\n".join(lines),
+        kb.topic_templates_keyboard(templates, added_codes),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == kb.TOPIC_TEMPLATE_ADDED)
+async def template_already_added(
+    callback: types.CallbackQuery,
+) -> None:
+    await callback.answer("Этот шаблон уже добавлен", show_alert=True)
+
+
+@router.callback_query(F.data.startswith(kb.TOPIC_TEMPLATE_ADD_PREFIX))
+async def add_topic_template(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    template_code = callback.data.rsplit(":", 1)[-1]
+    context = await _access_callback(callback)
+    if context is None:
+        return
+    try:
+        templates = load_topic_templates()
+    except TopicTemplateError as exc:
+        await callback.answer(
+            f"Шаблоны тем недоступны: {exc}",
+            show_alert=True,
+        )
+        return
+    template = next(
+        (item for item in templates if item.code == template_code),
+        None,
+    )
+    if template is None:
+        await callback.answer(
+            "Шаблон не найден или больше неактивен.",
+            show_alert=True,
+        )
+        return
+    try:
+        async with session_factory() as session:
+            topics = await repos.list_custom_topics(
+                session,
+                context["channel"].id,
+            )
+            if any(
+                topic.template_code == template.code
+                for topic in topics
+            ):
+                await session.rollback()
+                await callback.answer(
+                    "Этот шаблон уже добавлен",
+                    show_alert=True,
+                )
+                return
+            broad_topic_ids: list[int] = []
+            if template.scope_mode == "broad":
+                for broad_code in template.broad_topics:
+                    broad_topic = await repos.get_topic_by_code(
+                        session,
+                        broad_code,
+                    )
+                    if broad_topic is None:
+                        raise ValueError(
+                            f"В шаблоне указана неизвестная рубрика: "
+                            f"{broad_code}"
+                        )
+                    broad_topic_ids.append(broad_topic.id)
+            saved_id = await repos.create_custom_topic(
+                session,
+                channel_id=context["channel"].id,
+                created_by_client_id=context["client_id"],
+                name=template.title,
+                description=template.description,
+                scope_mode=template.scope_mode,
+                include_keywords=list(template.include_keywords),
+                synonyms=list(template.synonyms),
+                exclude_keywords=list(template.exclude_keywords),
+                strictness=template.strictness,
+                status="active",
+                template_code=template.code,
+            )
+            if broad_topic_ids:
+                await repos.set_custom_topic_topics(
+                    session,
+                    saved_id,
+                    broad_topic_ids,
+                    bump_version=False,
+                )
+            await session.commit()
+    except CustomTopicTemplateExists:
+        await callback.answer(
+            "Этот шаблон уже добавлен",
+            show_alert=True,
+        )
+        return
+    except (ValueError, TopicTemplateError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
+    await callback.answer("Тема добавлена")
+    await _render_card(callback, state, saved_id)
 
 
 @router.callback_query(F.data.startswith(kb.TOPIC_OPEN_PREFIX))

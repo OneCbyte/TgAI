@@ -95,6 +95,133 @@ async def test_custom_topic_limit_is_transactional(
 
 
 @pytest.mark.asyncio
+async def test_template_topics_are_outside_own_limit_and_keep_origin(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950010,
+            tg_channel_id=-100950000010,
+        )
+        owner_id = channel.created_by_client_id
+        for index in range(repos.CUSTOM_TOPICS_LIMIT):
+            await repos.create_custom_topic(
+                session,
+                **_topic_kwargs(channel, owner_id, index),
+            )
+        await session.commit()
+
+        template_id = await repos.create_custom_topic(
+            session,
+            channel_id=channel.id,
+            created_by_client_id=owner_id,
+            name="Экономика и финансы",
+            description="Шаблонная тема",
+            scope_mode="all",
+            status="active",
+            template_code="economy_finance",
+        )
+        await session.commit()
+
+        with pytest.raises(repos.CustomTopicLimitExceeded):
+            await repos.create_custom_topic(
+                session,
+                **_topic_kwargs(channel, owner_id, 99),
+            )
+        with pytest.raises(repos.CustomTopicTemplateExists):
+            await repos.create_custom_topic(
+                session,
+                channel_id=channel.id,
+                created_by_client_id=owner_id,
+                name="Экономика и финансы",
+                description="Шаблонная тема",
+                scope_mode="all",
+                status="active",
+                template_code="economy_finance",
+            )
+
+        second_template_id = await repos.create_custom_topic(
+            session,
+            channel_id=channel.id,
+            created_by_client_id=owner_id,
+            name="Технологии и ИИ",
+            description="Второй шаблон",
+            scope_mode="all",
+            status="active",
+            template_code="tech_ai",
+        )
+        updated = await repos.update_custom_topic(
+            session,
+            template_id,
+            description="Обновлённое описание шаблонной темы",
+        )
+        await session.commit()
+        assert updated is not None
+        assert updated.template_code == "economy_finance"
+        assert updated.version == 2
+        assert second_template_id != template_id
+
+        own_count = await session.scalar(
+            select(func.count(m.CustomTopic.id)).where(
+                m.CustomTopic.channel_id == channel.id,
+                m.CustomTopic.template_code.is_(None),
+            )
+        )
+        assert own_count == repos.CUSTOM_TOPICS_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_deleting_own_topic_frees_slot_but_template_does_not(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=950011,
+            tg_channel_id=-100950000011,
+        )
+        owner_id = channel.created_by_client_id
+        own_ids = []
+        for index in range(repos.CUSTOM_TOPICS_LIMIT):
+            own_ids.append(
+                await repos.create_custom_topic(
+                    session,
+                    **_topic_kwargs(channel, owner_id, index),
+                )
+            )
+        template_id = await repos.create_custom_topic(
+            session,
+            channel_id=channel.id,
+            created_by_client_id=owner_id,
+            name="Шаблон",
+            description="Шаблонная тема",
+            scope_mode="all",
+            status="active",
+            template_code="life_society",
+        )
+        await session.commit()
+
+        assert await repos.delete_custom_topic(session, own_ids[0])
+        await session.commit()
+        await repos.create_custom_topic(
+            session,
+            **_topic_kwargs(channel, owner_id, 100),
+        )
+        await session.commit()
+
+        assert await repos.delete_custom_topic(session, template_id)
+        await session.commit()
+        with pytest.raises(repos.CustomTopicLimitExceeded):
+            await repos.create_custom_topic(
+                session,
+                **_topic_kwargs(channel, owner_id, 101),
+            )
+
+
+@pytest.mark.asyncio
 async def test_custom_topic_requires_owner_or_admin(
     session_factory,
     make_channel,

@@ -15,6 +15,10 @@ class CustomTopicLimitExceeded(Exception):
     pass
 
 
+class CustomTopicTemplateExists(Exception):
+    pass
+
+
 ALLOWED_STATUSES = frozenset({"draft", "active", "paused"})
 CONTENT_FIELDS = frozenset(
     {
@@ -162,6 +166,7 @@ async def create_custom_topic(
     exclude_keywords: list | None = None,
     strictness: str = "norm",
     status: str = "draft",
+    template_code: str | None = None,
 ) -> int:
     if status not in ALLOWED_STATUSES:
         raise ValueError(f"Unknown custom topic status: {status}")
@@ -184,15 +189,28 @@ async def create_custom_topic(
         created_by_client_id,
     )
 
-    count = await session.scalar(
-        select(func.count(m.CustomTopic.id)).where(
-            m.CustomTopic.channel_id == channel_id
+    if template_code is not None:
+        existing_template_id = await session.scalar(
+            select(m.CustomTopic.id).where(
+                m.CustomTopic.channel_id == channel_id,
+                m.CustomTopic.template_code == template_code,
+            )
         )
-    )
-    if int(count or 0) >= CUSTOM_TOPICS_LIMIT:
-        raise CustomTopicLimitExceeded(
-            f"Channel {channel_id} already has {CUSTOM_TOPICS_LIMIT} topics"
+        if existing_template_id is not None:
+            raise CustomTopicTemplateExists(
+                f"Channel {channel_id} already has template {template_code}"
+            )
+    else:
+        count = await session.scalar(
+            select(func.count(m.CustomTopic.id)).where(
+                m.CustomTopic.channel_id == channel_id,
+                m.CustomTopic.template_code.is_(None),
+            )
         )
+        if int(count or 0) >= CUSTOM_TOPICS_LIMIT:
+            raise CustomTopicLimitExceeded(
+                f"Channel {channel_id} already has {CUSTOM_TOPICS_LIMIT} topics"
+            )
 
     topic = m.CustomTopic(
         channel_id=channel_id,
@@ -205,6 +223,7 @@ async def create_custom_topic(
         exclude_keywords=exclude_keywords,
         strictness=strictness,
         status=status,
+        template_code=template_code,
         version=1,
     )
     session.add(topic)
@@ -499,6 +518,7 @@ async def list_grouped_news_custom_topics(
 
 __all__ = [
     "CustomTopicLimitExceeded",
+    "CustomTopicTemplateExists",
     "list_channels_with_active_custom_topics",
     "list_broad_topics",
     "get_custom_topics_last_match",

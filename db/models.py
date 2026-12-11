@@ -827,6 +827,10 @@ class CustomTopic(TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
+    template_code: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
     scope_mode: Mapped[str] = mapped_column(
         Enum("all", "broad", name="custom_topic_scope"),
         nullable=False,

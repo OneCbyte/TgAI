@@ -194,14 +194,24 @@ async def _setup_event(
         return channel.id, group.id, channel.created_by_client_id
 
 
-async def _start_wizard(
+async def _open_own_wizard(
     session_factory,
     state,
     tg_user_id: int,
 ) -> None:
     callback = _callback(kb.TOPIC_CREATE, tg_user_id)
     await handlers_topics.create_topic(callback, state)
+    own_callback = _callback(kb.TOPIC_CREATE_OWN, tg_user_id)
+    await handlers_topics.create_topic_own(own_callback, state)
     assert state.state == CustomTopicStates.waiting_name
+
+
+async def _start_wizard(
+    session_factory,
+    state,
+    tg_user_id: int,
+) -> None:
+    await _open_own_wizard(session_factory, state, tg_user_id)
 
     message = _message("Экономика", tg_user_id)
     await handlers_topics.receive_name(message, state)
@@ -280,7 +290,7 @@ async def test_topics_list_shows_counter_status_and_access(
     text = callback.message.edit_text.await_args.args[0]
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert "Мои темы" in text
-    assert "Тем: 1 из 10" in text
+    assert "Своих тем: 1 из 10 · Из шаблонов: 0" in text
     assert "Экономика" in text
     assert "активна" in text
     assert "broad" in text
@@ -325,7 +335,193 @@ async def test_admin_can_open_topics(
     text = callback.message.edit_text.await_args.args[0]
     assert "Мои темы" in text
     assert "администратор" in text
-    assert "0 из 10" in text
+    assert "Своих тем: 0 из 10 · Из шаблонов: 0" in text
+
+
+@pytest.mark.asyncio
+async def test_broken_templates_file_does_not_break_topics_list(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=970102,
+            tg_channel_id=-100970000102,
+        )
+        await session.commit()
+
+    def broken_loader():
+        raise handlers_topics.TopicTemplateError("битый YAML")
+
+    monkeypatch.setattr(
+        handlers_topics,
+        "load_topic_templates",
+        broken_loader,
+    )
+    monkeypatch.setattr(
+        handlers_topics,
+        "session_factory",
+        session_factory,
+    )
+    callback = _callback(MENU_MY_TOPICS, 970102)
+    state = FakeState()
+
+    await handlers_topics.open_topics(callback, state)
+
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Мои темы" in text
+    assert "Шаблоны тем временно недоступны" in text
+
+
+@pytest.mark.asyncio
+async def test_add_template_creates_active_topic_without_llm(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=970100,
+            tg_channel_id=-100970000100,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    keyword_mock = AsyncMock()
+    monkeypatch.setattr(
+        handlers_topics,
+        "generate_topic_keywords",
+        keyword_mock,
+    )
+    monkeypatch.setattr(
+        handlers_topics,
+        "session_factory",
+        session_factory,
+    )
+    state = FakeState()
+    callback = _callback(
+        f"{kb.TOPIC_TEMPLATE_ADD_PREFIX}tech_ai",
+        970100,
+    )
+
+    await handlers_topics.add_topic_template(callback, state)
+
+    keyword_mock.assert_not_awaited()
+    async with session_factory() as session:
+        topic = await session.scalar(
+            select(m.CustomTopic).where(
+                m.CustomTopic.channel_id == channel_id
+            )
+        )
+        assert topic is not None
+        rubric_codes = [
+            rubric.code
+            for rubric in await repos.list_custom_topic_topics(
+                session,
+                topic.id,
+            )
+        ]
+    assert topic.template_code == "tech_ai"
+    assert topic.name == "Технологии и ИИ"
+    assert topic.status == "active"
+    assert topic.version == 1
+    assert topic.scope_mode == "broad"
+    assert topic.include_keywords
+    assert rubric_codes == ["science"]
+
+    text = callback.message.edit_text.await_args.args[0]
+    assert "🏷 шаблон" in text
+    assert "Тема добавлена" in callback.answer.await_args.args[0]
+
+    duplicate = _callback(
+        f"{kb.TOPIC_TEMPLATE_ADD_PREFIX}tech_ai",
+        970100,
+    )
+    await handlers_topics.add_topic_template(duplicate, state)
+
+    async with session_factory() as session:
+        count = await session.scalar(
+            select(func.count(m.CustomTopic.id)).where(
+                m.CustomTopic.channel_id == channel_id
+            )
+        )
+    assert count == 1
+    assert "уже добавлен" in duplicate.answer.await_args.args[0]
+
+    template_list = _callback(kb.TOPIC_CREATE_TEMPLATE, 970100)
+    await handlers_topics.create_topic_template(template_list, state)
+    list_text = template_list.message.edit_text.await_args.args[0]
+    list_callbacks = _callbacks(
+        template_list.message.edit_text.await_args.kwargs["reply_markup"]
+    )
+    assert "✅ добавлена" in list_text
+    assert kb.TOPIC_TEMPLATE_ADDED in list_callbacks
+    assert f"{kb.TOPIC_TEMPLATE_ADD_PREFIX}tech_ai" not in list_callbacks
+
+
+@pytest.mark.asyncio
+async def test_template_is_available_when_own_topic_limit_is_reached(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=970101,
+            tg_channel_id=-100970000101,
+        )
+        for index in range(repos.CUSTOM_TOPICS_LIMIT):
+            await repos.create_custom_topic(
+                session,
+                channel_id=channel.id,
+                created_by_client_id=channel.created_by_client_id,
+                name=f"Своя тема {index}",
+                description=DESCRIPTION,
+                scope_mode="all",
+                status="active",
+            )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_topics,
+        "session_factory",
+        session_factory,
+    )
+    state = FakeState()
+    choice = _callback(kb.TOPIC_CREATE, 970101)
+    await handlers_topics.create_topic(choice, state)
+
+    callbacks = _callbacks(
+        choice.message.edit_text.await_args.kwargs["reply_markup"]
+    )
+    assert kb.TOPIC_CREATE_TEMPLATE in callbacks
+    assert kb.TOPIC_CREATE_OWN not in callbacks
+
+    own = _callback(kb.TOPIC_CREATE_OWN, 970101)
+    await handlers_topics.create_topic_own(own, state)
+    assert "Лимит своих тем" in own.answer.await_args.args[0]
+    assert state.state is None
+
+    add = _callback(f"{kb.TOPIC_TEMPLATE_ADD_PREFIX}economy_finance", 970101)
+    await handlers_topics.add_topic_template(add, state)
+
+    async with session_factory() as session:
+        topics = list(
+            await session.scalars(
+                select(m.CustomTopic).where(
+                    m.CustomTopic.channel_id == channel_id
+                )
+            )
+        )
+    assert sum(1 for topic in topics if topic.template_code is None) == (
+        repos.CUSTOM_TOPICS_LIMIT
+    )
+    assert sum(1 for topic in topics if topic.template_code is not None) == 1
 
 
 @pytest.mark.asyncio
@@ -348,8 +544,7 @@ async def test_description_too_short_is_rejected(
         session_factory,
     )
     state = FakeState()
-    callback = _callback(kb.TOPIC_CREATE, 970004)
-    await handlers_topics.create_topic(callback, state)
+    await _open_own_wizard(session_factory, state, 970004)
 
     await handlers_topics.receive_name(_message("Экономика", 970004), state)
     message = _message("Слишком общо", 970004)

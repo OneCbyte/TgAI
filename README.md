@@ -80,6 +80,9 @@ publications            — результат публикации
 - Топики кросс-источниковые: `topics` + `source_topic_rubrics` (`source_id`, `topic_id`, `rubric_code`). Seed содержит 10 маппингов Lenta и 5 RBC; алиасы `economy→economics`, `tech→science`, `security→forces`.
 - `split/grouping.py`: production Worker всегда использует `GroupingSplitter`, который наследует общий сбор из `DevSplit` и реализует глобальную группировку по заголовкам через DeepSeek. Запуск — при 20 новых новостях или через 10 минут ожидания; вход — до 60 новых новостей и до 40 групп за последние 12 часов, отобранных по лексической близости к батчу (fallback — самые свежие). После успешной группировки снимки источников сохраняются в `grouped_news_sources`, затем исходные `news_items` удаляются. `news_seen` предотвращает повторный сбор в течение 72 часов.
 - Кастомные темы канала (`custom_topics`) проверяются LLM-роутингом `routing_v1` под `lock:routing`; решения хранятся в `grouped_news_custom_topics`. Broad-scope тема требует broad-метку события в `grouped_news_topics`.
+- Темы-шаблоны лежат в `data/topic_templates.yaml`: 8 готовых профилей с описанием, ключами, синонимами, стоп-словами и строгостью. Шаблон добавляется одной кнопкой без вызова LLM; `custom_topics.template_code` хранит происхождение. Один шаблон — не больше одной темы на канал.
+- Лимит 10 считается только по своим темам (`template_code IS NULL`). Шаблонные темы добавляются сверх лимита. Правка шаблонной темы не очищает `template_code`; удаление своей темы освобождает слот, удаление шаблонной — нет.
+- Чтобы изменить шаблон, отредактируйте `data/topic_templates.yaml`: `code` остаётся стабильным, `description` — 150–200 слов, для `scope_mode: broad` заполняется `broad_topics`, `sort_order` задаёт порядок в списке. YAML читается при каждом обращении, перезапуск не нужен; битый файл даёт понятную ошибку в UI и не роняет бота.
 - `split/dev.py` также содержит упрощённый алгоритм «одна новость — одна группа»; production Worker его не выбирает как режим переключаемого флага.
 - `llm/deepseek.py`: клиент DeepSeek с JSON mode, ретраями 429/5xx и отдельной обработкой 402.
 
@@ -106,13 +109,13 @@ publications            — результат публикации
 - `grouped_news_sources` содержит копии `title`/`body`/`url`/`image_urls` источников.
 - `news_seen` хранит дедупликацию 72 часа, `consumption_journal` — какие каналы уже получили событие (retention 30 дней).
 - `event_history` — append-only история событий на 14 дней; пишется при создании группы, не имеет FK на `grouped_news` и переживает её удаление.
-- `custom_topics` — кастомные темы канала (лимит 10); `grouped_news_topics` — broad-метки события, унаследованные от сайтов-источников.
+- `custom_topics` — кастомные темы канала: лимит 10 своих (`template_code IS NULL`) плюс шаблонные сверх лимита; `grouped_news_topics` — broad-метки события, унаследованные от сайтов-источников.
 - `publications.draft_id` nullable; `sent`/`failed` publications удаляются вместе с черновиком, `sending` защищает незавершённую публикацию.
 - Черновики: pending/rejected — 7 дней, published — 1 час; пользовательского `drafts_limit` нет.
 - `notification_log` удаляется через 5 дней, `image_cache` — через 7 дней.
 - `channel_settings` содержит `sleep_enabled`, `show_source_links`, `generate_interval_sec` (120–86400 секунд), `generate_batch_size` и выбранные `style_block_id`/`persona_block_id`/`emotion_block_id`.
 - `prompt_blocks` хранит системные и кастомные блоки промпта; `drafts.source_links` — JSON-снимок ссылок, `drafts.generation_meta` — коды/версии блоков, модель, `max_chars` и `original_text` ручной стилизации.
-- Текущая голова Alembic: `e4f5a6b7c8d9`.
+- Текущая голова Alembic: `a9b8c7d6e5f4`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
 ### Надёжность и сервисные события

@@ -162,6 +162,18 @@ async def test_channel_settings_has_no_drafts_limit_column(engine):
 
 
 @pytest.mark.asyncio
+async def test_custom_topics_has_template_code_column(engine):
+    async with engine.connect() as conn:
+        columns = await conn.run_sync(
+            lambda c: [
+                column["name"]
+                for column in inspect(c).get_columns("custom_topics")
+            ]
+        )
+    assert "template_code" in columns
+
+
+@pytest.mark.asyncio
 async def test_key_unique_constraints(engine):
     async with engine.connect() as conn:
         def collect(conn):

@@ -79,6 +79,7 @@ entity "custom_topics\nКастомные темы канала" as custom_topic
   created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
   * name : VARCHAR(255)
   * description : TEXT
+  template_code : VARCHAR(64) NULL
   * scope_mode : ENUM('all','broad')
   include_keywords : JSON NULL
   synonyms : JSON NULL

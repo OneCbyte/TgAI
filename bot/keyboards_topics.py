@@ -3,6 +3,10 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 TOPICS_LIST = "topics:list"
 TOPIC_CREATE = "topics:create"
+TOPIC_CREATE_TEMPLATE = "topics:create:template"
+TOPIC_CREATE_OWN = "topics:create:own"
+TOPIC_TEMPLATE_ADD_PREFIX = "topics:template:add:"
+TOPIC_TEMPLATE_ADDED = "topics:template:added"
 TOPIC_OPEN_PREFIX = "topics:open:"
 TOPIC_EDIT_PREFIX = "topics:edit:"
 TOPIC_PAUSE_PREFIX = "topics:pause:"
@@ -53,6 +57,48 @@ def topics_list_keyboard(
     return _close(*rows)
 
 
+def topic_create_choice_keyboard(
+    *,
+    can_template: bool,
+    can_own: bool,
+) -> InlineKeyboardMarkup:
+    rows = []
+    if can_template:
+        rows.append([_button("🧩 Из шаблона", TOPIC_CREATE_TEMPLATE)])
+    if can_own:
+        rows.append([_button("✍️ Своя с нуля", TOPIC_CREATE_OWN)])
+    rows.append([_button("← В мои темы", TOPICS_LIST)])
+    return _close(*rows)
+
+
+def topic_templates_keyboard(
+    templates: list,
+    added_codes: set[str],
+) -> InlineKeyboardMarkup:
+    rows = []
+    for template in templates:
+        if template.code in added_codes:
+            rows.append(
+                [
+                    _button(
+                        f"✅ {template.title} · добавлена",
+                        TOPIC_TEMPLATE_ADDED,
+                    )
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    _button(
+                        f"➕ {template.title}",
+                        f"{TOPIC_TEMPLATE_ADD_PREFIX}{template.code}",
+                    )
+                ]
+            )
+    rows.append([_button("← Назад", TOPIC_CREATE)])
+    return _close(*rows)
+
+
 def cancel_keyboard() -> InlineKeyboardMarkup:
     return _close(
         [_button("← В мои темы", TOPIC_CANCEL)],
@@ -73,7 +119,7 @@ def topic_card_keyboard(topic) -> InlineKeyboardMarkup:
         ],
         [
             _button(
-                "👀 Повторить превью",
+                "👀 Превью",
                 f"{TOPIC_CARD_PREVIEW_PREFIX}{topic.id}",
             ),
             _button("🗑 Удалить", f"{TOPIC_DELETE_PREFIX}{topic.id}"),
@@ -197,6 +243,10 @@ def preview_error_keyboard(mode: str) -> InlineKeyboardMarkup:
 __all__ = [
     "TOPICS_LIST",
     "TOPIC_CREATE",
+    "TOPIC_CREATE_TEMPLATE",
+    "TOPIC_CREATE_OWN",
+    "TOPIC_TEMPLATE_ADD_PREFIX",
+    "TOPIC_TEMPLATE_ADDED",
     "TOPIC_OPEN_PREFIX",
     "TOPIC_EDIT_PREFIX",
     "TOPIC_PAUSE_PREFIX",
@@ -222,6 +272,8 @@ __all__ = [
     "TOPIC_FEEDBACK_BACK",
     "TOPIC_CANCEL",
     "topics_list_keyboard",
+    "topic_create_choice_keyboard",
+    "topic_templates_keyboard",
     "cancel_keyboard",
     "topic_card_keyboard",
     "delete_confirm_keyboard",
