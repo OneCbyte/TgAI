@@ -192,10 +192,29 @@ def build_generator_client() -> DeepSeekClient:
     )
 
 
+def build_router_client() -> DeepSeekClient:
+    return DeepSeekClient(
+        api_key=(
+            settings.deepseek_router_api_key
+            or settings.deepseek_api_key
+        ),
+        base_url=(
+            settings.deepseek_router_base_url
+            or settings.deepseek_base_url
+        ),
+        model=(
+            settings.deepseek_router_model
+            or settings.deepseek_model
+        ),
+        key_name="DEEPSEEK_ROUTER_API_KEY",
+    )
+
+
 __all__ = [
     "DeepSeekClient",
     "DeepSeekError",
     "DeepSeekBalanceError",
     "build_grouper_client",
     "build_generator_client",
+    "build_router_client",
 ]

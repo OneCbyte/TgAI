@@ -2,7 +2,7 @@
 
 NewsShifter — Telegram-ассистент для новостных каналов. Он собирает новости из Lenta.ru, РБК и Telegram-источников, группирует одинаковые события, готовит посты с учётом настроек канала и публикует их вручную после согласования или автоматически.
 
-> **Текущее состояние:** реализованы роли `owner`/`admin`, приглашения, настройки каналов, персональные уведомления, ручное согласование, контент-настройки, ручные посты и стилизация, автоматическая публикация, retries и image cache. Подключены парсеры Lenta.ru и РБК, а также Telegram-источники через Telethon с подпиской канала на источник. Production Worker использует `GroupingSplitter` и отдельные DeepSeek-клиенты для группировки и генерации. После группировки исходные `news_items` удаляются, снимки источников остаются в `grouped_news_sources`. Worker работает через ARQ, bot и worker имеют runtime guard; polling защищён Redis-lock. Локальный dev-stack поднимает только MySQL/Redis, а `docker-compose.prod.yml` — bot, worker и инфраструктуру в контейнерах. Подробные схемы: канонические PlantUML-диаграммы и индекс — в [`uml_diagrams/README.md`](uml_diagrams/README.md).
+> **Текущее состояние:** реализованы роли `owner`/`admin`, приглашения, настройки каналов, персональные уведомления, ручное согласование, контент-настройки, ручные посты и стилизация, автоматическая публикация, retries и image cache. Подключены парсеры Lenta.ru и РБК, а также Telegram-источники через Telethon с подпиской канала на источник. Production Worker использует `GroupingSplitter` и отдельные DeepSeek-клиенты для группировки, генерации и LLM-роутинга. После группировки исходные `news_items` удаляются, снимки источников остаются в `grouped_news_sources`. Worker работает через ARQ, bot и worker имеют runtime guard; polling защищён Redis-lock. Локальный dev-stack поднимает только MySQL/Redis, а `docker-compose.prod.yml` — bot, worker и инфраструктуру в контейнерах. Подробные схемы: канонические PlantUML-диаграммы и индекс — в [`uml_diagrams/README.md`](uml_diagrams/README.md).
 
 Архитектура и сценарии:
 - Канонические PlantUML-диаграммы — [`uml_diagrams/README.md`](uml_diagrams/README.md): обзорная ERD, пять доменных ERD, C4 и sequence.
@@ -87,7 +87,7 @@ publications            — результат публикации
 
 - `worker/generation.py` выбирает `grouped_news` для канала в порядке FIFO, берёт только видимые каналу источники (активные сайты и Telegram-подписки) и передаёт в генератор `topic`, спроецированный заголовок, заголовки и тексты источников с лимитами 8 000 на один источник и 32 000 UTF-16 units суммарно. Имя издания и URL в промпт не передаются — они нужны только для ссылки-подписи. За цикл обрабатывается до `generate_batch_size` групп (по умолчанию 5) независимо от политики публикации.
 - `gen/generate.py`: `generate_post_from_group()` собирает промпт по видимым источникам группы; `prompts/base_prompt.txt` задаёт system-текст, `prompts/generate_post_v1.yaml` — user-шаблон автогенерации, `prompts/stylize_v1.yaml` — user-шаблон ручной стилизации, а `prompts/Style|Persona|Emotion` — системные блоки.
-- Генерация использует настройки `/length`, `/style`, `/persona`, `/emotions` и DeepSeek. Для генерации доступны отдельные `DEEPSEEK_GENERATOR_*` и `DEEPSEEK_GROUPER_*` параметры; общий legacy `DEEPSEEK_API_KEY` остаётся fallback. `MockLLMClient` используется тестами, не runtime-переключателем.
+- Генерация использует настройки `/length`, `/style`, `/persona`, `/emotions` и DeepSeek. Для ролей доступны отдельные `DEEPSEEK_GENERATOR_*`, `DEEPSEEK_GROUPER_*` и `DEEPSEEK_ROUTER_*` параметры; общий legacy `DEEPSEEK_API_KEY` остаётся fallback. `MockLLMClient` используется тестами, не runtime-переключателем.
 
 ### Ссылки на источники и режим сна
 
@@ -129,7 +129,7 @@ publications            — результат публикации
 
 ## Ограничения прототипа
 
-- Production Worker использует DeepSeek; задайте `DEEPSEEK_GROUPER_API_KEY` и `DEEPSEEK_GENERATOR_API_KEY` (либо общий legacy `DEEPSEEK_API_KEY`). Без ключей группировка и генерация завершатся ошибкой.
+- Production Worker использует DeepSeek; задайте `DEEPSEEK_GROUPER_API_KEY`, `DEEPSEEK_GENERATOR_API_KEY` и `DEEPSEEK_ROUTER_API_KEY` (либо общий legacy `DEEPSEEK_API_KEY`). Без ключа соответствующая роль завершится ошибкой; роутинг не использует ключи группировщика или генератора.
 - `MockLLMClient` — тестовая подмена; `DevSplit.cluster()` — упрощённая реализация группировки, не выбираемая production Worker.
 - «Силовые структуры» (`forces`) пока без источника: в Lenta `bloc` 1–9 его нет, поэтому топик скрыт из picker'а (алиас `security` сохранён для совместимости подписок).
 - У пользователя может быть несколько доступных каналов. Активный канал хранится в `client_preferences.active_channel_id`; если доступ к нему потерян, бот выбирает другой доступный канал. `/list` позволяет переключить активный канал, остальные команды канального управления работают с ним.
@@ -205,10 +205,11 @@ MYSQL_DSN=mysql+aiomysql://tgai:tgai@localhost:3306/tgai
 REDIS_URL=redis://localhost:6379/0
 DEEPSEEK_GROUPER_API_KEY=
 DEEPSEEK_GENERATOR_API_KEY=
+DEEPSEEK_ROUTER_API_KEY=
 OPERATOR_CHAT_ID=
 ```
 
-Это только пример переменных, не копируйте реальные секреты в документацию. `BOT_TOKEN` обязателен и для Alembic/DB-скриптов, поскольку они загружают `config.settings`. Не коммитьте `.env`. В актуальном production-пути нет флага `USE_STUBS`: Worker всегда создаёт DeepSeek-клиенты. Общий legacy `DEEPSEEK_API_KEY` остаётся fallback, если role-specific ключи не заданы.
+Это только пример переменных, не копируйте реальные секреты в документацию. `BOT_TOKEN` обязателен и для Alembic/DB-скриптов, поскольку они загружают `config.settings`. Не коммитьте `.env`. В актуальном production-пути нет флага `USE_STUBS`: Worker всегда создаёт DeepSeek-клиенты. Общий legacy `DEEPSEEK_API_KEY` остаётся fallback для каждой роли, если её role-specific ключ не задан; `DEEPSEEK_ROUTER_API_KEY` не наследует ключи GROUPER/GENERATOR.
 
 ### 3. Запустить dev-инфраструктуру
 

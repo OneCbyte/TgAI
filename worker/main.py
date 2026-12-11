@@ -64,12 +64,13 @@ async def on_startup(ctx: dict) -> None:
     from llm.deepseek import (
         build_generator_client,
         build_grouper_client,
+        build_router_client,
     )
     from split.grouping import GroupingSplitter
 
     grouper_llm = build_grouper_client()
     ctx["llm"] = build_generator_client()
-    ctx["routing_llm"] = grouper_llm
+    ctx["routing_llm"] = build_router_client()
     ctx["split"] = GroupingSplitter(
         ctx["session_factory"],
         grouper_llm,

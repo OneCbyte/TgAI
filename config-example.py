@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     deepseek_generator_api_key: str = ""
     deepseek_generator_base_url: str = ""
     deepseek_generator_model: str = ""
+    deepseek_router_api_key: str = ""
+    deepseek_router_base_url: str = ""
+    deepseek_router_model: str = ""
     # Legacy single-key settings kept as a fallback for existing .env files.
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"

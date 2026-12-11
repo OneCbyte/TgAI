@@ -1,6 +1,6 @@
 # Iteration plan — NewsShifter
 
-Обновлено: 2026-12-10. Финальный технический этап перед UI/UX.
+Обновлено: 2026-12-11. Финальный технический этап перед UI/UX.
 
 ## Выполнено
 
@@ -13,7 +13,7 @@
 - [x] Кастомные темы канала, broad-метки сайтов, лимит 10 тем, версии и
   строгость.
 - [x] LLM-роутинг `routing_v1`, `grouped_news_custom_topics`,
-  `lock:routing`.
+  `lock:routing`, отдельный ключ `DEEPSEEK_ROUTER_API_KEY`.
 - [x] Видимость событий по источникам, проекция источников/заголовка,
   `consumption_journal` на 30 дней.
 - [x] Ручная стилизация без синтетической группы, `original_text`, повтор от
@@ -23,6 +23,15 @@
 - [x] Метрики канала и `llm_usage`.
 - [x] Сквозные интеграционные тесты, чистая цепочка миграций, актуализация
   README/контрактов/Redis-реестра/диаграмм.
+
+## Ключи DeepSeek
+
+- `DEEPSEEK_GROUPER_API_KEY` — группировка новостей.
+- `DEEPSEEK_GENERATOR_API_KEY` — генерация постов и ручная стилизация.
+- `DEEPSEEK_ROUTER_API_KEY` — LLM-роутинг кастомных тем.
+- Fallback для каждой роли: legacy `DEEPSEEK_API_KEY`; общие
+  `DEEPSEEK_BASE_URL` и `DEEPSEEK_MODEL` используются, если у роли не заданы
+  свои `*_BASE_URL`/`*_MODEL`.
 
 ## Осталось
 
