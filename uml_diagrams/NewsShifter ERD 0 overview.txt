@@ -1,0 +1,106 @@
+@startuml
+!pragma layout smetana
+title NewsShifter — ERD 0/5: обзор 31 таблицы (только связи)
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 8
+skinparam nodesep 35
+skinparam ranksep 55
+
+entity "clients" as clients
+entity "client_preferences" as prefs
+entity "channels" as channels
+entity "channel_members" as members
+entity "channel_invites" as invites
+entity "channel_settings" as settings
+entity "prompt_blocks" as blocks
+entity "topics" as topics
+entity "channel_topics" as channel_topics
+entity "jobs" as jobs
+entity "sources" as sources
+entity "telegram_sources" as telegram_sources
+entity "channel_sources" as channel_sources
+entity "source_topic_rubrics" as source_rubrics
+entity "news_items" as news_items
+entity "news_seen" as news_seen
+entity "image_cache" as image_cache
+entity "grouped_news" as grouped
+entity "grouped_news_sources" as group_sources
+entity "grouped_news_topics" as group_topics
+entity "event_history" as event_history
+entity "custom_topics" as custom_topics
+entity "custom_topic_topics" as custom_topic_topics
+entity "custom_topic_feedback" as custom_feedback
+entity "grouped_news_custom_topics" as group_custom_topics
+entity "drafts" as drafts
+entity "draft_previews" as previews
+entity "publications" as publications
+entity "notification_log" as notifications
+entity "consumption_journal" as consumption
+entity "llm_usage" as llm_usage
+
+clients ||--o| prefs : "активный канал"
+channels o|--o{ prefs : "выбор пользователя"
+clients o|--o{ channels : "created_by (аудит)"
+channels ||--o{ members : "участники"
+clients ||--o{ members : "роль"
+channels ||--o{ invites : "приглашения"
+clients ||--o{ invites : "создал"
+channels ||--|| settings : "настройки"
+blocks o|--o{ settings : "выбранные промпты"
+channels o|--o{ blocks : "кастомные промпты"
+clients o|--o{ blocks : "автор"
+channels ||--o| jobs : "планировщик"
+channels ||--o{ channel_topics : "выбранные рубрики"
+topics ||--o{ channel_topics : "рубрики"
+sources ||--o| telegram_sources : "Telegram-конфиг"
+channels ||--o{ channel_sources : "подписки"
+sources ||--o{ channel_sources : "подписчики"
+sources ||--o{ source_rubrics : "маппинги"
+topics ||--o{ source_rubrics : "рубрики"
+sources ||--o{ news_items : "новости"
+topics o|--o{ news_items : "тема источника"
+sources ||--o{ news_seen : "дедуп"
+news_items o|--o{ news_seen : "логически"
+grouped ||--o{ group_sources : "снимки"
+sources o|--o{ group_sources : "разрешённый источник"
+grouped ||--o{ group_topics : "broad-метки"
+topics ||--o{ group_topics : "рубрики"
+grouped ||--o{ group_custom_topics : "роутинг"
+custom_topics ||--o{ group_custom_topics : "кастомные темы"
+custom_topics ||--o{ custom_topic_topics : "broad scope"
+topics ||--o{ custom_topic_topics : "рубрики"
+custom_topics ||--o{ custom_feedback : "feedback"
+channels ||--o{ custom_topics : "темы канала"
+clients o|--o{ custom_topics : "автор"
+grouped ||--o| event_history : "append-only (без FK)"
+channels ||--o{ drafts : "черновики"
+grouped o|--o{ drafts : "событие"
+clients o|--o{ drafts : "автор/решение"
+drafts ||--o{ previews : "превью"
+clients ||--o{ previews : "получатель"
+drafts ||--o| publications : "публикация"
+channels ||--o{ publications : "канал"
+channels ||--o{ consumption : "полученные события"
+grouped o|--o{ consumption : "событие (без FK)"
+clients ||--o{ notifications : "уведомления"
+channels o|--o{ notifications : "канал"
+channels o|--o{ llm_usage : "расход LLM"
+
+note bottom of group_sources
+  grouped_news_sources — снимок; source_id может быть NULL
+  для ручных/legacy записей.
+end note
+
+note bottom of event_history
+  event_history и consumption_journal не имеют FK на grouped_news
+  и переживают удаление группы.
+end note
+
+note bottom of image_cache
+  image_cache не связан FK с другими таблицами:
+  ключ — url_hash, значение — tg_file_id.
+end note
+
+@enduml

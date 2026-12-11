@@ -1,0 +1,95 @@
+@startuml
+!pragma layout smetana
+title NewsShifter — ERD 1/5: пользователи и каналы
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 8
+skinparam nodesep 55
+skinparam ranksep 75
+
+entity "clients\nПользователи бота" as clients {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * tg_user_id : BIGINT <<UK>>
+  * tg_chat_id : BIGINT
+  username : VARCHAR(64) NULL
+  first_name : VARCHAR(128) NULL
+  * timezone : VARCHAR(64) = 'Europe/Moscow'
+  * is_bot_blocked : TINYINT(1) = 0
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+}
+
+entity "client_preferences\nАктивный канал пользователя" as prefs {
+  * client_id : BIGINT UNSIGNED <<PK, FK clients, CASCADE>>
+  --
+  active_channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
+}
+
+entity "channels\nПодключённые Telegram-каналы" as channels {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * tg_channel_id : BIGINT <<UK>>
+  username : VARCHAR(64) NULL
+  title : VARCHAR(255) NULL
+  timezone : VARCHAR(64) NULL
+  * status : ENUM('active','paused_no_rights','removed','deleted')
+  rights_checked_at : DATETIME(3) NULL
+  * posts_count : INT UNSIGNED = 0
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+  ..
+  IX(status)
+  IX(created_by_client_id)
+}
+
+entity "channel_members\nРоли владельца и админов" as members {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * client_id : BIGINT UNSIGNED <<FK clients, CASCADE>>
+  * role : ENUM('owner','admin')
+  * notify_approvals : TINYINT(1) = 1
+  * notify_publications : TINYINT(1) = 1
+  invited_by : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * created_at : DATETIME(3)
+  ..
+  UK(channel_id, client_id)
+  IX(client_id)
+}
+
+entity "channel_invites\nОдноразовые приглашения" as invites {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * token : VARCHAR(64) <<UK>>
+  * created_by : BIGINT UNSIGNED <<FK clients, CASCADE>>
+  * expires_at : DATETIME(3)
+  * max_uses : SMALLINT UNSIGNED = 1
+  * used_count : SMALLINT UNSIGNED = 0
+  revoked_at : DATETIME(3) NULL
+}
+
+clients ||--o| prefs : "предпочтения"
+channels o|--o{ prefs : "активный канал"
+clients o|--o{ channels : "created_by (аудит)"
+channels ||--o{ members : "участники"
+clients ||--o{ members : "роль в канале"
+clients o|--o{ members : "invited_by"
+channels ||--o{ invites : "приглашения"
+clients ||--o{ invites : "создал"
+
+note bottom of channels
+  channels.timezone используется для quiet hours и времени
+  следующей генерации; при NULL fallback на clients.timezone.
+  created_by_client_id — только аудит, прав не даёт.
+end note
+
+note bottom of members
+  Owner определяется role='owner', а не created_by_client_id.
+  notify_* — личные флаги участника канала.
+end note
+
+@enduml

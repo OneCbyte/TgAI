@@ -1,0 +1,86 @@
+@startuml
+title NewsShifter — запуск, уведомления и системная рассылка
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+participant "Оператор" as O
+participant "TG-бот" as B
+participant "Worker" as W
+database "MySQL" as DB
+queue "Redis" as Redis
+participant "Telegram" as TG
+participant "CLI notify.py" as CLI
+
+== Запуск бота ==
+O -> B : start (scripts/run_bot.sh)
+B -> TG : getMe
+B -> B : verify_runtime_identity:\nusername, MySQL database, Redis DB
+alt проверка не прошла
+  B -> B : критическая ошибка, polling не стартует
+else проверка прошла
+  B -> TG : setMyDescription / setMyShortDescription /\nsetMyCommands
+  B -> Redis : SET lock:bot:polling NX EX 60
+  alt lock уже занят
+    B -> B : PollingLockError\n(второй экземпляр не стартует)
+  else lock получен
+    B -> TG : deleteWebhook(drop_pending_updates=True)
+    B -> DB : list_owner_chat_ids()
+    B -> TG : оператору "NewsShifter запущен"
+    loop каждый owner, кроме оператора
+      B -> TG : "NewsShifter запущен" (один раз)
+    end
+    B -> TG : start_polling
+  end
+end
+note right : lock продлевается каждые 20 сек.\nПри потере lock или 3 ошибках Redis\npolling останавливается, процесс выходит с кодом 1.
+
+== Запуск worker ==
+O -> W : start (scripts/run_worker.sh)
+W -> TG : getMe (внутри verify)
+W -> W : verify_runtime_identity
+W -> DB : backfill_jobs() для active-каналов
+W -> W : build DeepSeek clients + GroupingSplitter
+W -> Redis : ARQ worker start
+note right : Функции: publish_draft, generate_now.\nCron: collector, generator, TTL,\ncleanup_drafts, recover_stale_publications.
+
+== Уведомления пользователям ==
+note over B, TG
+  Превью согласования — участникам
+  с channel_members.notify_approvals=1.
+  Уведомления о публикации — участникам
+  с notify_publications=1; для manual-поста
+  дополнительно автору.
+  Потеря прав/удаление канала/зависшая публикация —
+  владельцу (первый owner по id).
+end note
+
+== Системная рассылка CLI ==
+O -> CLI : python -m scripts.notify --text "..." \\\n  --kind update --dry-run
+CLI -> TG : getMe
+CLI -> CLI : verify_runtime_identity
+CLI -> DB : list_notification_recipients()
+note right : Все clients с tg_chat_id,\nне is_bot_blocked, по одному разу\nна chat_id. Дубликаты считаются skipped.
+alt dry-run
+  CLI --> O : total, skipped; отправки нет
+else без --dry-run и без --yes
+  CLI --> O : ошибка, требуется --yes
+else с --yes
+  loop каждый получатель
+    CLI -> TG : sendMessage
+    alt FloodWait 429
+      CLI -> CLI : retry до 3 раз
+    else Forbidden / chat not found
+      CLI -> DB : mark_client_blocked()
+    end
+  end
+  CLI -> DB : notification_log(kind='system_notice',\npayload={type, text, source='cli', status})
+  CLI --> O : sent / failed / blocked / skipped / total
+end
+note right
+  notify.py не запускает polling и не берёт polling lock.
+  Текст ограничен 4096 символами.
+  Рассылка идёт от того же BOT_TOKEN.
+end note
+
+@enduml

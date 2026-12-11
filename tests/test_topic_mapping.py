@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select
 
 from bot import handlers_connect
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db import repos
 from db.session import utcnow
@@ -24,7 +24,7 @@ class FakeParser:
 
 def _news_item(topic_code, external_id):
     return NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id=external_id,
         topic_code=topic_code,
         title=f"Title {external_id}",
@@ -74,6 +74,120 @@ async def test_remove_source_topic(session_factory):
         await repos.remove_source_topic(session, "lenta", "77")
         await session.commit()
         assert await repos.get_topic_rubrics(session, "custom-remove", "lenta") == []
+
+
+@pytest.mark.asyncio
+async def test_set_channel_topics_rejects_all_with_concrete_topic(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810201,
+            tg_channel_id=-100810000201,
+        )
+        channel_id = channel.id
+        with pytest.raises(repos.TopicSelectionError):
+            await repos.set_channel_topics(
+                session,
+                channel_id,
+                ["all", "russia"],
+            )
+        await session.rollback()
+        assert await repos.get_channel_topic_codes(session, channel_id) == []
+
+
+@pytest.mark.asyncio
+async def test_set_channel_topics_allows_all_alone(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810202,
+            tg_channel_id=-100810000202,
+        )
+        await repos.set_channel_topics(session, channel.id, ["all"])
+        await session.commit()
+        assert await repos.get_channel_topic_codes(session, channel.id) == ["all"]
+
+
+@pytest.mark.asyncio
+async def test_set_channel_topics_allows_empty_selection(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810204,
+            tg_channel_id=-100810200204,
+        )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await session.commit()
+        assert await repos.get_channel_topic_codes(session, channel.id) == [
+            "russia"
+        ]
+
+        await repos.set_channel_topics(session, channel.id, [])
+        await session.commit()
+
+        assert await repos.get_channel_topic_codes(session, channel.id) == []
+        count = await session.scalar(
+            select(func.count(m.ChannelTopic.channel_id)).where(
+                m.ChannelTopic.channel_id == channel.id
+            )
+        )
+        assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_set_channel_topics_normalizes_aliases(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810203,
+            tg_channel_id=-100810200203,
+        )
+        await repos.set_channel_topics(session, channel.id, ["economy", "tech"])
+        await session.commit()
+        assert await repos.get_channel_topic_codes(session, channel.id) == [
+            "economics",
+            "science",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_rbc_seed_mappings_and_deactivation(session_factory):
+    async with session_factory() as session:
+        mappings = await repos.list_source_topics(session, "rbc")
+        assert {
+            (entry["topic_code"], entry["rubric_code"], entry["is_active"])
+            for entry in mappings
+        } == {
+            ("all", "all", 1),
+            ("economics", "economics", 1),
+            ("life", "society", 1),
+            ("science", "tech", 1),
+            ("sport", "sport", 1),
+        }
+
+        await repos.upsert_source_topic(session, "rbc", "world", "world")
+        await session.commit()
+        deactivated = await repos.deactivate_source_topics_except(
+            session,
+            "rbc",
+            {"all", "economics", "tech", "sport", "society"},
+        )
+        await session.commit()
+
+        assert deactivated == 1
+        assert await repos.get_topic_rubrics(session, "world", "rbc") == []
 
 
 @pytest.mark.asyncio
@@ -150,34 +264,45 @@ async def test_start_settings_marks_existing_topics(
 
 
 @pytest.mark.asyncio
-async def test_dev_split_collect_uses_mapping(session_factory):
+async def test_dev_split_collect_uses_source_rubrics(session_factory):
+    async with session_factory() as session:
+        lenta = await repos.get_source_by_code(session, "lenta")
+        assert lenta is not None
+        await repos.deactivate_source_topics_except(
+            session,
+            "lenta",
+            {"1"},
+        )
+        await session.commit()
+        source_id = lenta.id
+
     fake = FakeParser(items=[_news_item("russia", "ext-1")])
     split = DevSplit(session_factory, parsers={"lenta": lambda: fake})
 
-    collected = await split.collect("russia")
+    collected = await split.collect(source_id)
 
     assert collected == 1
     assert fake.calls == [("russia", "1")]
 
 
 @pytest.mark.asyncio
-async def test_dev_split_collect_resolves_alias(session_factory):
-    fake = FakeParser(items=[_news_item("economics", "ext-2")])
-    split = DevSplit(session_factory, parsers={"lenta": lambda: fake})
-
-    collected = await split.collect("economy")
-
-    assert collected == 1
-    assert fake.calls == [("economics", "4")]
-
-
-@pytest.mark.asyncio
 async def test_dev_split_creates_grouped_news_and_source(session_factory):
+    async with session_factory() as session:
+        lenta = await repos.get_source_by_code(session, "lenta")
+        assert lenta is not None
+        await repos.deactivate_source_topics_except(
+            session,
+            "lenta",
+            {"1"},
+        )
+        await session.commit()
+        source_id = lenta.id
+
     fake = FakeParser(items=[_news_item("russia", "ext-3")])
     split = DevSplit(session_factory, parsers={"lenta": lambda: fake})
 
-    assert await split.collect("russia") == 1
-    assert await split.cluster("russia") == 1
+    assert await split.collect(source_id) == 1
+    assert await split.cluster() == 1
 
     async with session_factory() as session:
         group = await session.scalar(select(m.GroupedNews))

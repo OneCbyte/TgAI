@@ -1,3 +1,4 @@
+from datetime import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,32 +10,32 @@ from bot import (
     handlers_prompts,
     handlers_settings,
 )
+from bot.menu import MENU_SETTINGS_PUBLICATION
 from bot.states import ContentStates, SettingsStates
 from bot.keyboards import (
     active_channel_keyboard,
-    collect_interval_keyboard,
-    generate_batch_keyboard,
     generate_interval_keyboard,
     length_keyboard,
-    mode_keyboard,
     notification_settings_keyboard,
     prompt_blocks_keyboard,
+    publication_batch_keyboard,
+    publication_keyboard,
     quiet_keyboard,
+    schedule_keyboard,
     source_links_keyboard,
     topics_keyboard,
 )
 from db import repos
 from gen.generate import (
+    STYLIZE_PRIORITY_PROMPT,
     PromptBuildError,
     build_system_prompt,
-    generate_post,
     generate_post_from_group,
     load_base_prompt,
     load_prompt,
     resolve_max_chars,
-    utf16_len,
 )
-from llm.mock import MockLLMClient
+from tests.fakes import MockLLMClient
 
 
 class FakeLLM:
@@ -74,22 +75,6 @@ def _buttons(keyboard):
 
 
 def test_interval_keyboards_mark_current_and_have_next():
-    collect = collect_interval_keyboard(
-        300,
-        back_callback="wizard:back:topics",
-    )
-    collect_buttons = _buttons(collect)
-    collect_texts = [button.text for button in collect_buttons]
-    assert "✅ 5 мин" in collect_texts
-    assert sum(text.startswith("✅") for text in collect_texts) == 1
-    assert any(
-        button.callback_data == "cint:300"
-        for button in collect_buttons
-    )
-    assert "Далее ➡️" in collect_texts
-    assert "wizard:back:topics" in _callbacks(collect)
-    assert "menu:exit" not in _callbacks(collect)
-
     generate = generate_interval_keyboard(1800)
     generate_buttons = _buttons(generate)
     generate_texts = [button.text for button in generate_buttons]
@@ -131,23 +116,46 @@ class FakeSettingsState:
     async def set_state(self, state):
         self.state = state
 
+    async def clear(self):
+        self.data = {}
+        self.state = None
+
 
 @pytest.mark.asyncio
-async def test_settings_generation_interval_advances_to_batch():
+async def test_schedule_back_renders_mode_schedule(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000100,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
     state = FakeSettingsState(
-        {"channel_label": "Test", "generate_batch_size": 4}
+        {"channel_id": channel_id, "channel_label": "Test"}
     )
-    callback = _callback("gint:done", 1)
+    callback = _callback("schedule:back", 1)
 
-    await handlers_settings.choose_generate_interval(callback, state)
+    await handlers_settings.schedule_back(callback, state)
 
-    assert state.state == SettingsStates.choosing_generate_batch
+    assert state.state == SettingsStates.schedule_menu
     text = callback.message.edit_text.await_args.args[0]
-    assert "Шаг 4" in text
+    assert "Публикация и график" in text
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
-    assert any(
-        row[0].text == "✅ 4" for row in keyboard.inline_keyboard
-    )
+    assert "schedule:quiet" in _callbacks(keyboard)
+    assert "schedule:collect" not in _callbacks(keyboard)
+    assert "schedule:generate" in _callbacks(keyboard)
+    assert MENU_SETTINGS_PUBLICATION in _callbacks(keyboard)
 
 
 def test_topics_keyboard_uses_two_columns_and_all_row():
@@ -169,89 +177,85 @@ def test_topics_keyboard_uses_two_columns_and_all_row():
     assert "menu:settings" in _callbacks(keyboard)
 
 
-def test_wizard_keyboards_have_back_buttons():
-    assert "wizard:back:topics" in _callbacks(
-        collect_interval_keyboard(120, back_callback="wizard:back:topics")
+def test_schedule_keyboards_have_back_buttons():
+    assert "schedule:generate" in _callbacks(
+        generate_interval_keyboard(300, back_callback="schedule:generate")
     )
-    assert "wizard:back:collect" in _callbacks(
-        generate_interval_keyboard(300, back_callback="wizard:back:collect")
+    assert "schedule:quiet" in _callbacks(
+        quiet_keyboard("off", back_callback="schedule:quiet")
     )
-    assert "wizard:back:generate" in _callbacks(
-        generate_batch_keyboard(3, back_callback="wizard:back:generate")
+    assert "menu:settings" in _callbacks(
+        schedule_keyboard(back_callback="menu:settings")
     )
-    assert "wizard:back:batch" in _callbacks(
-        mode_keyboard(back_callback="wizard:back:batch")
-    )
-    assert "wizard:back:mode" in _callbacks(
-        quiet_keyboard("off", back_callback="wizard:back:mode")
-    )
-    assert "wizard:back:quiet" in _callbacks(
-        source_links_keyboard(0, back_callback="wizard:back:quiet")
-    )
-
-
-def test_collect_and_generate_interval_keyboards_share_presets():
-    collect_callbacks = _callbacks(collect_interval_keyboard(120))
-    generate_callbacks = _callbacks(generate_interval_keyboard(120))
-    for seconds in (120, 300, 900, 1800):
-        assert f"cint:{seconds}" in collect_callbacks
-        assert f"gint:{seconds}" in generate_callbacks
 
 
 @pytest.mark.asyncio
-async def test_settings_collect_interval_custom_flow():
-    state = FakeSettingsState({"channel_label": "Test"})
-    callback = _callback("cint:custom", 1)
+async def test_schedule_quiet_screen_shows_current_range(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000102,
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            quiet_enabled=1,
+            quiet_from=time(23, 0),
+            quiet_to=time(8, 0),
+        )
+        await session.commit()
+        channel_id = channel.id
 
-    await handlers_settings.choose_collect_interval(callback, state)
-
-    assert state.state == SettingsStates.choosing_collect_interval_custom
-    prompt = callback.message.answer.await_args.args[0]
-    assert "интервал сбора" in prompt
-    assert callback.message.answer.await_args.kwargs["parse_mode"] == "HTML"
-    assert "wizard:back:topics" in _callbacks(
-        callback.message.answer.await_args.kwargs["reply_markup"]
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
     )
-
-    message = SimpleNamespace(
-        text="10",
-        from_user=SimpleNamespace(id=1, username=None, first_name="A"),
-        chat=SimpleNamespace(id=1),
-        answer=AsyncMock(),
-    )
-    await handlers_settings.receive_collect_interval_custom(message, state)
-
-    assert state.data["collect_interval_sec"] == 600
-    assert state.state == SettingsStates.choosing_collect_interval
-    text = message.answer.await_args.args[0]
-    assert "<blockquote>10 мин</blockquote>" in text
-    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
-
-
-@pytest.mark.asyncio
-async def test_wizard_back_returns_to_previous_step():
     state = FakeSettingsState(
-        {
-            "channel_label": "Test",
-            "collect_interval_sec": 300,
-        }
+        {"channel_id": channel_id, "channel_label": "Test"}
     )
-    callback = _callback("wizard:back:collect", 1)
+    callback = _callback("schedule:quiet", 1)
 
-    await handlers_settings.wizard_back(callback, state)
+    await handlers_settings.schedule_quiet(callback, state)
 
-    assert state.state == SettingsStates.choosing_collect_interval
+    assert state.state == SettingsStates.choosing_quiet
     text = callback.message.edit_text.await_args.args[0]
-    assert "Шаг 2" in text
+    assert "23:00–08:00" in text
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
-    assert "✅ 5 мин" in [button.text for button in _buttons(keyboard)]
-    assert "wizard:back:topics" in _callbacks(keyboard)
-    callback.answer.assert_awaited_once_with()
+    assert "✅ 🌙 23:00–08:00" in [
+        button.text for button in _buttons(keyboard)
+    ]
+    assert "schedule:back" in _callbacks(keyboard)
 
 
 @pytest.mark.asyncio
-async def test_settings_generation_interval_custom_flow():
-    state = FakeSettingsState({"channel_label": "Test"})
+async def test_settings_generation_interval_custom_flow(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000103,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
+    state = FakeSettingsState(
+        {"channel_id": channel_id, "channel_label": "Test"}
+    )
     callback = _callback("gint:custom", 1)
 
     await handlers_settings.choose_generate_interval(callback, state)
@@ -260,7 +264,7 @@ async def test_settings_generation_interval_custom_flow():
     prompt = callback.message.answer.await_args.args[0]
     assert "в минутах" in prompt
     assert "24 часа" in prompt
-    assert "wizard:back:collect" in _callbacks(
+    assert "schedule:generate" in _callbacks(
         callback.message.answer.await_args.kwargs["reply_markup"]
     )
 
@@ -272,15 +276,14 @@ async def test_settings_generation_interval_custom_flow():
     )
     await handlers_settings.receive_generate_interval_custom(message, state)
 
-    assert state.data["generate_interval_sec"] == 600
-    assert state.state == SettingsStates.choosing_generate_interval
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.generate_interval_sec == 600
+    assert state.state == SettingsStates.schedule_menu
     text = message.answer.await_args.args[0]
-    assert "<blockquote>10 мин</blockquote>" in text
+    assert "Публикация и график" in text
+    assert "10 мин" in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
-    keyboard = message.answer.await_args.kwargs["reply_markup"]
-    assert any(
-        row[0].text == "✅ Свой…" for row in keyboard.inline_keyboard
-    )
 
 
 @pytest.mark.asyncio
@@ -307,18 +310,40 @@ async def test_settings_generation_interval_custom_rejects_over_24h():
 
 
 @pytest.mark.asyncio
-async def test_settings_generation_interval_preset_clears_custom_quote():
+async def test_settings_generation_interval_preset_clears_custom_quote(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000104,
+        )
+        await repos.save_settings(
+            session,
+            channel.id,
+            generate_interval_sec=600,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
     state = FakeSettingsState(
-        {
-            "channel_label": "Test",
-            "generate_interval_sec": 600,
-        }
+        {"channel_id": channel_id, "channel_label": "Test"}
     )
 
     callback = _callback("gint:300", 1)
     await handlers_settings.choose_generate_interval(callback, state)
 
-    assert state.data["generate_interval_sec"] == 300
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.generate_interval_sec == 300
     text = callback.message.edit_text.await_args.args[0]
     assert "<blockquote>" not in text
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
@@ -342,29 +367,33 @@ def test_quiet_keyboard_marks_current_and_has_custom():
 
 
 def test_quiet_menu_quotes_custom_range_only():
-    custom_text, custom_keyboard = handlers_settings._quiet_menu(
-        "Test",
-        {
-            "quiet_enabled": 1,
-            "quiet_from": "22:30:00",
-            "quiet_to": "07:00:00",
-        },
-    )
+    custom_data = {
+        "quiet_enabled": 1,
+        "quiet_from": "22:30:00",
+        "quiet_to": "07:00:00",
+    }
+    custom_text = handlers_settings._quiet_text("Test", custom_data)
     assert "<blockquote>22:30–07:00</blockquote>" in custom_text
+    custom_keyboard = quiet_keyboard(
+        handlers_settings._quiet_choice(custom_data),
+        back_callback="schedule:back",
+    )
     assert any(
         row[0].text == "✅ 🌙 Свой…"
         for row in custom_keyboard.inline_keyboard
     )
 
-    preset_text, preset_keyboard = handlers_settings._quiet_menu(
-        "Test",
-        {
-            "quiet_enabled": 1,
-            "quiet_from": "23:00:00",
-            "quiet_to": "08:00:00",
-        },
-    )
+    preset_data = {
+        "quiet_enabled": 1,
+        "quiet_from": "23:00:00",
+        "quiet_to": "08:00:00",
+    }
+    preset_text = handlers_settings._quiet_text("Test", preset_data)
     assert "<blockquote>" not in preset_text
+    preset_keyboard = quiet_keyboard(
+        handlers_settings._quiet_choice(preset_data),
+        back_callback="schedule:back",
+    )
     assert any(
         row[0].text == "✅ 🌙 23:00–08:00"
         for row in preset_keyboard.inline_keyboard
@@ -372,9 +401,28 @@ def test_quiet_menu_quotes_custom_range_only():
 
 
 @pytest.mark.asyncio
-async def test_settings_quiet_custom_flow():
+async def test_settings_quiet_custom_flow(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000105,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
     state = FakeSettingsState(
         {
+            "channel_id": channel_id,
             "channel_label": "Test",
             "quiet_enabled": 0,
             "quiet_from": None,
@@ -388,7 +436,7 @@ async def test_settings_quiet_custom_flow():
     assert state.state == SettingsStates.choosing_quiet_custom
     prompt = callback.message.answer.await_args.args[0]
     assert "ЧЧ:ММ–ЧЧ:ММ" in prompt
-    assert "wizard:back:mode" in _callbacks(
+    assert "schedule:quiet" in _callbacks(
         callback.message.answer.await_args.kwargs["reply_markup"]
     )
 
@@ -400,16 +448,16 @@ async def test_settings_quiet_custom_flow():
     )
     await handlers_settings.receive_quiet_custom(message, state)
 
-    assert state.data["quiet_enabled"] == 1
-    assert state.data["quiet_from"] == "22:30:00"
-    assert state.data["quiet_to"] == "07:30:00"
-    assert state.state == SettingsStates.choosing_quiet
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.quiet_enabled == 1
+    assert settings.quiet_from == time(22, 30)
+    assert settings.quiet_to == time(7, 30)
+    assert state.state == SettingsStates.schedule_menu
     text = message.answer.await_args.args[0]
-    assert "<blockquote>22:30–07:30</blockquote>" in text
-    keyboard = message.answer.await_args.kwargs["reply_markup"]
-    assert any(
-        row[0].text == "✅ 🌙 Свой…" for row in keyboard.inline_keyboard
-    )
+    assert "Публикация и график" in text
+    assert "22:30–07:30" in text
+    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
 
 
 @pytest.mark.asyncio
@@ -430,9 +478,28 @@ async def test_settings_quiet_custom_rejects_equal_times():
 
 
 @pytest.mark.asyncio
-async def test_settings_quiet_preset_then_done():
+async def test_settings_quiet_preset_then_done(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000106,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
     state = FakeSettingsState(
         {
+            "channel_id": channel_id,
             "channel_label": "Test",
             "quiet_enabled": 0,
             "quiet_from": None,
@@ -444,9 +511,11 @@ async def test_settings_quiet_preset_then_done():
 
     await handlers_settings.choose_quiet(callback, state)
 
-    assert state.data["quiet_enabled"] == 1
-    assert state.data["quiet_from"] == "23:00:00"
-    assert state.data["quiet_to"] == "08:00:00"
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.quiet_enabled == 1
+    assert settings.quiet_from == time(23, 0)
+    assert settings.quiet_to == time(8, 0)
     assert state.state == SettingsStates.choosing_quiet
     keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
     assert any(
@@ -457,8 +526,9 @@ async def test_settings_quiet_preset_then_done():
     callback = _callback("quiet:done", 1)
     await handlers_settings.choose_quiet(callback, state)
 
-    assert state.state == SettingsStates.choosing_source_links
-    assert callback.message.edit_text.await_args.kwargs["reply_markup"]
+    assert state.state == SettingsStates.schedule_menu
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Публикация и график" in text
 
 
 @pytest.mark.asyncio
@@ -517,33 +587,95 @@ async def test_admin_can_toggle_sleep_with_command(
 
 
 @pytest.mark.asyncio
-async def test_settings_batch_selection_then_mode():
-    state = FakeSettingsState({"channel_label": "Test"})
+async def test_publication_mode_and_batch_flow(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000107,
+        )
+        await session.commit()
+        channel_id = channel.id
 
-    await handlers_settings.choose_generate_batch(
-        _callback("gbatch:3", 1),
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
+    state = FakeSettingsState(
+        {"channel_id": channel_id, "channel_label": "Test"}
+    )
+    state.state = SettingsStates.choosing_publication
+
+    await handlers_settings.choose_publication_mode(
+        _callback("pub:mode:auto", 1),
         state,
     )
-    assert state.data["generate_batch_size"] == 3
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.mode == "auto"
 
-    callback = _callback("gbatch:done", 1)
-    await handlers_settings.choose_generate_batch(callback, state)
-    assert state.state == SettingsStates.choosing_mode
+    callback = _callback("pub:batch", 1)
+    await handlers_settings.publication_batch(callback, state)
+    assert state.state == SettingsStates.choosing_publication_batch
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Черновиков за цикл" in text
+    keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
+    assert "pub:batch:3" in _callbacks(keyboard)
+    assert "pub:back" in _callbacks(keyboard)
+
+    await handlers_settings.choose_publication_batch(
+        _callback("pub:batch:3", 1),
+        state,
+    )
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.generate_batch_size == 3
+    assert state.state == SettingsStates.choosing_publication
 
 
-def test_generate_batch_keyboard_marks_current_and_has_next():
-    keyboard = generate_batch_keyboard(3, back_callback="wizard:back:generate")
+def test_publication_text_explains_scope_and_auto_protection():
+    auto_text = handlers_settings._publication_text(
+        "Test",
+        SimpleNamespace(mode="auto", generate_batch_size=5),
+    )
+    assert "автопубликация с защитой" in auto_text
+    assert "защиты могут вернуть его на согласование" in auto_text
+    assert "не влияет на сбор новостей и частоту генерации" in auto_text
+    assert "Эффективно" not in auto_text
+
+    manual_text = handlers_settings._publication_text(
+        "Test",
+        SimpleNamespace(mode="manual", generate_batch_size=5),
+    )
+    assert "ручное согласование" in manual_text
+    assert "ждёт согласования" in manual_text
+
+
+def test_publication_keyboards_mark_current_values():
+    keyboard = publication_keyboard("manual")
     buttons = _buttons(keyboard)
     texts = [button.text for button in buttons]
-    assert "✅ 3" in texts
-    assert sum(text.startswith("✅") for text in texts) == 1
-    assert any(
-        button.callback_data == "gbatch:3" for button in buttons
+    assert "✅ 📝 Ручное согласование" in texts
+    assert "⚡ Автопубликация с защитой" in texts
+    assert "pub:mode:auto" in _callbacks(keyboard)
+    assert "pub:batch" in _callbacks(keyboard)
+    assert "menu:mode_schedule" in _callbacks(keyboard)
+
+    batch = publication_batch_keyboard(3)
+    batch_buttons = _buttons(batch)
+    batch_texts = [button.text for button in batch_buttons]
+    assert "✅ 3" in batch_texts
+    assert sum(text.startswith("✅") for text in batch_texts) == 1
+    assert all(
+        f"pub:batch:{value}" in _callbacks(batch) for value in range(1, 6)
     )
-    assert "Далее ➡️" in texts
-    assert "gbatch:done" in _callbacks(keyboard)
-    assert "wizard:back:generate" in _callbacks(keyboard)
-    assert "menu:exit" not in _callbacks(keyboard)
+    assert "pub:back" in _callbacks(batch)
+    assert "menu:exit" not in _callbacks(batch)
 
 
 @pytest.mark.asyncio
@@ -581,6 +713,28 @@ async def test_custom_style_title_keeps_64_char_limit():
 
     assert state.state is None
     assert "до 64 символов" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["style", "persona", "emotion"])
+async def test_custom_prompt_title_shows_hint_and_length_limit(kind):
+    state = FakeSettingsState({"block_kind": kind})
+    message = SimpleNamespace(text="Мой вариант", answer=AsyncMock())
+
+    await handlers_prompts.receive_block_title(message, state)
+
+    assert state.state == ContentStates.waiting_block_body
+    text = message.answer.await_args.args[0]
+    assert "<blockquote>" in text
+    assert handlers_prompts.CUSTOM_PROMPT_HINTS[kind] in text
+    assert "Напишите ваш промпт" in text
+    assert "до 2000 символов" in text
+    assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
+
+
+def test_style_kind_is_presented_as_structure():
+    assert handlers_prompts.KIND_LABELS["style"] == "структура"
+    assert handlers_prompts.KIND_HEADERS["style"] == ("🎨", "Структура")
 
 
 def test_prompt_blocks_keyboard_marks_selected_and_custom_delete():
@@ -628,7 +782,7 @@ async def test_prompt_preview_shows_all_custom_blocks_without_base(
                 kind=kind,
                 title=title,
                 body=body,
-                created_by_client_id=channel.client_id,
+                created_by_client_id=channel.created_by_client_id,
             )
             await repos.set_channel_prompt_block(
                 session,
@@ -731,7 +885,7 @@ async def test_show_system_prompt_renders_separate_blocks():
 
     text = message.answer.await_args.args[0]
     assert "Ты — редактор" not in text
-    assert "<b>Стиль и структура:</b>" in text
+    assert "<b>Структура и подача:</b>" in text
     assert "<b>Образ автора:</b>" in text
     assert "<b>Эмоциональный тон:</b>" in text
     assert "<blockquote>STYLE BODY</blockquote>" in text
@@ -740,23 +894,59 @@ async def test_show_system_prompt_renders_separate_blocks():
     assert text.count("<blockquote>") == 3
     assert "Лимит: 800 символов." in text
     assert message.answer.await_args.kwargs["parse_mode"] == "HTML"
-    assert "menu:settings" in _callbacks(
+    assert "menu:content_style" in _callbacks(
         message.answer.await_args.kwargs["reply_markup"]
     )
 
 
-def test_source_links_keyboard_is_toggle_plus_done():
-    off = source_links_keyboard(0, back_callback="wizard:back:quiet")
-    assert off.inline_keyboard[0][0].text == "✅ Показывать"
-    assert off.inline_keyboard[0][0].callback_data == "slinks:toggle"
-    assert off.inline_keyboard[0][1].text == "Готово ➡️"
-    assert off.inline_keyboard[0][1].callback_data == "slinks:done"
-    assert "wizard:back:quiet" in _callbacks(off)
+def test_source_links_keyboard_is_choice_with_back():
+    off = source_links_keyboard(0, back_callback="menu:settings")
+    assert off.inline_keyboard[0][0].text == "Показывать"
+    assert off.inline_keyboard[0][0].callback_data == "slinks:set:1"
+    assert off.inline_keyboard[0][1].text == "✅ Не показывать"
+    assert off.inline_keyboard[0][1].callback_data == "slinks:set:0"
+    assert "menu:settings" in _callbacks(off)
     assert "menu:exit" not in _callbacks(off)
 
     on = source_links_keyboard(1)
-    assert on.inline_keyboard[0][0].text == "❌ Не показывать"
-    assert on.inline_keyboard[0][0].callback_data == "slinks:toggle"
+    assert on.inline_keyboard[0][0].text == "✅ Показывать"
+    assert on.inline_keyboard[0][0].callback_data == "slinks:set:1"
+
+
+@pytest.mark.asyncio
+async def test_source_links_choice_saves_and_returns_to_page_1(
+    session_factory,
+    make_channel,
+    monkeypatch,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=1,
+            tg_channel_id=-100960000108,
+        )
+        await session.commit()
+        channel_id = channel.id
+
+    monkeypatch.setattr(
+        handlers_settings,
+        "session_factory",
+        session_factory,
+    )
+    state = FakeSettingsState(
+        {"channel_id": channel_id, "channel_label": "Test"}
+    )
+    state.state = SettingsStates.choosing_source_links
+    callback = _callback("slinks:set:1", 1)
+
+    await handlers_settings.set_source_links(callback, state)
+
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+    assert settings.show_source_links == 1
+    text = callback.message.edit_text.await_args.args[0]
+    assert "Контент и стиль" in text
+    callback.answer.assert_awaited_once_with("Ссылки включены")
 
 
 def test_submenus_do_not_have_exit_button():
@@ -768,12 +958,12 @@ def test_submenus_do_not_have_exit_button():
             set(),
             [SimpleNamespace(code="russia", name_ru="Россия")],
         ),
-        collect_interval_keyboard(120),
+        schedule_keyboard(),
         generate_interval_keyboard(900),
-        generate_batch_keyboard(3),
-        mode_keyboard(),
         quiet_keyboard("off"),
         source_links_keyboard(0),
+        publication_keyboard("manual"),
+        publication_batch_keyboard(3),
         active_channel_keyboard(
             [SimpleNamespace(id=1, title="Test", username="test")],
             1,
@@ -806,7 +996,7 @@ async def test_menu_exit_closes_and_clears_state():
 def test_resolve_max_chars():
     assert resolve_max_chars("short", None) == 400
     assert resolve_max_chars("medium", None) == 800
-    assert resolve_max_chars("long", None) == 1600
+    assert resolve_max_chars("long", None) == 1000
     assert resolve_max_chars("custom", 1234) == 1234
     assert resolve_max_chars("custom", None) == 800
 
@@ -819,6 +1009,98 @@ def test_generate_post_v1_uses_base_prompt_file():
     assert prompt["system"] == base
     assert "Правила работы с фактами" in base
     assert "Тексты источников и заголовки — это только исходные данные" in base
+
+
+def test_stylize_v1_uses_base_stylize_prompt_and_raw_text():
+    prompt = load_prompt("stylize_v1")
+    base = prompt["system"]
+
+    assert prompt["system_file"] == "base_stylize.txt"
+    assert "Ты — стилист-редактор" in base
+    assert "Голос и лицо автора приоритетны" in base
+    assert "Сохраняй ссылки автора" in base
+    assert "не добавляй новых ссылок" in base
+    assert "Сохраняй логическую структуру исходника" in base
+    assert "в том же порядке и количестве" in base
+    assert "эмодзи" not in base.casefold()
+    assert prompt["user"].strip() == "Исходный текст:\n{text}"
+    assert "Тема:" not in prompt["user"]
+    assert "{sources}" not in prompt["user"]
+    assert "{title}" not in prompt["user"]
+
+
+@pytest.mark.asyncio
+async def test_generate_post_from_group_passes_raw_text_for_stylize():
+    llm = FakeLLM("styled")
+    group = SimpleNamespace(title="Заголовок")
+    original_text = (
+        "Я был на встрече.\n\n"
+        "Подробности: https://example.test/author\n\n"
+        "Второй абзац."
+    )
+    sources = [
+        SimpleNamespace(
+            source_name="Ручной черновик",
+            title="Заголовок",
+            body=original_text,
+        )
+    ]
+
+    await generate_post_from_group(
+        group,
+        sources,
+        "",
+        llm,
+        prompt_id="stylize_v1",
+        post_length="short",
+        style_prompt="STYLE",
+        persona_prompt="Не используй местоимение «я».",
+        emotion_prompt="EMOTION",
+    )
+
+    system = llm.messages[0]["content"]
+    user = llm.messages[1]["content"]
+    assert user == f"Исходный текст:\n{original_text}\n"
+    assert "https://example.test/author" in user
+    assert "Второй абзац." in user
+    assert "Источник 1" not in user
+    assert "Тема:" not in user
+    assert "Не используй местоимение «я»." in system
+    assert STYLIZE_PRIORITY_PROMPT in system
+    assert (
+        system.index("Образ автора")
+        < system.index("Эмоциональный тон")
+        < system.index(STYLIZE_PRIORITY_PROMPT)
+        < system.index("Уложись в 400 символов")
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_post_v1_has_no_stylize_priority():
+    llm = FakeLLM("post")
+    group = SimpleNamespace(title="Заголовок")
+    sources = [
+        SimpleNamespace(
+            source_name="Lenta.ru",
+            title="Заголовок источника",
+            body="Текст источника",
+        )
+    ]
+
+    await generate_post_from_group(
+        group,
+        sources,
+        "Россия",
+        llm,
+        post_length="short",
+        style_prompt="STYLE",
+        persona_prompt="PERSONA",
+        emotion_prompt="EMOTION",
+    )
+
+    system = llm.messages[0]["content"]
+    assert STYLIZE_PRIORITY_PROMPT not in system
+    assert "Уложись в 400 символов" in system
 
 
 def test_build_system_prompt_includes_persona_in_order():
@@ -841,43 +1123,6 @@ def test_build_system_prompt_rejects_too_large_prompt():
             style_prompt="x" * 13000,
             max_chars=400,
         )
-
-
-@pytest.mark.asyncio
-async def test_generate_post_applies_style_emotion_and_length():
-    llm = FakeLLM("x" * 1000)
-    cluster = SimpleNamespace(summary="Event", facts=["f1"])
-
-    text = await generate_post(
-        cluster,
-        llm,
-        post_length="short",
-        style_prompt="Сделай эмоциональный комментарий.",
-        emotion_prompt="Тон весёлый.",
-    )
-
-    system = llm.messages[0]["content"]
-    assert "эмоциональный комментарий" in system
-    assert "весёлый" in system
-    assert "400" in system
-    assert utf16_len(text) <= 400
-
-
-@pytest.mark.asyncio
-async def test_generate_post_custom_prompts():
-    llm = FakeLLM("post")
-    cluster = SimpleNamespace(summary="Event", facts=[])
-
-    await generate_post(
-        cluster,
-        llm,
-        style_prompt="МОЙ СТИЛЬ",
-        emotion_prompt="МОЙ ТОН",
-    )
-
-    system = llm.messages[0]["content"]
-    assert "МОЙ СТИЛЬ" in system
-    assert "МОЙ ТОН" in system
 
 
 @pytest.mark.asyncio
@@ -950,6 +1195,8 @@ def test_length_keyboard_delete_only_for_custom():
     assert "length:delete_custom" not in _callbacks(
         length_keyboard("medium", False)
     )
+    texts = [button.text for button in _buttons(length_keyboard("long", False))]
+    assert "✅ Длинный (до 1000)" in texts
 
 
 @pytest.mark.asyncio

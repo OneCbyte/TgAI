@@ -1,0 +1,60 @@
+@startuml
+title NewsShifter — сбор новостей и дедупликация
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+participant "ARQ cron\nкаждые 30 сек" as ARQ
+participant "Worker" as W
+database "MySQL" as DB
+participant "Парсер источника" as P
+queue "Redis" as Redis
+
+ARQ -> W : tick_collector (секунды 0 и 30,\nrun_at_startup)
+W -> DB : get_ripe_sources()
+note right
+  Берутся активные источники, у которых
+  с последнего сбора прошло не меньше
+  sources.poll_interval_sec.
+end note
+DB --> W : [source_id, kind, ...]
+alt зрелых источников нет
+  W -> W : выход
+end
+
+loop для каждого source
+  W -> Redis : SET lock:source:{source_id} NX EX 600
+  alt lock не получен
+    W -> W : пропуск (сбор уже выполняется)
+  else lock получен
+    W -> W : split.collect(source_id)
+    W -> P : get_news(...)
+    P --> W : NewsItem[]
+    W -> DB : upsert_news_item(item)
+    note right
+      Дедуп по (source_id, external_id).
+      news_seen INSERT IGNORE на 72 часа:
+      первое появление → INSERT news_items
+      (status='new', expires_at = fetched_at + 72 ч);
+      повтор → обновить body/snippet/url/published_at,
+      но не создавать дубль.
+    end note
+  end
+end
+
+W -> DB : grouping_is_due()
+alt триггер не сработал
+  W -> W : выход без группировки
+else 20 новых новостей или 10 минут ожидания
+  W -> W : split.cluster()
+  note right : Глобальная группировка, детально — seq 07.
+end
+
+note over W, DB
+  Collector работает всегда, даже если все каналы рубрики спят.
+  Тихие часы не останавливают сбор и группировку.
+  При ошибке парсера/БД источник логируется и повторяется
+  в следующем цикле; частично записанных групп нет.
+end note
+
+@enduml

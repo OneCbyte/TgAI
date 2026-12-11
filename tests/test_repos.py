@@ -5,18 +5,18 @@ import pytest_asyncio
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db.repos import (
-    DraftLimitExceeded,
     bind_channel,
     count_pending_drafts,
     create_draft,
     create_publication_sending,
     insert_grouped_news,
+    insert_grouped_news_source_data,
+    insert_grouped_news_topics,
     mark_publication_sent,
     pick_fresh_grouped_news,
-    save_settings,
     set_channel_topics,
     upsert_client,
     upsert_news_item,
@@ -92,6 +92,31 @@ async def _create_grouped_news(
         title=f"Test grouped news {fingerprint}",
     )
     assert grouped_news_id is not None
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == "lenta")
+    )
+    assert source_id is not None
+    topic_id = await session.scalar(
+        select(m.Topic.id).where(m.Topic.code == "russia")
+    )
+    assert topic_id is not None
+    await insert_grouped_news_topics(
+        session,
+        grouped_news_id,
+        [topic_id],
+    )
+    await insert_grouped_news_source_data(
+        session,
+        grouped_news_id=grouped_news_id,
+        news_item_id=None,
+        source_id=source_id,
+        source_name="Lenta.ru",
+        title="Source",
+        body="Body",
+        url="https://example.test/source",
+        published_at=None,
+        position=0,
+    )
     return grouped_news_id
 
 
@@ -121,7 +146,7 @@ async def test_upsert_client_idempotent(session: AsyncSession) -> None:
 @pytest.mark.asyncio
 async def test_news_dedup(session: AsyncSession) -> None:
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="test-doc-1",
         topic_code="russia",
         title="Test news item",
@@ -134,7 +159,7 @@ async def test_news_dedup(session: AsyncSession) -> None:
         select(func.count(m.NewsItem.id))
         .join(m.Source, m.Source.id == m.NewsItem.source_id)
         .where(
-            m.Source.code == item.source_code.value,
+            m.Source.code == item.source_code,
             m.NewsItem.external_id == item.external_id,
         )
     )
@@ -145,9 +170,10 @@ async def test_news_dedup(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_draft_limit(session: AsyncSession) -> None:
+async def test_create_draft_does_not_enforce_pending_limit(
+    session: AsyncSession,
+) -> None:
     channel_id = await _create_channel(session)
-    await save_settings(session, channel_id, drafts_limit=2)
 
     first_grouped_news_id = await _create_grouped_news(session, "draft-limit-1")
     second_grouped_news_id = await _create_grouped_news(session, "draft-limit-2")
@@ -159,12 +185,12 @@ async def test_draft_limit(session: AsyncSession) -> None:
     second_draft_id = await create_draft(
         session, channel_id, second_grouped_news_id, "Second draft"
     )
+    third_draft_id = await create_draft(
+        session, channel_id, third_grouped_news_id, "Third draft"
+    )
 
-    assert first_draft_id != second_draft_id
-    assert await count_pending_drafts(session, channel_id) == 2
-
-    with pytest.raises(DraftLimitExceeded):
-        await create_draft(session, channel_id, third_grouped_news_id, "Third draft")
+    assert len({first_draft_id, second_draft_id, third_draft_id}) == 3
+    assert await count_pending_drafts(session, channel_id) == 3
 
 
 @pytest.mark.asyncio

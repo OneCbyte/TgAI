@@ -2,10 +2,10 @@ import logging
 
 from aiogram import Bot, F, Router, types
 from aiogram.enums import ChatMemberStatus
-from sqlalchemy import select
 
 from bot.deps import session_factory
 from bot.keyboards import recheck_keyboard
+from bot.ui import safe_edit_text
 from db import models as m
 from db import repos
 from db.session import utcnow
@@ -20,12 +20,6 @@ NOTIFICATION_KINDS = {
     ChatMemberStatus.LEFT: "bot_removed",
     ChatMemberStatus.KICKED: "bot_removed",
 }
-
-
-async def _owner_chat_id(session, channel) -> int | None:
-    return await session.scalar(
-        select(m.Client.tg_chat_id).where(m.Client.id == channel.client_id)
-    )
 
 
 @router.my_chat_member()
@@ -58,16 +52,18 @@ async def handle_my_chat_member(event: types.ChatMemberUpdated, bot: Bot) -> Non
             label = "Право публикации отозвано"
 
         await repos.set_job_status(session, channel.id, status="paused")
-        session.add(
-            m.NotificationLog(
-                client_id=channel.client_id,
-                channel_id=channel.id,
-                kind=NOTIFICATION_KINDS[new_status],
-                payload={"status": channel.status},
-                created_at=utcnow(),
+        owner = await repos.get_channel_owner(session, channel.id)
+        if owner is not None:
+            session.add(
+                m.NotificationLog(
+                    client_id=owner.id,
+                    channel_id=channel.id,
+                    kind=NOTIFICATION_KINDS[new_status],
+                    payload={"status": channel.status},
+                    created_at=utcnow(),
+                )
             )
-        )
-        owner_chat_id = await _owner_chat_id(session, channel)
+            owner_chat_id = owner.tg_chat_id
         channel_title = channel.title or channel.username or str(channel.id)
         channel_id = channel.id
         await session.commit()
@@ -139,19 +135,26 @@ async def recheck_channel(callback: types.CallbackQuery, bot: Bot) -> None:
             await callback.answer("Канал не найден", show_alert=True)
             return
         channel.status = "active"
-        await repos.upsert_job(session, channel.id, status="scheduled")
-        session.add(
-            m.NotificationLog(
-                client_id=channel.client_id,
-                channel_id=channel.id,
-                kind="reactivated",
-                payload={},
-                created_at=utcnow(),
-            )
+        await repos.set_job_status(
+            session,
+            channel.id,
+            status="scheduled",
+            next_run_at=utcnow(),
         )
+        owner = await repos.get_channel_owner(session, channel.id)
+        if owner is not None:
+            session.add(
+                m.NotificationLog(
+                    client_id=owner.id,
+                    channel_id=channel.id,
+                    kind="reactivated",
+                    payload={},
+                    created_at=utcnow(),
+                )
+            )
         await session.commit()
 
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         f"Доступ к каналу «{channel_title}» восстановлен ✅"
     )
     await callback.answer("Доступ восстановлен")

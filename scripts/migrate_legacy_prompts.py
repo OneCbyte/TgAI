@@ -209,7 +209,15 @@ async def migrate(engine: AsyncEngine, *, dry_run: bool = False) -> dict[str, in
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Подтвердить запись миграции legacy-промптов.",
+    )
     args = parser.parse_args()
+    if not args.dry_run and not args.yes:
+        print("Запись legacy-промптов требует --yes (или используйте --dry-run).")
+        raise SystemExit(2)
     engine = make_engine()
     try:
         stats = await migrate(engine, dry_run=args.dry_run)

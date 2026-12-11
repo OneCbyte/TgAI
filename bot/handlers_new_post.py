@@ -202,24 +202,16 @@ async def finish_new_post(
             )
             return
 
-        try:
-            draft_id = await repos.create_draft(
-                session,
-                channel_id,
-                grouped_news_id=None,
-                text=text,
-                image_file_ids=image_file_ids,
-                created_by_client_id=client_id,
-                source="manual",
-            )
-            await session.commit()
-        except repos.DraftLimitExceeded:
-            await session.rollback()
-            await state.clear()
-            await callback.message.answer(
-                f"Канал «{channel_title}»: достигнут общий лимит ожидающих черновиков."
-            )
-            return
+        draft_id = await repos.create_draft(
+            session,
+            channel_id,
+            grouped_news_id=None,
+            text=text,
+            image_file_ids=image_file_ids,
+            created_by_client_id=client_id,
+            source="manual",
+        )
+        await session.commit()
 
         channel_label = channel.title or channel.username or str(channel.id)
 

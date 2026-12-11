@@ -1,0 +1,160 @@
+@startuml
+!pragma layout smetana
+title NewsShifter — ERD 5/5: черновики, публикация и сервис
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 8
+skinparam nodesep 55
+skinparam ranksep 75
+
+entity "drafts\nЧерновики постов" as drafts {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  grouped_news_id : BIGINT UNSIGNED NULL <<FK grouped_news, SET NULL>>
+  * version : INT UNSIGNED = 1
+  * text : MEDIUMTEXT
+  source_links : JSON NULL
+  generation_meta : JSON NULL
+  image_url : VARCHAR(2048) NULL
+  image_urls : JSON NULL
+  image_file_id : VARCHAR(128) NULL
+  image_file_ids : JSON NULL
+  * status : ENUM('pending','approved','rejected','published','expired')
+  created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  decided_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * source : ENUM('generated','manual') = 'generated'
+  decided_at : DATETIME(3) NULL
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+  ..
+  UK(channel_id, grouped_news_id)
+  IX(channel_id, status)
+  IX(grouped_news_id)
+}
+
+entity "draft_previews\nСообщения-превью согласования" as previews {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * draft_id : BIGINT UNSIGNED <<FK drafts, CASCADE>>
+  * client_id : BIGINT UNSIGNED <<FK clients, CASCADE>>
+  * chat_id : BIGINT
+  * message_id : BIGINT
+  * is_current : TINYINT(1) = 1
+  ..
+  UK(draft_id, client_id)
+}
+
+entity "publications\nФакт публикации" as publications {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  draft_id : BIGINT UNSIGNED NULL <<UK, FK drafts, SET NULL>>
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * status : ENUM('sending','sent','failed') = 'sending'
+  tg_message_id : BIGINT NULL
+  published_at : DATETIME(3) NULL
+  error : VARCHAR(512) NULL
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+  ..
+  UK(channel_id, tg_message_id)
+  IX(channel_id, published_at)
+  IX(status, created_at)
+}
+
+entity "consumption_journal\nЖурнал доставки событий" as consumption {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  * grouped_news_id : BIGINT UNSIGNED <<без FK>>
+  * anchor_key : VARCHAR(255)
+  * kind : ENUM('draft','auto','skipped')
+  * consumed_at : DATETIME(3)
+  ..
+  UK(channel_id, grouped_news_id)
+  IX(grouped_news_id)
+  IX(channel_id)
+  IX(consumed_at)
+}
+
+entity "notification_log\nЖурнал уведомлений" as notifications {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * client_id : BIGINT UNSIGNED <<FK clients>>
+  channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
+  * kind : ENUM('rights_lost','bot_removed','channel_deleted',
+                'gen_failed','reactivated','published',
+                'publish_stale','system_notice')
+  payload : JSON NULL
+  * created_at : DATETIME(3)
+  ..
+  IX(client_id, created_at)
+}
+
+entity "image_cache\nКэш Telegram file_id для URL" as image_cache {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * url_hash : CHAR(64) <<UK>>
+  * url : VARCHAR(2048)
+  * tg_file_id : VARCHAR(128)
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+}
+
+entity "llm_usage\nМинимальный журнал расхода LLM" as llm_usage {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  channel_id : BIGINT UNSIGNED NULL <<FK channels, SET NULL>>
+  * purpose : VARCHAR(32)
+  model : VARCHAR(128) NULL
+  * prompt_tokens : INT UNSIGNED = 0
+  * completion_tokens : INT UNSIGNED = 0
+  * total_tokens : INT UNSIGNED = 0
+  * created_at : DATETIME(3)
+  ..
+  IX(channel_id, created_at)
+  IX(created_at)
+}
+
+drafts ||--o{ previews : "превью участникам"
+drafts ||--o| publications : "0..1 публикация"
+
+note bottom of drafts
+  pending → approved / rejected → published / expired.
+  Approve/Reject/Edit идут через CAS по status='pending'.
+  UK(channel_id, grouped_news_id) не даёт создать второй
+  черновик по тому же событию; NULL разрешает ручные drafts.
+end note
+
+note bottom of previews
+  Одна строка на участника с notify_approvals=1.
+  При редактировании/стилизации старые превью становятся
+  is_current=0; при Approve/Reject удаляются.
+end note
+
+note bottom of publications
+  status='sending' создаётся до вызова Telegram.
+  После успеха: sent + tg_message_id, draft='published',
+  channels.posts_count += 1, notification_log('published').
+  sending старше 15 минут переводится в failed.
+end note
+
+note bottom of consumption
+  Не даёт предложить одно событие одному каналу повторно.
+  kind: draft — ручное согласование, auto — автопубликация,
+  skipped — очистка очереди. Журнал переживает удаление группы.
+end note
+
+note bottom of notifications
+  kind покрывает права, удаление канала/бота, ошибки генерации,
+  реактивацию, публикацию, stale и системные рассылки.
+  TTL журнала — 5 дней.
+end note
+
+note bottom of llm_usage
+  purpose: generation / grouping / routing / manual_stylize.
+  Используется метриками /status; retention пока не задан.
+end note
+
+@enduml

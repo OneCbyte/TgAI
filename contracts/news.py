@@ -1,21 +1,14 @@
 import hashlib
 from datetime import datetime
-from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 
-class NewsSource(str, Enum):
-    LENTA = "lenta"
-    TG_PRESET = "tg_preset"
-    NEWS_TBD = "news_tbd"
-
-
 class NewsItem(BaseModel):
-    source_code: NewsSource
+    source_code: str
     external_id: str
-    topic_code: str
+    topic_code: str | None = None
     url: str | None = None
     title: str
     snippet: str | None = None
@@ -105,8 +98,8 @@ class NewsItem(BaseModel):
         return self
 
     def dedup_hash(self) -> str:
-        value = f"{self.source_code.value}|{self.external_id}"
+        value = f"{self.source_code}|{self.external_id}"
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-__all__ = ["NewsSource", "NewsItem"]
+__all__ = ["NewsItem"]

@@ -1,0 +1,7 @@
+id: stylize
+version: 1
+# Base system prompt подключается из отдельного файла.
+system_file: base_stylize.txt
+user: |
+  Исходный текст:
+  {text}

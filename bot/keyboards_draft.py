@@ -5,15 +5,16 @@ def draft_keyboard(
     draft_id: int,
     *,
     allow_stylize: bool = False,
+    allow_restore: bool = False,
 ) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text="✅ Approve",
+                text="✅ Опубликовать",
                 callback_data=f"draft:approve:{draft_id}",
             ),
             InlineKeyboardButton(
-                text="❌ Reject",
+                text="❌ Отклонить",
                 callback_data=f"draft:reject:{draft_id}",
             ),
         ],
@@ -30,6 +31,15 @@ def draft_keyboard(
                 InlineKeyboardButton(
                     text="🎨 Подогнать под стилизацию (ИИ)",
                     callback_data=f"draft:stylize:{draft_id}",
+                )
+            ]
+        )
+    if allow_restore:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="↩️ Вернуть исходный текст",
+                    callback_data=f"draft:restore:{draft_id}",
                 )
             ]
         )

@@ -5,23 +5,15 @@
     "source": "manual",
     "status": "pending",
     "text": "ЦБ поднял ставку до 17%. Инфляция ускоряется, поэтому регулятор ужесточает политику. Следующее заседание в декабре.",
-    "grouped_news_id": null
+    "grouped_news_id": null,
+    "generation_meta": null
   },
-  "after_group_creation": {
-    "grouped_news": {
-      "id": 777,
-      "title": "ЦБ поднял ставку до 17%",
-      "topic_code": "economics",
-      "fingerprint": "sha256(economics|manual-draft-1301)"
-    },
-    "grouped_news_source": {
-      "news_item_id": null,
-      "source_id": null,
+  "in_memory_group": {
+    "title": "ЦБ поднял ставку до 17%",
+    "source": {
       "source_name": "Ручной черновик",
       "title": "ЦБ поднял ставку до 17%",
-      "body": "ЦБ поднял ставку до 17%. Инфляция ускоряется, поэтому регулятор ужесточает политику. Следующее заседание в декабре.",
-      "url": null,
-      "position": 0
+      "body": "ЦБ поднял ставку до 17%. Инфляция ускоряется, поэтому регулятор ужесточает политику. Следующее заседание в декабре."
     }
   },
   "after_generation": {
@@ -42,8 +34,9 @@
       "max_chars": 800,
       "model": "deepseek-chat",
       "source_count": 1,
-      "mode": "manual_stylize"
+      "mode": "manual_stylize",
+      "original_text": "ЦБ поднял ставку до 17%. Инфляция ускоряется, поэтому регулятор ужесточает политику. Следующее заседание в декабре."
     }
   },
-  "note": "Группа создаётся и связывается с черновиком до вызова LLM, поэтому worker не создаст второй черновик. Повторное нажатие переиспользует ту же группу."
+  "note": "grouped_news и grouped_news_sources не создаются: генератор получает in-memory группу и источник. original_text сохраняется при первой стилизации; повторная стилизация берёт текст из него, а кнопка возврата восстанавливает оригинал в тот же draft."
 }

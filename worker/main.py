@@ -1,6 +1,4 @@
 import logging
-from datetime import timedelta
-from urllib.parse import urlparse
 
 from arq import cron
 from arq.connections import RedisSettings
@@ -10,31 +8,50 @@ from db import models as m
 from db import repos
 from db.session import make_engine, make_session_factory, utcnow
 from notifications import notify_chat
-from worker.cleanup import archive_expired_grouped_news
+from redis_config import build_redis_settings
+from redis_keys import source_lock
+from routing.service import route_groups
+from redis_lock import redis_lock
+from runtime_guard import verify_runtime_identity
+from bot.keyboards import retry_publication_keyboard
+from worker.cleanup import cleanup_expired_grouped_news
 from worker.drafts_cleanup import cleanup_drafts
 from worker.generation import generate_now, tick_generator
 from worker.publishing import publish_draft
 
 
 logger = logging.getLogger(__name__)
-SLEEP_GROUP_INTERVAL_SEC = 3600
+SOURCE_LOCK_TTL_SEC = 600
 
 
 def _redis_settings() -> RedisSettings:
-    parsed = urlparse(settings.redis_url)
-    database = parsed.path.lstrip("/")
-
-    return RedisSettings(
-        host=parsed.hostname or "localhost",
-        port=parsed.port or 6379,
-        database=int(database) if database else 0,
-    )
+    return build_redis_settings(settings.redis_url)
 
 
 async def on_startup(ctx: dict) -> None:
     engine = make_engine()
     ctx["engine"] = engine
     ctx["session_factory"] = make_session_factory(engine)
+
+    from llm.usage import (
+        build_db_usage_recorder,
+        set_usage_recorder,
+    )
+
+    set_usage_recorder(build_db_usage_recorder(ctx["session_factory"]))
+
+    from aiogram import Bot
+    from aiogram.client.session.aiohttp import AiohttpSession
+
+    session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None
+    ctx["bot"] = Bot(token=settings.bot_token, session=session)
+
+    try:
+        await verify_runtime_identity(ctx["bot"])
+    except Exception:
+        await ctx["bot"].session.close()
+        await engine.dispose()
+        raise
 
     # Ensure every active channel has a generation job (backfill for channels
     # that were bound but never completed the settings flow).
@@ -44,28 +61,20 @@ async def on_startup(ctx: dict) -> None:
     if backfilled:
         logger.info("backfill jobs создано: %s", backfilled)
 
-    from aiogram import Bot
-    from aiogram.client.session.aiohttp import AiohttpSession
+    from llm.deepseek import (
+        build_generator_client,
+        build_grouper_client,
+        build_router_client,
+    )
+    from split.grouping import GroupingSplitter
 
-    session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None
-    ctx["bot"] = Bot(token=settings.bot_token, session=session)
-
-    from split.dev import DevSplit
-
-    if settings.use_stubs:
-        from llm.mock import MockLLMClient
-
-        ctx["llm"] = MockLLMClient()
-        ctx["split"] = DevSplit(ctx["session_factory"])
-    else:
-        from llm.deepseek import DeepSeekClient
-        from split.grouping import GroupingSplitter
-
-        ctx["llm"] = DeepSeekClient()
-        ctx["split"] = GroupingSplitter(
-            ctx["session_factory"],
-            ctx["llm"],
-        )
+    grouper_llm = build_grouper_client()
+    ctx["llm"] = build_generator_client()
+    ctx["routing_llm"] = build_router_client()
+    ctx["split"] = GroupingSplitter(
+        ctx["session_factory"],
+        grouper_llm,
+    )
 
 
 async def on_shutdown(ctx: dict) -> None:
@@ -77,66 +86,79 @@ async def on_shutdown(ctx: dict) -> None:
 async def tick_collector(ctx: dict) -> None:
     session_factory = ctx["session_factory"]
     split = ctx["split"]
+
     async with session_factory() as session:
         try:
-            ripe_topics = await repos.get_ripe_topics(session)
+            ripe_sources = await repos.get_ripe_sources(session)
         except Exception:
             await session.rollback()
-            logger.exception("Не удалось получить созревшие топики")
+            logger.exception("Не удалось получить готовые источники")
             return
 
-        if not ripe_topics:
-            logger.info("нет созревших топиков")
-            return
+    if not ripe_sources:
+        logger.info("нет готовых источников")
 
-        for topic_code in ripe_topics:
-            try:
-                new_count = await split.collect(topic_code)
-                active = await repos.has_active_topic_channels(
-                    session,
-                    topic_code,
-                )
-                if not active:
-                    last_grouped = await repos.get_topic_last_grouped(
-                        session,
-                        topic_code,
-                    )
-                    if (
-                        last_grouped is not None
-                        and utcnow() - last_grouped
-                        < timedelta(seconds=SLEEP_GROUP_INTERVAL_SEC)
-                    ):
-                        await repos.update_topic_last_collected(
-                            session, topic_code
-                        )
-                        await session.commit()
-                        logger.info(
-                            "topic=%s new=%s grouped=0 (sleep throttle)",
-                            topic_code,
-                            new_count,
-                        )
-                        continue
-                grouped_count = await split.cluster(topic_code)
-                await repos.update_topic_last_collected(session, topic_code)
-                await session.commit()
+    total_new = 0
+    for source in ripe_sources:
+        async with redis_lock(
+            ctx.get("redis"),
+            source_lock(source.id),
+            SOURCE_LOCK_TTL_SEC,
+        ) as acquired:
+            if not acquired:
                 logger.info(
-                    "topic=%s new=%s grouped=%s",
-                    topic_code,
-                    new_count,
-                    grouped_count,
+                    "сбор источника уже выполняется source_id=%s",
+                    source.id,
                 )
+                continue
+            try:
+                total_new += await split.collect(source.id)
             except Exception:
-                await session.rollback()
-                logger.exception("Ошибка сбора топика %s", topic_code)
+                logger.exception(
+                    "Ошибка сбора источника source_id=%s",
+                    source.id,
+                )
+
+    async with session_factory() as session:
+        try:
+            due = await repos.grouping_is_due(session)
+        except Exception:
+            await session.rollback()
+            logger.exception("Не удалось проверить триггер группировки")
+            return
+
+    if not due:
+        logger.info(
+            "sources=%s new=%s grouped=0 (trigger not ready)",
+            len(ripe_sources),
+            total_new,
+        )
+        return
+
+    try:
+        grouped_count = await split.cluster()
+    except Exception:
+        logger.exception("Ошибка глобальной группировки")
+        return
+
+    logger.info(
+        "sources=%s new=%s grouped=%s",
+        len(ripe_sources),
+        total_new,
+        grouped_count,
+    )
 
 
 async def cleanup_ttl(ctx: dict) -> None:
     session_factory = ctx["session_factory"]
     async with session_factory() as session:
-        archive_stats = await archive_expired_grouped_news(session)
+        group_stats = await cleanup_expired_grouped_news(session)
         new_deleted = await repos.delete_expired_news(session)
         seen_deleted = await repos.delete_expired_news_seen(session)
-        buffer_deleted = await repos.delete_expired_grouped_news_buffer(session)
+        history_deleted = await repos.delete_expired_event_history(session)
+        journal_deleted = await repos.delete_expired_consumption_journal(
+            session
+        )
         notifications_deleted = await repos.delete_expired_notification_log(
             session
         )
@@ -144,14 +166,15 @@ async def cleanup_ttl(ctx: dict) -> None:
         await session.commit()
 
     logger.info(
-        "TTL cleanup: expired_groups=%s buffered_groups=%s "
-        "deleted_news=%s deleted_seen=%s deleted_buffer=%s "
-        "deleted_notifications=%s deleted_images=%s",
-        archive_stats["expired_groups"],
-        archive_stats["buffered_groups"],
-        new_deleted + archive_stats["deleted_news"],
+        "TTL cleanup: expired_groups=%s deleted_groups=%s "
+        "deleted_news=%s deleted_seen=%s deleted_history=%s "
+        "deleted_journal=%s deleted_notifications=%s deleted_images=%s",
+        group_stats["expired_groups"],
+        group_stats["deleted_groups"],
+        new_deleted + group_stats["deleted_news"],
         seen_deleted,
-        buffer_deleted,
+        history_deleted,
+        journal_deleted,
         notifications_deleted,
         images_deleted,
     )
@@ -165,6 +188,8 @@ async def recover_stale_publications(ctx: dict) -> None:
             older_than_minutes=15,
         )
         for item in stale:
+            if item["owner_client_id"] is None:
+                continue
             session.add(
                 m.NotificationLog(
                     client_id=item["owner_client_id"],
@@ -185,6 +210,7 @@ async def recover_stale_publications(ctx: dict) -> None:
             f"⚠️ Публикация черновика {item['draft_id']} зависла "
             "и помечена failed. Проверьте канал.",
             session_factory=ctx["session_factory"],
+            reply_markup=retry_publication_keyboard(item["draft_id"]),
         )
 
     if stale:
@@ -201,6 +227,7 @@ class WorkerSettings:
             timeout=300,
         ),
         cron(tick_generator, second={15, 45}, timeout=600),
+        cron(route_groups, minute=set(range(2, 60, 5)), timeout=900),
         cron(cleanup_ttl, minute={0}, timeout=300),
         cron(cleanup_drafts, minute={5, 20, 35, 50}, timeout=300),
         cron(

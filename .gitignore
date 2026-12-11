@@ -3,6 +3,16 @@
 .env.*
 !.env.example
 config.py
+config.py*
+
+# Secrets, keys and local backups
+*.bak
+*.pem
+*.key
+
+# Telegram session files
+*.session
+*.session-journal
 
 # Python bytecode and caches
 __pycache__/
@@ -31,7 +41,14 @@ build/
 
 # Local data and logs
 *.xlsx
+!uml_diagrams/_archive/bot_technical_stack.xlsx
 *.log
+
+# Rendered UML diagrams (sources are tracked, images are not)
+uml_diagrams/**/*.png
+uml_diagrams/**/*.svg
+uml_diagrams/**/*.jpg
+uml_diagrams/**/*.jpeg
 
 # Windows/macOS generated files
 Thumbs.db

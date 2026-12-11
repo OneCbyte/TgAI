@@ -1,12 +1,14 @@
 import asyncio
 from uuid import uuid4
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import repos
 from db.session import make_engine, make_session_factory, utcnow
+from scripts._safety import require_test_database
 
 
 async def main() -> None:
+    require_test_database()
     engine = make_engine()
     session_factory = make_session_factory(engine)
 
@@ -37,7 +39,7 @@ async def main() -> None:
             # 2) вставка новости + дедуп
             fetched_at = utcnow()
             item = NewsItem(
-                source_code=NewsSource.LENTA,
+                source_code="lenta",
                 external_id=f"smoke-{uuid4().hex}",
                 topic_code="russia",
                 url="https://x",
@@ -56,7 +58,19 @@ async def main() -> None:
             assert first_inserted is True and second_inserted is False, (
                 f"дедуп сломан: {first_inserted}, {second_inserted}"
             )
-            print("✓ дедуп news_items по UK(source_id, external_id) работает")
+
+            same_article_other_topic = item.model_copy(
+                update={"topic_code": "all"}
+            )
+            assert await repos.upsert_news_item(
+                session,
+                same_article_other_topic,
+            ) is True
+            await session.commit()
+            print(
+                "✓ дедуп news_items по UK(source_id, external_id, topic_id) "
+                "работает"
+            )
 
             # 3) счётчик по топикам
             counts = await repos.count_news_by_topic(session)

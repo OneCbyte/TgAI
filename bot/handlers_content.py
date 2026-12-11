@@ -9,6 +9,7 @@ from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
 from bot.keyboards import length_keyboard, menu_back_keyboard
 from bot.states import ContentStates
+from bot.ui import safe_edit_text
 from db import repos
 
 
@@ -33,11 +34,16 @@ async def _menu(user, chat_id, kind: str = "length"):
     text = (
         "📏 <b>Длина поста</b>\n"
         f"{menu_ui.format_hint('«' + label + '»')}\n\n"
-        f"{menu_ui.format_bullet('Сейчас', menu_ui.post_length_label(settings))}"
+        f"{menu_ui.format_bullet('Сейчас', menu_ui.post_length_label(settings))}\n\n"
+        f"{menu_ui.format_hint('До 1024 символов с картинкой — подпись к фото. Больше — текст отдельным сообщением, затем фото. Без картинки — до 4000.')}"
     )
     return (
         text,
-        length_keyboard(post_length, post_length_custom is not None),
+        length_keyboard(
+            post_length,
+            post_length_custom is not None,
+            back_callback=menu_ui.MENU_CONTENT_STYLE,
+        ),
     )
 
 
@@ -59,7 +65,7 @@ async def _refresh(callback, kind: str = "length") -> None:
     text, keyboard = await _menu(
         callback.from_user, callback.message.chat.id, kind
     )
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         text,
         reply_markup=keyboard,
         parse_mode="HTML",
@@ -75,7 +81,14 @@ async def cmd_length(message: types.Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("length:set:"))
 async def set_length(callback: types.CallbackQuery, state: FSMContext) -> None:
-    value = callback.data.split(":")[2]
+    try:
+        value = callback.data.split(":")[2]
+    except IndexError:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    if value not in {"short", "medium", "long", "custom"}:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
     if value == "custom":
         await state.set_state(ContentStates.waiting_length_custom)
         await callback.message.answer(

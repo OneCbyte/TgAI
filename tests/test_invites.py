@@ -9,13 +9,33 @@ from db.session import utcnow
 
 
 @pytest.mark.asyncio
+async def test_consume_invite_does_not_demote_owner(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session, tg_user_id=850003, tg_channel_id=-100850000003
+        )
+        owner_id = channel.created_by_client_id
+        token = await repos.create_invite(session, channel.id, owner_id)
+        await session.commit()
+
+        channel_id = await repos.consume_invite(session, token, owner_id)
+        await session.commit()
+
+        membership = await repos.get_membership(session, owner_id, channel_id)
+    assert membership.role == "owner"
+
+
+@pytest.mark.asyncio
 async def test_consume_invite_creates_admin_membership(
     session_factory, make_channel, make_client
 ):
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=850001, tg_channel_id=-100850000001)
         invitee = await make_client(session, tg_user_id=850002, tg_chat_id=850002)
-        token = await repos.create_invite(session, channel.id, channel.client_id)
+        token = await repos.create_invite(session, channel.id, channel.created_by_client_id)
         await session.commit()
 
         channel_id = await repos.consume_invite(session, token, invitee)
@@ -31,7 +51,7 @@ async def test_consume_invite_twice_raises(session_factory, make_channel, make_c
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=850011, tg_channel_id=-100850000011)
         invitee = await make_client(session, tg_user_id=850012, tg_chat_id=850012)
-        token = await repos.create_invite(session, channel.id, channel.client_id)
+        token = await repos.create_invite(session, channel.id, channel.created_by_client_id)
         await session.commit()
 
         await repos.consume_invite(session, token, invitee)
@@ -46,7 +66,7 @@ async def test_consume_invite_expired_raises(session_factory, make_channel, make
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=850021, tg_channel_id=-100850000021)
         invitee = await make_client(session, tg_user_id=850022, tg_chat_id=850022)
-        token = await repos.create_invite(session, channel.id, channel.client_id)
+        token = await repos.create_invite(session, channel.id, channel.created_by_client_id)
         await session.commit()
 
         await session.execute(
@@ -65,7 +85,7 @@ async def test_consume_invite_revoked_raises(session_factory, make_channel, make
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=850031, tg_channel_id=-100850000031)
         invitee = await make_client(session, tg_user_id=850032, tg_chat_id=850032)
-        token = await repos.create_invite(session, channel.id, channel.client_id)
+        token = await repos.create_invite(session, channel.id, channel.created_by_client_id)
         await session.commit()
 
         await repos.revoke_invites(session, channel.id)
@@ -80,7 +100,7 @@ async def test_consume_invite_atomic_used_count(session_factory, make_channel, m
     async with session_factory() as session:
         channel = await make_channel(session, tg_user_id=850041, tg_channel_id=-100850000041)
         invitee = await make_client(session, tg_user_id=850042, tg_chat_id=850042)
-        token = await repos.create_invite(session, channel.id, channel.client_id, max_uses=3)
+        token = await repos.create_invite(session, channel.id, channel.created_by_client_id, max_uses=3)
         await session.commit()
 
         await repos.consume_invite(session, token, invitee)

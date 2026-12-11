@@ -74,6 +74,27 @@ def _source_footer_html(
     return f"\n\nИсточник: {label}{suffix}"
 
 
+def _escape_and_trim(text: str, limit: int) -> str:
+    escaped = html.escape(text)
+    if utf16_len(escaped) <= limit:
+        return escaped
+    if limit <= 0:
+        return ""
+
+    ellipsis = "…"
+    budget = limit - utf16_len(ellipsis)
+    parts: list[str] = []
+    used = 0
+    for char in text:
+        piece = html.escape(char)
+        piece_length = utf16_len(piece)
+        if used + piece_length > budget:
+            break
+        parts.append(piece)
+        used += piece_length
+    return "".join(parts).rstrip() + ellipsis
+
+
 def render_post_html(
     plain: str,
     source_url: str | None = None,
@@ -82,9 +103,11 @@ def render_post_html(
 ) -> str:
     text = to_plain(plain)
     footer = _source_footer_html(source_links, source_url)
-    text = trim_plain(text, max(0, limit - utf16_len(footer)))
-    rendered = html.escape(text)
-    return rendered + footer
+    body = _escape_and_trim(
+        text,
+        max(0, limit - utf16_len(footer)),
+    )
+    return body + footer
 
 
 def preview_text(
@@ -97,15 +120,15 @@ def preview_text(
 ) -> str:
     header = f"📝 Черновик (версия {version})"
     footer = _source_footer_html(source_links, None)
-    actions = "\n\n—Approve/Reject/Редактировать—" if include_actions else ""
+    actions = "\n\n—Опубликовать/Отклонить/Редактировать—" if include_actions else ""
     fixed_length = (
         utf16_len(header)
         + utf16_len(footer)
         + utf16_len(actions)
         + 4
     )
-    body = trim_plain(
+    body = _escape_and_trim(
         to_plain(plain),
         max(0, limit - fixed_length),
     )
-    return html.escape(header) + "\n\n" + html.escape(body) + footer + actions
+    return html.escape(header) + "\n\n" + body + footer + actions

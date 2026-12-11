@@ -1,1 +1,1 @@
-"""Project documentation package.""
+"""Project documentation package."""

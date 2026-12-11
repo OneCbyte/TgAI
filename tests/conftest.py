@@ -27,12 +27,13 @@ from db.repos import (
     add_member,
     bind_channel,
     insert_grouped_news,
+    insert_grouped_news_topics,
     save_settings,
     set_member_flags,
     upsert_client,
 )
 from db.session import make_engine, make_session_factory
-from llm.mock import MockLLMClient
+from tests.fakes import MockLLMClient
 from scripts.seed_data import seed_source_topic_rubrics, seed_sources, seed_topics
 from scripts.seed_prompt_blocks import seed_prompt_blocks
 
@@ -57,10 +58,19 @@ async def reset_test_database(session_factory):
         # Remove dependants before their referenced rows; include notification_log,
         # which is intentionally not part of the minimal test seed.
         for table in (
+            m.CustomTopicFeedback,
+            m.GroupedNewsCustomTopic,
+            m.GroupedNewsTopic,
+            m.CustomTopicTopic,
+            m.CustomTopic,
+            m.EventHistory,
+            m.ChannelSource,
+            m.TelegramSource,
             m.SourceTopicRubric,
             m.ImageCache,
             m.NotificationLog,
-            m.GroupedNewsConsumption,
+            m.LlmUsage,
+            m.ConsumptionJournal,
             m.DraftPreview,
             m.Publication,
             m.Draft,
@@ -77,7 +87,6 @@ async def reset_test_database(session_factory):
             m.NewsItem,
             m.GroupedNewsSource,
             m.GroupedNews,
-            m.GroupedNewsBuffer,
         ):
             await session.execute(delete(table))
         await seed_sources(session)
@@ -110,7 +119,6 @@ def make_channel(make_client):
         tg_channel_id=-100700000001,
         title="Test channel",
         username="test_channel",
-        drafts_limit=50,
         mode="manual",
     ):
         if owner_client_id is None:
@@ -125,7 +133,6 @@ def make_channel(make_client):
         await save_settings(
             session,
             channel_id,
-            drafts_limit=drafts_limit,
             mode=mode,
         )
         return await session.get(m.Channel, channel_id)
@@ -187,6 +194,16 @@ def make_grouped_news():
             title=title,
         )
         assert grouped_news_id is not None
+        if topic_code != "all":
+            topic_id = await session.scalar(
+                select(m.Topic.id).where(m.Topic.code == topic_code)
+            )
+            if topic_id is not None:
+                await insert_grouped_news_topics(
+                    session,
+                    grouped_news_id,
+                    [topic_id],
+                )
         return await session.get(m.GroupedNews, grouped_news_id)
 
     return factory

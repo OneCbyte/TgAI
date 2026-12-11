@@ -119,6 +119,11 @@ async def main() -> None:
     parser.add_argument("--limit", type=int, default=200)
     parser.add_argument("--purge-pending-drafts", action="store_true")
     parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Подтвердить удаление pending-черновиков.",
+    )
+    parser.add_argument(
         "--news-id",
         action="append",
         type=int,
@@ -126,6 +131,12 @@ async def main() -> None:
         help="Backfill only the selected news_items.id (repeatable)",
     )
     args = parser.parse_args()
+    if args.purge_pending_drafts and not args.yes:
+        print(
+            "Удаление pending-черновиков требует --yes. "
+            "Без него backfill только обновит тексты."
+        )
+        raise SystemExit(2)
 
     engine = make_engine()
     session_factory = make_session_factory(engine)

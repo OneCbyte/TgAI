@@ -1,12 +1,31 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
-from contracts.news import NewsItem, NewsSource
+from contracts.news import NewsItem
 from db import models as m
 from db import repos
 from db.session import utcnow
+
+
+async def _attach_lenta_source(session, grouped_news_id: int) -> None:
+    source_id = await session.scalar(
+        select(m.Source.id).where(m.Source.code == "lenta")
+    )
+    assert source_id is not None
+    await repos.insert_grouped_news_source_data(
+        session,
+        grouped_news_id=grouped_news_id,
+        news_item_id=None,
+        source_id=source_id,
+        source_name="Lenta.ru",
+        title="Source",
+        body="Body",
+        url="https://example.test/source",
+        published_at=None,
+        position=0,
+    )
 
 
 @pytest.mark.asyncio
@@ -58,7 +77,7 @@ async def test_upsert_client_clears_blocked_flag(session_factory):
 @pytest.mark.asyncio
 async def test_news_dedup_by_source_external(session_factory):
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="dedup-1",
         topic_code="russia",
         title="Dedup",
@@ -89,7 +108,109 @@ async def test_news_dedup_by_source_external(session_factory):
 
 
 @pytest.mark.asyncio
-async def test_default_drafts_limit_is_50(session_factory, make_client):
+async def test_news_dedup_is_global(session_factory):
+    item = NewsItem(
+        source_code="lenta",
+        external_id="dedup-topic-1",
+        topic_code="russia",
+        title="Dedup topic",
+        fetched_at=utcnow(),
+    )
+    same_article_all = item.model_copy(update={"topic_code": "all"})
+
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item) is True
+        await session.commit()
+        assert await repos.upsert_news_item(session, same_article_all) is False
+        await session.commit()
+        assert await repos.upsert_news_item(session, item) is False
+        await session.commit()
+
+        news_count = await session.scalar(
+            select(func.count(m.NewsItem.id)).where(
+                m.NewsItem.external_id == "dedup-topic-1"
+            )
+        )
+        seen_count = await session.scalar(
+            select(func.count(m.NewsSeen.id)).where(
+                m.NewsSeen.external_id == "dedup-topic-1"
+            )
+        )
+
+    assert news_count == 1
+    assert seen_count == 1
+
+
+@pytest.mark.asyncio
+async def test_news_seen_blocks_same_article_after_news_delete(session_factory):
+    item = NewsItem(
+        source_code="lenta",
+        external_id="dedup-topic-2",
+        topic_code="russia",
+        title="Dedup topic 2",
+        fetched_at=utcnow(),
+    )
+    same_article_all = item.model_copy(update={"topic_code": "all"})
+
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item) is True
+        await session.commit()
+        news_id = await session.scalar(
+            select(m.NewsItem.id).where(
+                m.NewsItem.external_id == "dedup-topic-2"
+            )
+        )
+        await session.execute(delete(m.NewsItem).where(m.NewsItem.id == news_id))
+        await session.commit()
+
+        assert await repos.upsert_news_item(session, item) is False
+        await session.commit()
+        assert await repos.upsert_news_item(session, same_article_all) is False
+        await session.commit()
+
+        news_count = await session.scalar(
+            select(func.count(m.NewsItem.id)).where(
+                m.NewsItem.external_id == "dedup-topic-2"
+            )
+        )
+        seen_count = await session.scalar(
+            select(func.count(m.NewsSeen.id)).where(
+                m.NewsSeen.external_id == "dedup-topic-2"
+            )
+        )
+
+    assert news_count == 0
+    assert seen_count == 1
+
+
+@pytest.mark.asyncio
+async def test_news_upsert_updates_image_urls(session_factory):
+    item = NewsItem(
+        source_code="lenta",
+        external_id="image-update-1",
+        topic_code="russia",
+        title="Image update",
+        fetched_at=utcnow(),
+    )
+
+    async with session_factory() as session:
+        assert await repos.upsert_news_item(session, item) is True
+        item.image_url = "https://example.test/image.jpg"
+        item.image_urls = ["https://example.test/image.jpg"]
+        assert await repos.upsert_news_item(session, item) is False
+        await session.commit()
+
+        stored = await session.scalar(
+            select(m.NewsItem.image_urls).where(
+                m.NewsItem.external_id == "image-update-1"
+            )
+        )
+
+    assert stored == ["https://example.test/image.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_channel_settings_has_no_drafts_limit(session_factory, make_client):
     async with session_factory() as session:
         client_id = await make_client(session, tg_user_id=810105)
         channel_id = await repos.bind_channel(
@@ -98,10 +219,9 @@ async def test_default_drafts_limit_is_50(session_factory, make_client):
         await repos.save_settings(session, channel_id, mode="manual")
         await session.commit()
         settings = await repos.get_channel_settings(session, channel_id)
-    assert settings.drafts_limit == 50
+    assert not hasattr(settings, "drafts_limit")
     assert settings.sleep_enabled == 0
     assert settings.show_source_links == 0
-    assert settings.collect_interval_sec == 120
     assert settings.generate_interval_sec == 900
     assert settings.generate_batch_size == 5
 
@@ -132,7 +252,7 @@ async def test_two_minute_generation_interval_and_batch_size(
 @pytest.mark.asyncio
 async def test_news_upsert_fills_missing_body(session_factory):
     item = NewsItem(
-        source_code=NewsSource.LENTA,
+        source_code="lenta",
         external_id="fill-body-1",
         topic_code="russia",
         title="Fill body",
@@ -153,43 +273,36 @@ async def test_news_upsert_fills_missing_body(session_factory):
 
 
 @pytest.mark.asyncio
-async def test_collection_interval_requires_at_least_two_minutes(
-    session_factory,
-    make_channel,
-):
+async def test_ripe_sources_use_source_poll_interval(session_factory):
     async with session_factory() as session:
-        channel = await make_channel(
-            session,
-            tg_user_id=810108,
-            tg_channel_id=-100810000108,
-        )
-        with pytest.raises(ValueError):
-            await repos.save_settings(
-                session,
-                channel.id,
-                collect_interval_sec=60,
-            )
-        await repos.save_settings(
-            session,
-            channel.id,
-            collect_interval_sec=120,
-        )
-        await repos.save_settings(
-            session,
-            channel.id,
-            collect_interval_sec=86400,
+        lenta = await repos.get_source_by_code(session, "lenta")
+        assert lenta is not None
+        await session.execute(
+            update(m.Source)
+            .where(m.Source.id == lenta.id)
+            .values(last_parsed_at=utcnow())
         )
         await session.commit()
-        settings = await repos.get_channel_settings(session, channel.id)
-    assert settings.collect_interval_sec == 86400
 
-    async with session_factory() as session:
-        with pytest.raises(ValueError):
-            await repos.save_settings(
-                session,
-                channel.id,
-                collect_interval_sec=86401,
+        ready_ids = {
+            source.id for source in await repos.get_ripe_sources(session)
+        }
+        assert lenta.id not in ready_ids
+
+        await session.execute(
+            update(m.Source)
+            .where(m.Source.id == lenta.id)
+            .values(
+                last_parsed_at=utcnow()
+                - timedelta(seconds=lenta.poll_interval_sec + 1)
             )
+        )
+        await session.commit()
+
+        ready_ids = {
+            source.id for source in await repos.get_ripe_sources(session)
+        }
+        assert lenta.id in ready_ids
 
 
 @pytest.mark.asyncio
@@ -225,6 +338,7 @@ async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel,
         channel = await make_channel(session, tg_user_id=810101, tg_channel_id=-100810000101)
         await repos.set_channel_topics(session, channel.id, ["russia"])
         used = await make_grouped_news(session)
+        await _attach_lenta_source(session, used.id)
         await session.commit()
 
         await repos.create_draft(session, channel.id, used.id, "used cluster")
@@ -232,6 +346,7 @@ async def test_pick_fresh_grouped_news_skips_used(session_factory, make_channel,
         assert await repos.pick_fresh_grouped_news(session, channel.id) is None
 
         fresh = await make_grouped_news(session)
+        await _attach_lenta_source(session, fresh.id)
         await session.commit()
         picked = await repos.pick_fresh_grouped_news(session, channel.id)
         assert picked is not None
@@ -254,6 +369,8 @@ async def test_pick_fresh_grouped_news_batch_is_fifo(
         first = await make_grouped_news(session, title="first")
         second = await make_grouped_news(session, title="second")
         third = await make_grouped_news(session, title="third")
+        for group in (first, second, third):
+            await _attach_lenta_source(session, group.id)
         await session.commit()
 
         batch = await repos.pick_fresh_grouped_news_batch(
@@ -284,7 +401,8 @@ async def test_channel_generation_diagnostics(
             tg_channel_id=-100810000104,
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
-        await make_grouped_news(session, title="waiting")
+        group = await make_grouped_news(session, title="waiting")
+        await _attach_lenta_source(session, group.id)
         await repos.upsert_job(session, channel.id, status="scheduled")
         await repos.update_topic_last_collected(session, "russia")
         await session.commit()
@@ -298,6 +416,55 @@ async def test_channel_generation_diagnostics(
     assert diagnostics["job"] is not None
     assert diagnostics["job"].status == "scheduled"
     assert diagnostics["last_collected_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_channel_timezone_prefers_channel_and_falls_back_to_client(
+    session_factory,
+    make_channel,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=810105,
+            tg_channel_id=-100810000105,
+        )
+        client = await session.get(m.Client, channel.created_by_client_id)
+        assert client is not None
+        client.timezone = "Asia/Tokyo"
+        channel.timezone = "Europe/Berlin"
+        await repos.set_channel_topics(session, channel.id, ["russia"])
+        await repos.upsert_job(session, channel.id, status="scheduled")
+        topic = await repos.get_topic_by_code(session, "russia")
+        assert topic is not None
+        topic_id = topic.id
+        channel_id = channel.id
+        await session.commit()
+
+    async with session_factory() as session:
+        info = await repos.get_channel_generation_info(session, channel_id)
+        due = await repos.get_channels_due_for_generation(session)
+        active = await repos.get_active_topic_channels(
+            session,
+            [topic_id],
+        )
+
+    assert info is not None
+    assert info["timezone"] == "Europe/Berlin"
+    assert due[0]["timezone"] == "Europe/Berlin"
+    assert active[topic_id][0]["timezone"] == "Europe/Berlin"
+
+    async with session_factory() as session:
+        channel = await session.get(m.Channel, channel_id)
+        assert channel is not None
+        channel.timezone = None
+        await session.commit()
+
+    async with session_factory() as session:
+        info = await repos.get_channel_generation_info(session, channel_id)
+    assert info is not None
+    assert info["timezone"] == "Asia/Tokyo"
+
 
 
 @pytest.mark.asyncio
@@ -359,11 +526,11 @@ async def test_detach_channel_soft_deletes_and_keeps_history(
         invite_token = await repos.create_invite(
             session,
             channel.id,
-            channel.client_id,
+            channel.created_by_client_id,
         )
         await repos.set_active_channel(
             session,
-            channel.client_id,
+            channel.created_by_client_id,
             channel.id,
         )
         await repos.save_settings(session, channel.id, sleep_enabled=1)
@@ -387,12 +554,12 @@ async def test_detach_channel_soft_deletes_and_keeps_history(
 
         assert await repos.list_client_channels(
             session,
-            channel.client_id,
+            channel.created_by_client_id,
         ) == []
 
         preference = await session.get(
             m.ClientPreference,
-            channel.client_id,
+            channel.created_by_client_id,
         )
         assert preference is not None
         assert preference.active_channel_id is None
@@ -414,23 +581,25 @@ async def test_detach_channel_soft_deletes_and_keeps_history(
 
 
 @pytest.mark.asyncio
-async def test_create_draft_limit(session_factory, make_channel, make_grouped_news):
+async def test_create_draft_has_no_pending_limit(session_factory, make_channel):
     async with session_factory() as session:
         channel = await make_channel(
-            session, tg_user_id=810102, tg_channel_id=-100810000102, drafts_limit=2
+            session,
+            tg_user_id=810102,
+            tg_channel_id=-100810000102,
         )
-        c1 = await make_grouped_news(session)
-        c2 = await make_grouped_news(session)
-        c3 = await make_grouped_news(session)
         await session.commit()
 
-        await repos.create_draft(session, channel.id, c1.id, "first")
-        await repos.create_draft(session, channel.id, c2.id, "second")
+        for index in range(55):
+            await repos.create_draft(
+                session,
+                channel.id,
+                None,
+                f"draft {index}",
+            )
         await session.commit()
 
-        assert await repos.count_pending_drafts(session, channel.id) == 2
-        with pytest.raises(repos.DraftLimitExceeded):
-            await repos.create_draft(session, channel.id, c3.id, "third")
+        assert await repos.count_pending_drafts(session, channel.id) == 55
 
 
 @pytest.mark.asyncio
@@ -466,7 +635,7 @@ async def test_publication_two_phase_posts_count(session_factory, make_channel, 
 async def test_ttl_delete_news_and_grouped_news(session_factory, make_grouped_news):
     async with session_factory() as session:
         item = NewsItem(
-            source_code=NewsSource.LENTA,
+            source_code="lenta",
             external_id="ttl-news-1",
             topic_code="russia",
             title="TTL news",

@@ -1,0 +1,73 @@
+@startuml
+title NewsShifter — отвязка канала
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+actor "Владелец / админ" as U
+participant "Telegram" as TG
+participant "TG-бот" as B
+database "MySQL" as DB
+
+U -> B : /unlink
+B -> DB : UPSERT clients; resolve_active_channel;\nrequire_role(owner или admin)
+alt канала нет
+  B --> U : "У вас нет доступных каналов"
+else доступ есть
+  B -> TG : getChat(tg_channel_id)
+  B -> DB : update_channel_identity(...)
+  B --> U : карточка канала + кнопка отвязки
+end
+
+U -> B : "Отключить канал" / "Покинуть канал"
+B -> DB : require_role; list_client_channels
+alt у канала нет публичного username
+  B --> U : "Подтвердить отключение этим способом нельзя"
+else owner
+  B -> TG : getChatMember(channel, bot)
+  alt бот всё ещё в канале
+    B --> U : "Сначала удалите бота из канала"
+  else бот left/kicked/not member/chat not found
+    B --> U : "Пришлите username канала для подтверждения"
+  end
+else admin
+  B --> U : "Вы покинете канал как админ;\nбот останется в канале"
+end
+
+== Подтверждение username ==
+U -> B : username или t.me/username
+B -> DB : require_role; list_client_channels;\nсравнить нормализованный username
+alt username не совпал / нет доступа
+  B --> U : "Username не совпал. Запусти /unlink заново"
+  note right : FSM очищается, данные канала не меняются.
+else owner и бот всё ещё в канале
+  B -> TG : getChatMember(channel, bot)
+  B --> U : "Сначала удалите бота, затем повторите"
+else подтверждение прошло
+  alt owner
+    B -> DB : detach_channel(channel_id)
+    note right
+      channels.status='removed'
+      jobs.status='paused'
+      channel_settings.sleep_enabled=0
+      drafts pending/approved → expired
+      активные channel_invites → revoked_at
+      client_preferences.active_channel_id → NULL
+      DELETE channel_members
+    end note
+  else admin
+    B -> DB : remove_member(channel_id, client_id)
+    note right : Бот и остальные участники остаются.
+  end
+  B -> DB : resolve_active_channel(client_id)
+  B --> U : "Канал отключён. Текущий канал: ..."
+end
+
+note over B, DB
+  removed/deleted каналы остаются в БД как история,
+  но не имеют channel_members. При повторном /connect
+  проверенный админ Telegram может забрать канал;
+  кастомные промпты старого владельца сбрасываются.
+end note
+
+@enduml

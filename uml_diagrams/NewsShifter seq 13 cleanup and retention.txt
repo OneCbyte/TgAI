@@ -1,0 +1,59 @@
+@startuml
+title NewsShifter — TTL-очистка и retention
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+queue "ARQ / Redis" as ARQ
+participant "Worker" as W
+database "MySQL" as DB
+participant "Telegram" as TG
+
+== TTL-очистка: раз в час (minute=0) ==
+ARQ -> W : cleanup_ttl()
+W -> DB : get_expired_grouped_news(limit=200)
+note right : groups.expires_at < now.\ngrouped_news TTL = 12 часов.
+alt просроченных групп нет
+  W -> W : перейти к остальным TTL
+else есть группы
+  W -> DB : DELETE news_items WHERE grouped_news_id IN (...)
+  W -> DB : DELETE grouped_news WHERE id IN (...)
+end
+
+W -> DB : delete_expired_news()\n(news_items.expires_at < now, TTL 72 ч)
+W -> DB : delete_expired_news_seen()\n(news_seen.expires_at < now, TTL 72 ч)
+W -> DB : delete_expired_event_history()\n(created_at < now - 14 дней)
+W -> DB : delete_expired_consumption_journal()\n(consumed_at < now - 30 дней)
+W -> DB : delete_expired_notification_log()\n(created_at < now - 5 дней)
+W -> DB : delete_expired_image_cache()\n(updated_at < now - 7 дней)
+W -> DB : COMMIT, лог статистики
+
+== Черновики: каждые 5, 20, 35, 50 минут ==
+ARQ -> W : cleanup_drafts()
+W -> DB : опубликованные draft старше 1 часа,\nбез publication.status='sending'
+W -> DB : неопубликованные draft старше 7 дней,\nбез publication.status='sending'
+W -> DB : pending > 200 → алерт оператору\n(без удаления, cooldown 6 часов)
+note right
+  Батч — до 500 черновиков.
+  Draft с publication.status='sending' не удаляется.
+end note
+W -> DB : SELECT draft_previews(chat_id, message_id)
+loop превью
+  W -> TG : deleteMessage(chat_id, message_id)
+end
+W -> DB : DELETE publications WHERE draft_id IN (...)\nAND status != 'sending'
+W -> DB : DELETE drafts WHERE id IN (...)
+W -> DB : COMMIT
+
+== Зависшие публикации: каждые 5 минут ==
+ARQ -> W : recover_stale_publications()
+W -> DB : fail_stale_publications(older_than=15 мин)
+W -> TG : владельцу уведомление + retry-кнопка
+note right : Подробно — seq 11.
+note over W, DB
+  При старте worker дополнительно делает
+  backfill_jobs(): создаёт jobs для active-каналов,
+  у которых строки jobs ещё нет.
+end note
+
+@enduml

@@ -1,0 +1,58 @@
+@startuml
+title NewsShifter — согласование: Approve и Reject
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+actor "Владелец / админ" as U
+participant "Telegram" as TG
+participant "TG-бот" as B
+database "MySQL" as DB
+queue "Redis / ARQ" as R
+
+U -> B : Approve / Reject
+B -> DB : get_draft_context + upsert clients +\nrequire_role(owner или admin)
+alt нет доступа / черновик не найден
+  B --> U : ошибка
+else доступ есть
+  B -> B : проверить draft.status='pending'
+end
+
+== Approve ==
+alt кнопка draft:approve
+  B -> DB : approve_draft_cas(draft_id, client_id)
+  note right : UPDATE drafts SET status='approved'\nWHERE id=? AND status='pending'.
+  alt CAS не сработал
+    B -> DB : прочитать актуальный status
+    B -> TG : закрыть превью со статусом
+    B --> U : "Уже обработано ({status})"
+  else CAS успешен
+    B -> DB : COMMIT
+    B -> R : enqueue publish_draft(draft_id)
+    B -> DB : list_draft_previews + delete\nсообщений-превью
+    B --> U : "Публикую…"
+  end
+end
+
+== Reject ==
+alt кнопка draft:reject
+  B -> DB : reject_draft_cas(draft_id, client_id)
+  alt CAS не сработал
+    B -> TG : закрыть превью со статусом
+    B --> U : "Уже обработано ({status})"
+  else CAS успешен
+    B -> DB : COMMIT
+    B -> DB : list_draft_previews + delete
+    B --> U : "Отклонено"
+  end
+end
+
+note over B, DB
+  Все решения идут через CAS по status='pending'.
+  Два администратора не смогут одновременно
+  approve/reject один черновик.
+  При Approve/Reject старые превью удаляются.
+  Редактирование и повтор — seq 10b.
+end note
+
+@enduml

@@ -24,7 +24,7 @@ async def test_text_only_edit_preserves_images(
             "old text",
             source="manual",
             image_file_ids=["file-1", "file-2"],
-            created_by_client_id=channel.client_id,
+            created_by_client_id=channel.created_by_client_id,
         )
         await session.commit()
 
@@ -84,7 +84,7 @@ async def test_cancel_edit_clears_state_without_touching_draft(
             None,
             "keep this text",
             source="manual",
-            created_by_client_id=channel.client_id,
+            created_by_client_id=channel.created_by_client_id,
         )
         await session.commit()
 

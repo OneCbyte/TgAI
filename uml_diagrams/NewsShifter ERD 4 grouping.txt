@@ -1,0 +1,179 @@
+@startuml
+!pragma layout smetana
+title NewsShifter — ERD 4/5: группировка и кастомные темы
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 8
+skinparam nodesep 55
+skinparam ranksep 75
+
+entity "grouped_news\nОдно событие" as grouped {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  * fingerprint : CHAR(64) <<UK>>
+  * title : VARCHAR(1024)
+  * status : ENUM('fresh','expired') = 'fresh'
+  * created_at : DATETIME(3)
+  * expires_at : DATETIME(3)
+  ..
+  IX(topic_id, status, created_at)
+  IX(expires_at)
+}
+
+entity "grouped_news_sources\nСнимок источников группы" as group_sources {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
+  news_item_id : BIGINT UNSIGNED NULL <<FK news_items, SET NULL>>
+  source_id : INT UNSIGNED NULL <<FK sources, SET NULL>>
+  * source_name : VARCHAR(255)
+  * title : VARCHAR(512)
+  body : MEDIUMTEXT NULL
+  snippet : VARCHAR(1000) NULL
+  image_urls : JSON NULL
+  url : VARCHAR(2048) NULL
+  published_at : DATETIME(3) NULL
+  * position : SMALLINT UNSIGNED
+  * created_at : DATETIME(3)
+  ..
+  UK(grouped_news_id, news_item_id)
+  IX(grouped_news_id)
+  IX(news_item_id)
+  IX(source_id)
+}
+
+entity "grouped_news_topics\nBroad-метки события" as group_topics {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
+  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  * method : ENUM('inherited_from_site') = 'inherited_from_site'
+  ..
+  UK(grouped_news_id, topic_id)
+  IX(topic_id)
+}
+
+entity "grouped_news_custom_topics\nРешение LLM-роутинга" as event_custom_topics {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * grouped_news_id : BIGINT UNSIGNED <<FK grouped_news, CASCADE>>
+  * custom_topic_id : BIGINT UNSIGNED <<FK custom_topics, CASCADE>>
+  * relevance : ENUM('exact','related')
+  confidence : ENUM('high','medium','low') NULL
+  reason : TEXT NULL
+  matcher : VARCHAR(32) NULL
+  * topic_version : INT = 1
+  matcher_version : VARCHAR(32) NULL
+  decided_at : DATETIME(3) NULL
+  ..
+  UK(grouped_news_id, custom_topic_id)
+  IX(custom_topic_id)
+}
+
+entity "custom_topics\nКастомные темы канала" as custom_topics {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * channel_id : BIGINT UNSIGNED <<FK channels, CASCADE>>
+  created_by_client_id : BIGINT UNSIGNED NULL <<FK clients, SET NULL>>
+  * name : VARCHAR(255)
+  * description : TEXT
+  template_code : VARCHAR(64) NULL
+  * scope_mode : ENUM('all','broad')
+  include_keywords : JSON NULL
+  synonyms : JSON NULL
+  exclude_keywords : JSON NULL
+  * strictness : ENUM('wider','norm','narrower') = 'norm'
+  * status : ENUM('draft','active','paused') = 'draft'
+  * version : INT = 1
+  embedding : JSON NULL
+  embedding_model : VARCHAR(128) NULL
+  embedding_version : VARCHAR(32) NULL
+  embedded_at : DATETIME(3) NULL
+  * created_at : DATETIME(3)
+  * updated_at : DATETIME(3)
+  ..
+  IX(channel_id, status)
+}
+
+entity "custom_topic_topics\nBroad-подписки темы" as custom_topic_topics {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * custom_topic_id : BIGINT UNSIGNED <<FK custom_topics, CASCADE>>
+  * topic_id : INT UNSIGNED <<FK topics, CASCADE>>
+  ..
+  UK(custom_topic_id, topic_id)
+  IX(topic_id)
+}
+
+entity "custom_topic_feedback\nОбратная связь по теме" as custom_topic_feedback {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * custom_topic_id : BIGINT UNSIGNED <<FK custom_topics, CASCADE>>
+  grouped_news_id : BIGINT UNSIGNED NULL
+  draft_id : BIGINT UNSIGNED NULL
+  * label : ENUM('relevant','irrelevant')
+  reason : TEXT NULL
+  * client_id : BIGINT UNSIGNED <<FK clients, CASCADE>>
+  * created_at : DATETIME
+  ..
+  IX(custom_topic_id)
+  IX(grouped_news_id)
+  IX(client_id)
+}
+
+entity "event_history\nAppend-only история событий" as history {
+  * id : BIGINT UNSIGNED <<PK>>
+  --
+  * grouped_news_id : BIGINT UNSIGNED <<UK, без FK>>
+  * anchor_key : VARCHAR(255)
+  * title : VARCHAR(1024)
+  snippet : VARCHAR(1000) NULL
+  url : VARCHAR(2048) NULL
+  * origin : ENUM('grouping') = 'grouping'
+  embedding : JSON NULL
+  embedding_model : VARCHAR(128) NULL
+  embedding_version : VARCHAR(32) NULL
+  embedded_at : DATETIME(3) NULL
+  * created_at : DATETIME(3)
+  * expires_at : DATETIME(3)
+  ..
+  IX(anchor_key)
+  IX(expires_at)
+}
+
+grouped ||--o{ group_sources : "снимки источников"
+grouped ||--o{ group_topics : "broad-метки"
+grouped ||--o{ event_custom_topics : "решения роутинга"
+custom_topics ||--o{ custom_topic_topics : "broad scope"
+custom_topics ||--o{ event_custom_topics : "темы"
+custom_topics ||--o{ custom_topic_feedback : "feedback"
+
+note bottom of grouped
+  fingerprint = sha256(sorted external_id).
+  TTL 12 часов. Заголовок существующей группы
+  при инкременте не меняется.
+end note
+
+note bottom of group_sources
+  Снимок, а не ссылка на живой news_items.
+  body/snippet/url/image_urls/published_at копируются
+  при группировке и переживают удаление news_items.
+  Ручная стилизация не создаёт grouped_news_sources.
+end note
+
+note bottom of history
+  Пишется в той же транзакции, что и новая группа.
+  grouped_news_id уникален, но FK нет: история
+  переживает удаление группы (TTL 14 дней).
+end note
+
+note bottom of event_custom_topics
+  relevance/confidence — контракт routing_v1.
+  topic_version фиксирует версию темы на момент решения;
+  scope='broad' требует пересечения custom_topic_topics
+  и grouped_news_topics.
+end note
+
+@enduml

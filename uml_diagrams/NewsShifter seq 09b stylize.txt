@@ -1,0 +1,61 @@
+@startuml
+title NewsShifter — стилизация ручного черновика через DeepSeek
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+actor "Владелец / админ" as U
+participant "TG-бот" as B
+participant "Telegram" as TG
+database "MySQL" as DB
+participant "DeepSeek" as DS
+
+U -> B : draft:stylize:{draft_id}
+B -> DB : get_draft_context + require_role(owner/admin)
+alt draft.source != 'manual'
+  B --> U : "Только для ручных черновиков"
+else draft.status != 'pending'
+  B --> U : "Черновик уже обработан"
+else текст пустой
+  B --> U : "Добавь текст"
+else можно стилизовать
+  B -> DB : get_channel_prompt_selection()
+  alt generation_meta.original_text отсутствует
+    B -> B : original_text = draft.text
+  else original_text уже сохранён
+    B -> B : original_text = meta.original_text
+  end
+  B -> B : in-memory группа + источник\n(title = первая строка ≤120,\nbody = original_text)
+  note right : grouped_news и grouped_news_sources\nне создаются.
+  B -> B : закрыть read-транзакцию
+  B -> DS : generate_post_from_group(prompt_id='stylize_v1',\n topic='')
+  note right
+    Ручная стилизация всегда создаёт DeepSeek-клиент.
+    MockLLMClient здесь не используется.
+    Если DEEPSEEK_GENERATOR_API_KEY пуст — ошибка.
+  end note
+  alt LLM вернул пустой текст / ошибка
+    B --> U : "Не удалось применить стилизацию"
+    note right : Текст и версия черновика не меняются.
+  else текст получен
+    B -> DB : update_draft_cas(text=styled,\ngeneration_meta.original_text=original_text,\nmode='manual_stylize')
+    B -> DB : COMMIT; version = draft.version
+    B -> DB : mark_previews_stale(draft_id)
+    B -> TG : закрыть старые превью\n("Версия устарела")
+    loop участники с notify_approvals=1
+      B -> TG : новое превью версии N
+      B -> DB : upsert draft_previews
+    end
+    B --> U : обновлённое превью
+  end
+end
+
+note over B, DB
+  Повторная стилизация берёт original_text,
+  а не текущий текст черновика.
+  Кнопка «Вернуть исходный текст» восстанавливает
+  draft.text из generation_meta.original_text
+  и увеличивает версию того же draft.
+end note
+
+@enduml

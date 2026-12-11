@@ -7,25 +7,29 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
 from bot import menu as menu_ui
+from bot.content_common import channel_label
 from bot.deps import session_factory
 from bot.keyboards import (
     INTERVAL_PRESET_SECONDS,
-    WIZARD_BACK_BATCH,
-    WIZARD_BACK_COLLECT,
-    WIZARD_BACK_GENERATE,
-    WIZARD_BACK_MODE,
-    WIZARD_BACK_QUIET,
-    WIZARD_BACK_TOPICS,
-    collect_interval_keyboard,
-    generate_batch_keyboard,
+    PUBLICATION_BACK,
+    PUBLICATION_BATCH,
+    PUBLICATION_BATCH_PREFIX,
+    PUBLICATION_MODE_PREFIX,
+    SCHEDULE_BACK,
+    SCHEDULE_GENERATE,
+    SCHEDULE_QUIET,
+    SOURCE_LINKS_SET_PREFIX,
     generate_interval_keyboard,
     menu_back_keyboard,
-    mode_keyboard,
+    publication_batch_keyboard,
+    publication_keyboard,
     quiet_keyboard,
+    schedule_keyboard,
     source_links_keyboard,
     topics_keyboard,
 )
 from bot.states import SettingsStates
+from bot.ui import safe_edit_text
 from db import repos
 from db.session import utcnow
 
@@ -46,145 +50,57 @@ QUIET_TIME_RE = re.compile(
 )
 
 
-def _source_links_label(show_source_links: int | bool | None) -> str:
-    return "✅ Показывать" if show_source_links else "❌ Не показывать"
-
-
 def _format_interval(seconds: int) -> str:
-    if seconds % 3600 == 0:
-        return f"{seconds // 3600} ч"
-    if seconds < 3600:
-        if seconds % 60 == 0:
-            return f"{seconds // 60} мин"
-        return f"{seconds} сек"
-    hours, remainder = divmod(seconds, 3600)
-    minutes = remainder // 60
-    return f"{hours} ч {minutes} мин"
+    return menu_ui.format_interval(seconds)
 
 
 def _topics_menu(
-    channel_label: str,
+    label: str,
     selected: set[str],
     topics: list,
+    post_counts: list[dict] | None = None,
 ):
     text = menu_ui.wizard_text(
-        channel_label,
-        "<b>Шаг 1.</b> Выбери темы (можно несколько):",
+        label,
+        "<b>Рубрики.</b> Выбери темы (можно несколько).\n"
+        + menu_ui.format_hint(
+            "Можно не выбирать ни одной: канал будет получать только "
+            "события активных кастомных тем."
+        ),
     )
+    if post_counts:
+        summary = ", ".join(
+            f"{html.escape(str(item['name']))} — {item['count']}"
+            for item in post_counts[:3]
+        )
+        text += (
+            "\n\n"
+            + menu_ui.format_hint(f"Опубликовано за неделю: {summary}")
+        )
     return text, topics_keyboard(
         selected,
         topics,
-        back_callback="menu:settings",
+        back_callback=menu_ui.MENU_CONTENT_STYLE,
     )
 
 
-def _collect_interval_menu(
-    channel_label: str,
-    seconds: int,
-    back_callback: str = WIZARD_BACK_TOPICS,
-):
-    text = menu_ui.wizard_text(
-        channel_label,
-        "<b>Шаг 2.</b> Как часто собирать новости?",
-    )
-    if seconds not in INTERVAL_PRESET_SECONDS:
-        text += (
-            "\n\n<i>Свой интервал сбора:</i>\n"
-            f"<blockquote>{_format_interval(seconds)}</blockquote>"
-        )
-    return text, collect_interval_keyboard(
-        seconds,
-        back_callback=back_callback,
+def _schedule_text(label: str, settings) -> str:
+    return (
+        "🕒 <b>Расписание</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Генерация постов', _format_interval(getattr(settings, 'generate_interval_sec', 900)))}\n"
+        f"{menu_ui.format_bullet('Тихие часы', menu_ui.quiet_label(settings))}"
     )
 
 
-def _generate_interval_menu(
-    channel_label: str,
-    seconds: int,
-    back_callback: str = WIZARD_BACK_COLLECT,
-):
-    text = menu_ui.wizard_text(
-        channel_label,
-        "<b>Шаг 3.</b> Как часто генерировать посты?",
-    )
-    if seconds not in INTERVAL_PRESET_SECONDS:
-        text += (
-            "\n\n<i>Свой интервал:</i>\n"
-            f"<blockquote>{_format_interval(seconds)}</blockquote>"
-        )
-    return text, generate_interval_keyboard(
-        seconds,
-        back_callback=back_callback,
-    )
-
-
-def _batch_menu(
-    channel_label: str,
-    batch_size: int,
-    back_callback: str = WIZARD_BACK_GENERATE,
-):
-    text = menu_ui.wizard_text(
-        channel_label,
-        "<b>Шаг 4.</b> Сколько черновиков создавать за цикл?\n"
-        f"{menu_ui.format_hint('Для авто-режима всегда 1, для ручного — до 5.')}",
-    )
-    return text, generate_batch_keyboard(
-        batch_size,
-        back_callback=back_callback,
-    )
-
-
-def _mode_menu(
-    channel_label: str,
-    back_callback: str = WIZARD_BACK_BATCH,
-):
-    text = menu_ui.wizard_text(
-        channel_label,
-        "<b>Шаг 5.</b> Выбери режим публикации.",
-    )
-    return text, mode_keyboard(back_callback=back_callback)
-
-
-def _quiet_menu(
-    channel_label: str,
-    data: dict,
-    back_callback: str = WIZARD_BACK_MODE,
-):
-    choice = _quiet_choice(data)
-    text = menu_ui.wizard_text(
-        channel_label,
-        "<b>Шаг 6.</b> Включать тихие часы (не публиковать)?",
-    )
-    if choice == "custom":
-        range_label = _quiet_range_label(data)
-        if range_label:
-            text += (
-                "\n\n<i>Свой интервал тихих часов:</i>\n"
-                f"<blockquote>{range_label}</blockquote>"
-            )
-    return text, quiet_keyboard(choice, back_callback=back_callback)
-
-
-def _source_links_menu(
-    channel_label: str,
-    show_source_links: int,
-    back_callback: str = WIZARD_BACK_QUIET,
-):
-    text = menu_ui.wizard_text(
-        channel_label,
-        "<b>Шаг 7.</b> Показывать внизу поста ссылку на источник?",
-    )
-    text += (
-        "\n\n"
-        + menu_ui.format_bullet(
-            "Сейчас",
-            _source_links_label(show_source_links),
-        )
-    )
-    return text, source_links_keyboard(
-        show_source_links,
-        back_callback=back_callback,
-    )
+def _quiet_choice(data: dict) -> str:
+    times = _quiet_times(data)
+    if times is None:
+        return "off"
+    for choice, preset in QUIET_PRESETS.items():
+        if times == preset:
+            return choice
+    return "custom"
 
 
 def _quiet_times(data: dict) -> tuple[time, time] | None:
@@ -200,16 +116,6 @@ def _quiet_times(data: dict) -> tuple[time, time] | None:
         return None
 
 
-def _quiet_choice(data: dict) -> str:
-    times = _quiet_times(data)
-    if times is None:
-        return "off"
-    for choice, preset in QUIET_PRESETS.items():
-        if times == preset:
-            return choice
-    return "custom"
-
-
 def _quiet_range_label(data: dict) -> str | None:
     times = _quiet_times(data)
     if times is None:
@@ -218,6 +124,276 @@ def _quiet_range_label(data: dict) -> str | None:
     return (
         f"{quiet_from.strftime('%H:%M')}–"
         f"{quiet_to.strftime('%H:%M')}"
+    )
+
+
+def _quiet_text(label: str, data: dict) -> str:
+    choice = _quiet_choice(data)
+    times = _quiet_times(data)
+    current = (
+        f"{times[0].strftime('%H:%M')}–{times[1].strftime('%H:%M')}"
+        if times is not None
+        else "выключены"
+    )
+    text = (
+        "☀️ <b>Тихие часы</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Сейчас', current)}"
+    )
+    if choice == "custom":
+        range_label = _quiet_range_label(data)
+        if range_label:
+            text += f"\n\n<blockquote>{range_label}</blockquote>"
+    return text
+
+
+def _interval_text(label: str, seconds: int) -> str:
+    text = (
+        "✍️ <b>Генерация постов</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Сейчас', _format_interval(seconds))}"
+    )
+    if seconds not in INTERVAL_PRESET_SECONDS:
+        text += f"\n\n<blockquote>{_format_interval(seconds)}</blockquote>"
+    return text
+
+
+def _interval_keyboard(seconds: int):
+    return generate_interval_keyboard(
+        seconds,
+        back_callback=SCHEDULE_BACK,
+    )
+
+
+def _publication_text(label: str, settings) -> str:
+    mode = getattr(settings, "mode", None) or "manual"
+    batch_size = getattr(settings, "generate_batch_size", None) or 5
+    hint = (
+        "После создания черновик сразу ставится в публикацию; "
+        "защиты могут вернуть его на согласование."
+        if mode == "auto"
+        else "После создания черновик ждёт согласования."
+    )
+    return (
+        "📣 <b>Публикация</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Сейчас', menu_ui.mode_label(mode))}\n"
+        f"{menu_ui.format_bullet('Черновиков за цикл', str(batch_size))}\n\n"
+        f"{menu_ui.format_hint(hint)}\n"
+        f"{menu_ui.format_hint('Режим публикации влияет только на то, что происходит после создания черновика; не влияет на сбор новостей и частоту генерации.')}"
+    )
+
+
+def _links_text(label: str, show_source_links: int) -> str:
+    return (
+        "🔗 <b>Ссылки на источники</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Сейчас', 'показывать' if show_source_links else 'не показывать')}"
+    )
+
+
+async def _load_settings(channel_id: int):
+    async with session_factory() as session:
+        settings = await repos.get_channel_settings(session, channel_id)
+        await session.commit()
+    return settings
+
+
+async def _channel_from_state(
+    session,
+    user,
+    chat_id: int,
+    channel_id: int | None,
+):
+    if channel_id is None:
+        return None, "Сценарий устарел. Откройте /settings заново."
+    client_id = await repos.upsert_client(
+        session,
+        tg_user_id=user.id,
+        tg_chat_id=chat_id,
+        username=user.username,
+        first_name=user.first_name,
+    )
+    channel = await repos.get_channel_by_id(session, channel_id)
+    if channel is None:
+        return None, "Канал не найден. Откройте /settings заново."
+    try:
+        await repos.require_role(
+            session,
+            client_id,
+            channel.id,
+            roles=("owner",),
+        )
+    except repos.AccessDenied:
+        return (
+            None,
+            f"Канал «{channel_label(channel)}»: изменять может "
+            "только владелец.",
+        )
+    return channel, None
+
+
+async def _save_current(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    **values,
+):
+    data = await state.get_data()
+    async with session_factory() as session:
+        channel, error = await _channel_from_state(
+            session,
+            callback.from_user,
+            callback.message.chat.id,
+            data.get("channel_id"),
+        )
+        if error:
+            await session.commit()
+            await callback.answer(error, show_alert=True)
+            return None
+        await repos.save_settings(session, channel.id, **values)
+        await session.commit()
+        label = channel_label(channel)
+    return label
+
+
+async def _edit_settings_page(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    page: int,
+) -> None:
+    await state.clear()
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            callback.from_user,
+            callback.message.chat.id,
+        )
+        await session.commit()
+    await safe_edit_text(
+        callback.message,
+        menu_ui.content_style_text(context),
+        reply_markup=menu_ui.content_style_keyboard(context),
+        parse_mode="HTML",
+    )
+
+
+async def show_mode_schedule(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> bool:
+    await state.clear()
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            callback.from_user,
+            callback.message.chat.id,
+        )
+        await session.commit()
+    if context["channel"] is None:
+        await callback.answer("Сначала подключите канал", show_alert=True)
+        return False
+    if context["role"] != "owner":
+        await callback.answer(
+            "Публикация и график доступны только владельцу канала",
+            show_alert=True,
+        )
+        return False
+    await state.set_state(SettingsStates.schedule_menu)
+    await state.update_data(
+        channel_id=context["channel"].id,
+        channel_label=channel_label(context["channel"]),
+    )
+    await safe_edit_text(
+        callback.message,
+        menu_ui.mode_schedule_text(context),
+        reply_markup=menu_ui.mode_schedule_keyboard(context),
+        parse_mode="HTML",
+    )
+    return True
+
+
+async def open_topics(
+    message: types.Message,
+    state: FSMContext,
+    context: dict,
+) -> None:
+    await state.set_state(SettingsStates.choosing_topics)
+    channel = context["channel"]
+    label = channel_label(channel)
+    selected = [topic.code for topic in context.get("topics", [])]
+    await state.update_data(
+        channel_id=channel.id,
+        channel_label=label,
+        topics=selected,
+    )
+    async with session_factory() as session:
+        topics = await repos.get_active_topics(session)
+        post_counts = await repos.get_channel_topic_post_counts(
+            session,
+            channel.id,
+        )
+        await session.commit()
+    text, keyboard = _topics_menu(
+        label,
+        set(selected),
+        topics,
+        post_counts,
+    )
+    await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+async def open_schedule(
+    message: types.Message,
+    state: FSMContext,
+    context: dict,
+) -> None:
+    channel = context["channel"]
+    label = channel_label(channel)
+    await state.set_state(SettingsStates.schedule_menu)
+    await state.update_data(channel_id=channel.id, channel_label=label)
+    await message.answer(
+        _schedule_text(label, context["settings"]),
+        reply_markup=schedule_keyboard(back_callback="menu:settings"),
+        parse_mode="HTML",
+    )
+
+
+async def open_links(
+    message: types.Message,
+    state: FSMContext,
+    context: dict,
+) -> None:
+    channel = context["channel"]
+    label = channel_label(channel)
+    show_links = getattr(context["settings"], "show_source_links", 0) or 0
+    await state.set_state(SettingsStates.choosing_source_links)
+    await state.update_data(channel_id=channel.id, channel_label=label)
+    await message.answer(
+        _links_text(label, show_links),
+        reply_markup=source_links_keyboard(
+            show_links,
+            back_callback=menu_ui.MENU_CONTENT_STYLE,
+        ),
+        parse_mode="HTML",
+    )
+
+
+async def open_publication(
+    message: types.Message,
+    state: FSMContext,
+    context: dict,
+) -> None:
+    channel = context["channel"]
+    label = channel_label(channel)
+    await state.set_state(SettingsStates.choosing_publication)
+    await state.update_data(channel_id=channel.id, channel_label=label)
+    await message.answer(
+        _publication_text(label, context["settings"]),
+        reply_markup=publication_keyboard(
+            getattr(context["settings"], "mode", None) or "manual",
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
+        ),
+        parse_mode="HTML",
     )
 
 
@@ -242,12 +418,13 @@ async def toggle_topic(callback: types.CallbackQuery, state: FSMContext) -> None
 
     async with session_factory() as session:
         topics = await repos.get_active_topics(session)
+        await session.commit()
 
     await callback.message.edit_reply_markup(
         reply_markup=topics_keyboard(
             selected,
             topics,
-            back_callback="menu:settings",
+            back_callback=menu_ui.MENU_CONTENT_STYLE,
         )
     )
     await callback.answer()
@@ -260,190 +437,179 @@ async def finish_topic_selection(
 ) -> None:
     data = await state.get_data()
     selected = set(data.get("topics", []))
-    channel_label = data.get("channel_label", "текущий канал")
-    if not selected:
+    has_custom_topics = True
+
+    async with session_factory() as session:
+        channel, error = await _channel_from_state(
+            session,
+            callback.from_user,
+            callback.message.chat.id,
+            data.get("channel_id"),
+        )
+        if error:
+            await session.commit()
+            await callback.answer(error, show_alert=True)
+            return
+        try:
+            await repos.set_channel_topics(
+                session,
+                channel.id,
+                list(selected),
+            )
+            await repos.set_job_status(
+                session,
+                channel.id,
+                status="scheduled",
+                next_run_at=utcnow(),
+            )
+            if not selected:
+                has_custom_topics = bool(
+                    await repos.list_active_custom_topics(
+                        session,
+                        channel.id,
+                    )
+                )
+            await session.commit()
+        except (repos.TopicSelectionError, ValueError) as exc:
+            await session.rollback()
+            await callback.answer(str(exc), show_alert=True)
+            return
+        except Exception:
+            await session.rollback()
+            raise
+
+    await state.clear()
+    await _edit_settings_page(callback, state, 1)
+    if not selected and not has_custom_topics:
         await callback.answer(
-            f"Канал «{channel_label}»: выбери хотя бы одну тему",
+            "Рубрики сохранены. Канал не будет получать посты: "
+            "нет ни рубрик, ни активных кастомных тем.",
             show_alert=True,
         )
-        return
-
-    await state.set_state(SettingsStates.choosing_collect_interval)
-    collect_interval_sec = int(data.get("collect_interval_sec") or 120)
-    text, keyboard = _collect_interval_menu(
-        channel_label,
-        collect_interval_sec,
-    )
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboard,
-        parse_mode="HTML",
-    )
-    await callback.answer()
+    else:
+        await callback.answer("Рубрики сохранены")
 
 
-@router.callback_query(
-    F.data.startswith("cint:"),
-    SettingsStates.choosing_collect_interval,
-)
-async def choose_collect_interval(
+@router.callback_query(F.data == SCHEDULE_BACK)
+async def schedule_back(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    action = callback.data.split(":", 1)[1]
+    await show_mode_schedule(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == SCHEDULE_QUIET)
+async def schedule_quiet(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
     data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
-    if action == "done":
-        await state.set_state(SettingsStates.choosing_generate_interval)
-        generate_interval_sec = int(data.get("generate_interval_sec") or 900)
-        text, keyboard = _generate_interval_menu(
-            channel_label,
-            generate_interval_sec,
+    channel_id = data.get("channel_id")
+    label = data.get("channel_label", "текущий канал")
+    if channel_id is None:
+        await callback.answer(
+            "Сценарий устарел. Откройте /settings заново.",
+            show_alert=True,
         )
-        await callback.message.edit_text(
-            text,
-            reply_markup=keyboard,
-            parse_mode="HTML",
-        )
-        await callback.answer()
         return
-
-    if action == "custom":
-        await state.set_state(
-            SettingsStates.choosing_collect_interval_custom
-        )
-        await callback.message.answer(
-            menu_ui.wizard_text(
-                channel_label,
-                "<b>Шаг 2.</b> Пришли интервал сбора в минутах "
-                f"({INTERVAL_MIN_MINUTES}–"
-                f"{INTERVAL_MAX_MINUTES}). "
-                "Максимум — 24 часа.",
-            ),
-            reply_markup=menu_back_keyboard(WIZARD_BACK_TOPICS),
-            parse_mode="HTML",
-        )
-        await callback.answer()
-        return
-
-    seconds = int(action)
-    if not (
-        INTERVAL_MIN_SECONDS
-        <= seconds
-        <= INTERVAL_MAX_SECONDS
-    ):
-        await callback.answer("Некорректный интервал", show_alert=True)
-        return
-    await state.update_data(collect_interval_sec=seconds)
-    text, keyboard = _collect_interval_menu(channel_label, seconds)
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboard,
+    settings = await _load_settings(channel_id)
+    quiet_enabled = getattr(settings, "quiet_enabled", 0) or 0
+    quiet_from = getattr(settings, "quiet_from", None)
+    quiet_to = getattr(settings, "quiet_to", None)
+    view = {
+        "quiet_enabled": quiet_enabled,
+        "quiet_from": quiet_from.isoformat() if quiet_from else None,
+        "quiet_to": quiet_to.isoformat() if quiet_to else None,
+    }
+    await state.set_state(SettingsStates.choosing_quiet)
+    await safe_edit_text(callback.message, 
+        _quiet_text(label, view),
+        reply_markup=quiet_keyboard(
+            _quiet_choice(view),
+            back_callback=SCHEDULE_BACK,
+        ),
         parse_mode="HTML",
     )
     await callback.answer()
 
 
-@router.message(SettingsStates.choosing_collect_interval_custom)
-async def receive_collect_interval_custom(
-    message: types.Message,
+@router.callback_query(F.data == SCHEDULE_GENERATE)
+async def schedule_generate(
+    callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    text = (message.text or "").strip()
-    if not text.isdigit():
-        await message.answer(
-            "Нужно целое число минут от "
-            f"{INTERVAL_MIN_MINUTES} до "
-            f"{INTERVAL_MAX_MINUTES}.",
-            reply_markup=menu_back_keyboard(WIZARD_BACK_TOPICS),
-        )
-        return
-
-    minutes = int(text)
-    if not (
-        INTERVAL_MIN_MINUTES
-        <= minutes
-        <= INTERVAL_MAX_MINUTES
-    ):
-        await message.answer(
-            "Интервал должен быть от "
-            f"{INTERVAL_MIN_MINUTES} минут до 24 часов "
-            f"({INTERVAL_MAX_MINUTES} минут).",
-            reply_markup=menu_back_keyboard(WIZARD_BACK_TOPICS),
-        )
-        return
-
-    seconds = minutes * 60
     data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
-    await state.update_data(collect_interval_sec=seconds)
-    await state.set_state(SettingsStates.choosing_collect_interval)
-
-    text, keyboard = _collect_interval_menu(channel_label, seconds)
-    await message.answer(
-        text,
-        reply_markup=keyboard,
+    channel_id = data.get("channel_id")
+    label = data.get("channel_label", "текущий канал")
+    if channel_id is None:
+        await callback.answer(
+            "Сценарий устарел. Откройте /settings заново.",
+            show_alert=True,
+        )
+        return
+    settings = await _load_settings(channel_id)
+    seconds = int(getattr(settings, "generate_interval_sec", 900) or 900)
+    await state.set_state(SettingsStates.choosing_generate_interval)
+    await safe_edit_text(callback.message, 
+        _interval_text(label, seconds),
+        reply_markup=_interval_keyboard(seconds),
         parse_mode="HTML",
     )
+    await callback.answer()
 
 
-@router.callback_query(
-    F.data.startswith("gint:"),
-    SettingsStates.choosing_generate_interval,
-)
+@router.callback_query(F.data.startswith("gint:"))
 async def choose_generate_interval(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
     action = callback.data.split(":", 1)[1]
     data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
+    label = data.get("channel_label", "текущий канал")
     if action == "done":
-        await state.set_state(SettingsStates.choosing_generate_batch)
-        batch_size = int(data.get("generate_batch_size") or 5)
-        text, keyboard = _batch_menu(channel_label, batch_size)
-        await callback.message.edit_text(
-            text,
-            reply_markup=keyboard,
-            parse_mode="HTML",
-        )
-        await callback.answer()
+        await schedule_back(callback, state)
         return
-
     if action == "custom":
         await state.set_state(
             SettingsStates.choosing_generate_interval_custom
         )
         await callback.message.answer(
             menu_ui.wizard_text(
-                channel_label,
-                "<b>Шаг 3.</b> Пришли интервал генерации в минутах "
-                f"({INTERVAL_MIN_MINUTES}–"
+                label,
+                "<b>Генерация постов.</b> Пришли интервал генерации "
+                f"в минутах ({INTERVAL_MIN_MINUTES}–"
                 f"{INTERVAL_MAX_MINUTES}). "
                 "Максимум — 24 часа.",
             ),
-            reply_markup=menu_back_keyboard(WIZARD_BACK_COLLECT),
+            reply_markup=menu_back_keyboard(SCHEDULE_GENERATE),
             parse_mode="HTML",
         )
         await callback.answer()
         return
 
-    seconds = int(action)
-    if not (
-        INTERVAL_MIN_SECONDS
-        <= seconds
-        <= INTERVAL_MAX_SECONDS
-    ):
+    if not action.isdigit():
         await callback.answer("Некорректный интервал", show_alert=True)
         return
-    await state.update_data(generate_interval_sec=seconds)
-    text, keyboard = _generate_interval_menu(channel_label, seconds)
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboard,
+
+    seconds = int(action)
+    if not INTERVAL_MIN_SECONDS <= seconds <= INTERVAL_MAX_SECONDS:
+        await callback.answer("Некорректный интервал", show_alert=True)
+        return
+    saved_label = await _save_current(
+        callback,
+        state,
+        generate_interval_sec=seconds,
+    )
+    if saved_label is None:
+        return
+    await state.set_state(SettingsStates.choosing_generate_interval)
+    await safe_edit_text(callback.message, 
+        _interval_text(saved_label, seconds),
+        reply_markup=_interval_keyboard(seconds),
         parse_mode="HTML",
     )
-    await callback.answer()
+    await callback.answer("Сохранено")
 
 
 @router.message(SettingsStates.choosing_generate_interval_custom)
@@ -455,120 +621,79 @@ async def receive_generate_interval_custom(
     if not text.isdigit():
         await message.answer(
             "Нужно целое число минут от "
-            f"{INTERVAL_MIN_MINUTES} до "
-            f"{INTERVAL_MAX_MINUTES}.",
-            reply_markup=menu_back_keyboard(WIZARD_BACK_COLLECT),
+            f"{INTERVAL_MIN_MINUTES} до {INTERVAL_MAX_MINUTES}.",
+            reply_markup=menu_back_keyboard(SCHEDULE_GENERATE),
         )
         return
 
     minutes = int(text)
-    if not (
-        INTERVAL_MIN_MINUTES
-        <= minutes
-        <= INTERVAL_MAX_MINUTES
-    ):
+    if not INTERVAL_MIN_MINUTES <= minutes <= INTERVAL_MAX_MINUTES:
         await message.answer(
             "Интервал должен быть от "
             f"{INTERVAL_MIN_MINUTES} минут до 24 часов "
             f"({INTERVAL_MAX_MINUTES} минут).",
-            reply_markup=menu_back_keyboard(WIZARD_BACK_COLLECT),
+            reply_markup=menu_back_keyboard(SCHEDULE_GENERATE),
         )
         return
 
     seconds = minutes * 60
     data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
-    await state.update_data(generate_interval_sec=seconds)
-    await state.set_state(SettingsStates.choosing_generate_interval)
+    label = data.get("channel_label", "текущий канал")
+    async with session_factory() as session:
+        channel, error = await _channel_from_state(
+            session,
+            message.from_user,
+            message.chat.id,
+            data.get("channel_id"),
+        )
+        if error:
+            await session.commit()
+            await message.answer(error)
+            return
+        await repos.save_settings(
+            session,
+            channel.id,
+            generate_interval_sec=seconds,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+        await session.commit()
 
-    text, keyboard = _generate_interval_menu(channel_label, seconds)
+    await state.set_state(SettingsStates.schedule_menu)
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            message.from_user,
+            message.chat.id,
+        )
+        await session.commit()
     await message.answer(
-        text,
-        reply_markup=keyboard,
+        menu_ui.mode_schedule_text(context),
+        reply_markup=menu_ui.mode_schedule_keyboard(context),
         parse_mode="HTML",
     )
-
-
-@router.callback_query(
-    F.data.startswith("gbatch:"),
-    SettingsStates.choosing_generate_batch,
-)
-async def choose_generate_batch(
-    callback: types.CallbackQuery,
-    state: FSMContext,
-) -> None:
-    action = callback.data.split(":", 1)[1]
-    data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
-    if action == "done":
-        await state.set_state(SettingsStates.choosing_mode)
-        text, keyboard = _mode_menu(channel_label)
-        await callback.message.edit_text(
-            text,
-            reply_markup=keyboard,
-            parse_mode="HTML",
-        )
-        await callback.answer()
-        return
-
-    batch_size = int(action)
-    await state.update_data(generate_batch_size=batch_size)
-    await callback.message.edit_reply_markup(
-        reply_markup=generate_batch_keyboard(
-            batch_size,
-            back_callback=WIZARD_BACK_GENERATE,
-        )
-    )
-    await callback.answer()
-
-
-@router.callback_query(F.data.startswith("mode:"), SettingsStates.choosing_mode)
-async def choose_mode(callback: types.CallbackQuery, state: FSMContext) -> None:
-    mode = callback.data.split(":")[1]
-    await state.update_data(mode=mode)
-    data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
-    await state.set_state(SettingsStates.choosing_quiet)
-    text, keyboard = _quiet_menu(channel_label, data)
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboard,
-        parse_mode="HTML",
-    )
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("quiet:"), SettingsStates.choosing_quiet)
 async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None:
     option = callback.data.split(":")[1]
     data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
+    label = data.get("channel_label", "текущий канал")
 
     if option == "done":
-        await state.set_state(SettingsStates.choosing_source_links)
-        show_source_links = 1 if data.get("show_source_links") else 0
-        text, keyboard = _source_links_menu(
-            channel_label,
-            show_source_links,
-        )
-        await callback.message.edit_text(
-            text,
-            reply_markup=keyboard,
-            parse_mode="HTML",
-        )
-        await callback.answer()
+        await schedule_back(callback, state)
         return
 
     if option == "custom":
         await state.set_state(SettingsStates.choosing_quiet_custom)
         await callback.message.answer(
             menu_ui.wizard_text(
-                channel_label,
-                "<b>Шаг 6.</b> Пришли тихие часы в формате "
+                label,
+                "<b>Тихие часы.</b> Пришли интервал в формате "
                 "<code>ЧЧ:ММ–ЧЧ:ММ</code>, например "
                 "<code>22:30–07:00</code>.",
             ),
-            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(SCHEDULE_QUIET),
             parse_mode="HTML",
         )
         await callback.answer()
@@ -577,24 +702,38 @@ async def choose_quiet(callback: types.CallbackQuery, state: FSMContext) -> None
     quiet_enabled = 0
     quiet_from = None
     quiet_to = None
+    if option != "off" and option not in QUIET_PRESETS:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
     preset = QUIET_PRESETS.get(option)
     if preset is not None:
         quiet_enabled = 1
         quiet_from, quiet_to = preset
+    saved_label = await _save_current(
+        callback,
+        state,
+        quiet_enabled=quiet_enabled,
+        quiet_from=quiet_from,
+        quiet_to=quiet_to,
+    )
+    if saved_label is None:
+        return
+    await state.set_state(SettingsStates.choosing_quiet)
     await state.update_data(
         quiet_enabled=quiet_enabled,
         quiet_from=quiet_from.isoformat() if quiet_from else None,
         quiet_to=quiet_to.isoformat() if quiet_to else None,
     )
-    await state.set_state(SettingsStates.choosing_quiet)
     updated = await state.get_data()
-    text, keyboard = _quiet_menu(channel_label, updated)
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboard,
+    await safe_edit_text(callback.message, 
+        _quiet_text(saved_label, updated),
+        reply_markup=quiet_keyboard(
+            _quiet_choice(updated),
+            back_callback=SCHEDULE_BACK,
+        ),
         parse_mode="HTML",
     )
-    await callback.answer()
+    await callback.answer("Сохранено")
 
 
 @router.message(SettingsStates.choosing_quiet_custom)
@@ -608,7 +747,7 @@ async def receive_quiet_custom(
         await message.answer(
             "Нужен интервал в формате ЧЧ:ММ–ЧЧ:ММ, "
             "например 22:30–07:00.",
-            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(SCHEDULE_QUIET),
         )
         return
 
@@ -623,7 +762,7 @@ async def receive_quiet_custom(
     ):
         await message.answer(
             "Проверь время: часы должны быть 00–23, минуты 00–59.",
-            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(SCHEDULE_QUIET),
         )
         return
 
@@ -632,198 +771,192 @@ async def receive_quiet_custom(
     if quiet_from == quiet_to:
         await message.answer(
             "Начало и конец тихих часов не должны совпадать.",
-            reply_markup=menu_back_keyboard(WIZARD_BACK_MODE),
+            reply_markup=menu_back_keyboard(SCHEDULE_QUIET),
         )
         return
 
     data = await state.get_data()
-    channel_label = data.get("channel_label", "текущий канал")
-    await state.update_data(
-        quiet_enabled=1,
-        quiet_from=quiet_from.isoformat(),
-        quiet_to=quiet_to.isoformat(),
-    )
-    await state.set_state(SettingsStates.choosing_quiet)
-    updated = await state.get_data()
-    text, keyboard = _quiet_menu(channel_label, updated)
+    label = data.get("channel_label", "текущий канал")
+    async with session_factory() as session:
+        channel, error = await _channel_from_state(
+            session,
+            message.from_user,
+            message.chat.id,
+            data.get("channel_id"),
+        )
+        if error:
+            await session.commit()
+            await message.answer(error)
+            return
+        await repos.save_settings(
+            session,
+            channel.id,
+            quiet_enabled=1,
+            quiet_from=quiet_from,
+            quiet_to=quiet_to,
+        )
+        await session.commit()
+        settings = await repos.get_channel_settings(session, channel.id)
+        await session.commit()
+
+    await state.set_state(SettingsStates.schedule_menu)
+    async with session_factory() as session:
+        context = await menu_ui.load_menu_context(
+            session,
+            message.from_user,
+            message.chat.id,
+        )
+        await session.commit()
     await message.answer(
-        text,
-        reply_markup=keyboard,
+        menu_ui.mode_schedule_text(context),
+        reply_markup=menu_ui.mode_schedule_keyboard(context),
         parse_mode="HTML",
     )
 
 
 @router.callback_query(
-    F.data == "slinks:toggle",
+    F.data.startswith(SOURCE_LINKS_SET_PREFIX),
     SettingsStates.choosing_source_links,
 )
-async def toggle_source_links(
+async def set_source_links(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    data = await state.get_data()
-    show_source_links = 0 if data.get("show_source_links") else 1
-    await state.update_data(show_source_links=show_source_links)
-    channel_label = data.get("channel_label", "текущий канал")
-    text, keyboard = _source_links_menu(
-        channel_label,
-        show_source_links,
+    value = callback.data.rsplit(":", 1)[-1]
+    if value not in ("0", "1"):
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    show_source_links = int(value)
+    saved_label = await _save_current(
+        callback,
+        state,
+        show_source_links=show_source_links,
     )
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboard,
-        parse_mode="HTML",
-    )
+    if saved_label is None:
+        return
+    await _edit_settings_page(callback, state, 1)
     await callback.answer(
         "Ссылки включены" if show_source_links else "Ссылки выключены"
     )
 
 
 @router.callback_query(
-    F.data == "slinks:done",
-    SettingsStates.choosing_source_links,
+    F.data.startswith(PUBLICATION_MODE_PREFIX),
+    SettingsStates.choosing_publication,
 )
-async def finish_source_links(
+async def choose_publication_mode(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
+    mode = callback.data.rsplit(":", 1)[-1]
+    if mode not in ("manual", "auto"):
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    saved_label = await _save_current(callback, state, mode=mode)
+    if saved_label is None:
+        return
     data = await state.get_data()
-    show_source_links = 1 if data.get("show_source_links") else 0
-    channel_id = data["channel_id"]
-    channel_label = data.get("channel_label", "текущий канал")
-    topic_codes = data.get("topics", [])
-    collect_interval_sec = data.get("collect_interval_sec", 120)
-    generate_interval_sec = data.get("generate_interval_sec", 900)
-    generate_batch_size = int(data.get("generate_batch_size") or 5)
-    mode = data.get("mode", "manual")
-    quiet_enabled = data.get("quiet_enabled", 0)
-    quiet_from_raw = data.get("quiet_from")
-    quiet_to_raw = data.get("quiet_to")
-    quiet_from = (
-        time.fromisoformat(quiet_from_raw) if quiet_from_raw else None
-    )
-    quiet_to = time.fromisoformat(quiet_to_raw) if quiet_to_raw else None
-
-    async with session_factory() as session:
-        client_id = await repos.upsert_client(
-            session,
-            tg_user_id=callback.from_user.id,
-            tg_chat_id=callback.message.chat.id,
-            username=callback.from_user.username,
-            first_name=callback.from_user.first_name,
-        )
-        try:
-            await repos.require_role(
-                session,
-                client_id,
-                channel_id,
-                roles=("owner",),
-            )
-        except repos.AccessDenied:
-            await session.rollback()
-            await state.clear()
-            await callback.answer(
-                f"Канал «{channel_label}»: изменять настройки может только владелец.",
-                show_alert=True,
-            )
-            return
-        await repos.save_settings(
-            session,
-            channel_id,
-            mode=mode,
-            collect_interval_sec=collect_interval_sec,
-            generate_interval_sec=generate_interval_sec,
-            generate_batch_size=generate_batch_size,
-            quiet_enabled=quiet_enabled,
-            quiet_from=quiet_from,
-            quiet_to=quiet_to,
-            show_source_links=show_source_links,
-        )
-        await repos.set_channel_topics(session, channel_id, topic_codes)
-        await repos.set_job_status(
-            session,
-            channel_id,
-            status="scheduled",
-            next_run_at=utcnow(),
-        )
-        await session.commit()
-
-    if quiet_enabled and quiet_from and quiet_to:
-        quiet_label = (
-            f"тихие часы {quiet_from.strftime('%H:%M')}–"
-            f"{quiet_to.strftime('%H:%M')}"
-        )
-    else:
-        quiet_label = "тихие часы выключены"
-    links_label = _source_links_label(show_source_links)
-    batch_label = (
-        f", драфтов/цикл: {generate_batch_size}" if mode == "manual" else ""
-    )
-
-    await state.clear()
-    await callback.message.edit_text(
-        "✅ <b>Настройка завершена</b>\n"
-        f"{menu_ui.format_hint('«' + html.escape(channel_label) + '»')}\n\n"
-        "<blockquote>"
-        f"Сбор: {_format_interval(collect_interval_sec)}\n"
-        f"Генерация: {_format_interval(generate_interval_sec)}\n"
-        f"Режим: {menu_ui.mode_label(mode)}{batch_label}\n"
-        f"Тихие часы: {quiet_label}\n"
-        f"Ссылки: {links_label}"
-        "</blockquote>\n\n"
-        f"{menu_ui.format_hint('Воркер скоро начнёт сбор и генерацию по выбранным темам.')}",
-        reply_markup=menu_back_keyboard("menu:settings"),
+    channel_id = data.get("channel_id")
+    settings = await _load_settings(channel_id) if channel_id else None
+    await safe_edit_text(callback.message, 
+        _publication_text(saved_label, settings),
+        reply_markup=publication_keyboard(
+            mode,
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
+        ),
         parse_mode="HTML",
     )
-    await callback.answer()
+    await callback.answer("Сохранено")
 
 
-@router.callback_query(F.data.startswith("wizard:back:"))
-async def wizard_back(
+@router.callback_query(
+    F.data == PUBLICATION_BATCH,
+    SettingsStates.choosing_publication,
+)
+async def publication_batch(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    step = callback.data.split(":", 2)[2]
     data = await state.get_data()
-    channel_label = data.get("channel_label")
-    if not channel_label:
+    channel_id = data.get("channel_id")
+    label = data.get("channel_label", "текущий канал")
+    if channel_id is None:
         await callback.answer(
             "Сценарий устарел. Откройте /settings заново.",
             show_alert=True,
         )
         return
+    settings = await _load_settings(channel_id)
+    batch_size = int(getattr(settings, "generate_batch_size", 5) or 5)
+    await state.set_state(SettingsStates.choosing_publication_batch)
+    await safe_edit_text(callback.message, 
+        "📦 <b>Черновиков за цикл</b>\n"
+        f"{menu_ui.format_hint('«' + html.escape(label) + '»')}\n\n"
+        f"{menu_ui.format_bullet('Сейчас', str(batch_size))}\n"
+        f"{menu_ui.format_hint('От 1 до 5. Размер применяется в обоих режимах публикации.')}",
+        reply_markup=publication_batch_keyboard(batch_size),
+        parse_mode="HTML",
+    )
+    await callback.answer()
 
-    if step == "topics":
-        await state.set_state(SettingsStates.choosing_topics)
-        async with session_factory() as session:
-            topics = await repos.get_active_topics(session)
-        selected = set(data.get("topics", []))
-        text, keyboard = _topics_menu(channel_label, selected, topics)
-    elif step == "collect":
-        await state.set_state(SettingsStates.choosing_collect_interval)
-        seconds = int(data.get("collect_interval_sec") or 120)
-        text, keyboard = _collect_interval_menu(channel_label, seconds)
-    elif step == "generate":
-        await state.set_state(SettingsStates.choosing_generate_interval)
-        seconds = int(data.get("generate_interval_sec") or 900)
-        text, keyboard = _generate_interval_menu(channel_label, seconds)
-    elif step == "batch":
-        await state.set_state(SettingsStates.choosing_generate_batch)
-        batch_size = int(data.get("generate_batch_size") or 5)
-        text, keyboard = _batch_menu(channel_label, batch_size)
-    elif step == "mode":
-        await state.set_state(SettingsStates.choosing_mode)
-        text, keyboard = _mode_menu(channel_label)
-    elif step == "quiet":
-        await state.set_state(SettingsStates.choosing_quiet)
-        text, keyboard = _quiet_menu(channel_label, data)
-    else:
+
+@router.callback_query(
+    F.data.startswith(PUBLICATION_BATCH_PREFIX),
+    SettingsStates.choosing_publication_batch,
+)
+async def choose_publication_batch(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    value = callback.data.rsplit(":", 1)[-1]
+    if not value.isdigit() or not 1 <= int(value) <= 5:
         await callback.answer("Некорректная кнопка", show_alert=True)
         return
+    batch_size = int(value)
+    saved_label = await _save_current(
+        callback,
+        state,
+        generate_batch_size=batch_size,
+    )
+    if saved_label is None:
+        return
+    data = await state.get_data()
+    channel_id = data.get("channel_id")
+    settings = await _load_settings(channel_id) if channel_id else None
+    await state.set_state(SettingsStates.choosing_publication)
+    await safe_edit_text(callback.message, 
+        _publication_text(saved_label, settings),
+        reply_markup=publication_keyboard(
+            getattr(settings, "mode", None) or "manual",
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
+        ),
+        parse_mode="HTML",
+    )
+    await callback.answer("Сохранено")
 
-    await callback.message.edit_text(
-        text,
-        reply_markup=keyboard,
+
+@router.callback_query(F.data == PUBLICATION_BACK)
+async def publication_back(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+) -> None:
+    data = await state.get_data()
+    channel_id = data.get("channel_id")
+    label = data.get("channel_label", "текущий канал")
+    if channel_id is None:
+        await callback.answer(
+            "Сценарий устарел. Откройте /settings заново.",
+            show_alert=True,
+        )
+        return
+    settings = await _load_settings(channel_id)
+    await state.set_state(SettingsStates.choosing_publication)
+    await safe_edit_text(callback.message, 
+        _publication_text(label, settings),
+        reply_markup=publication_keyboard(
+            getattr(settings, "mode", None) or "manual",
+            back_callback=menu_ui.MENU_MODE_SCHEDULE,
+        ),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -897,4 +1030,10 @@ async def cmd_sleep(message: types.Message, state: FSMContext) -> None:
         )
 
 
-__all__ = ["router"]
+__all__ = [
+    "router",
+    "open_topics",
+    "open_schedule",
+    "open_links",
+    "open_publication",
+]

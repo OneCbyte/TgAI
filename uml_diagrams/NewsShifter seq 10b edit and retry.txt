@@ -1,0 +1,64 @@
+@startuml
+title NewsShifter — редактирование черновика и повтор публикации
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+actor "Владелец / админ" as U
+participant "Telegram" as TG
+participant "TG-бот" as B
+database "MySQL" as DB
+queue "Redis / ARQ" as R
+
+== Edit ==
+U -> B : draft:edit:{draft_id}
+B -> DB : get_draft_context + require_role(owner/admin);\nпроверить draft.status='pending'
+alt уже обработан
+  B --> U : "Редактирование недоступно"
+else pending
+  B -> B : FSM EditDraft.waiting_content
+  B --> U : "Пришли новый текст\n(или фото с подписью)"
+  U -> B : новый текст / фото
+  B -> DB : перепроверить доступ
+  B -> DB : update_draft_cas(text, image_file_ids,\nimage_urls=[])
+  note right : version += 1.\nОбновление только при status='pending'.
+  alt CAS не сработал
+    B --> U : "Черновик уже обработан"
+  else обновлён
+    B -> DB : COMMIT; get_draft(version)
+    B -> DB : mark_previews_stale(draft_id)
+    B -> TG : закрыть старые превью
+    loop участники с notify_approvals=1
+      B -> TG : новое превью версии N
+      B -> DB : upsert draft_previews
+    end
+    B --> U : "Изменения сохранены, превью обновлено"
+  end
+end
+
+== Стилизация ==
+note over B, DB
+  Кнопка "Подогнать под стилизацию (ИИ)" доступна
+  только для source='manual' и status='pending'.
+  Сценарий — seq 09b. После стилизации версия
+  увеличивается, старые превью закрываются.
+end note
+
+== Повтор публикации ==
+alt кнопка draft:retry
+  B -> DB : require_role; draft.status='approved';\nchannel.status='active';\npublication нет ИЛИ publication.status='failed'
+  alt проверки не прошли
+    B --> U : "Не готово к повтору"
+  else можно повторить
+    B -> R : enqueue publish_draft(draft_id)
+    B --> U : "Публикую повторно…"
+  end
+end
+
+note over B, DB
+  Если publication.status='sending', повтор не ставится:
+  сначала recover_stale_publications переведёт её в failed.
+  Если публикация уже sent, повтор невозможен.
+end note
+
+@enduml

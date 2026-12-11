@@ -1,0 +1,98 @@
+@startuml
+title NewsShifter — Сбор и глобальная группировка
+skinparam ConditionEndStyle hline
+
+|#WhiteSmoke|Планировщик · Worker|
+start
+:Тик планировщика, 30 секунд;
+note right
+Гранулярность cron, НЕ таймер парсера.
+Три независимых таймера:
+1) тик планировщика 30 с
+2) готовность источника (интервал оператора)
+3) триггер группировки (размер + страховка)
+end note
+:Для каждого источника проверить готовность;
+:Готов, если now - last_parsed_at >= poll_interval_sec;
+note right
+Интервал задаёт оператор на источнике.
+Сайты 120 с, Telegram 300 с.
+Пользовательской ручки сбора больше нет.
+end note
+
+|#AntiqueWhite|Парсер · по источнику|
+partition "Для каждого готового источника" {
+  :Взять lock:source:{source_id};
+  if (Источник активен и не на паузе?) then (нет)
+    :Пропустить источник;
+    detach
+  else (да)
+  endif
+  if (Тип источника?) then (сайт)
+    :Lenta/РБК: объединение подписанных рубрик;
+    :По рубрике get_news, size=20;
+  else (telegram)
+    :Telethon: инкрементально от last_message_id;
+    :Пропустить сервисные, форварды, медиа, рекламу;
+    :Обновить last_message_id;
+  endif
+  if (news_seen: source_id + external_id за 72 ч?) then (уже видели)
+    :Пропустить новость;
+    detach
+  else (новая)
+  endif
+  :Записать news_items в глобальный пул, без темы;
+  :Обновить last_parsed_at источника;
+}
+
+|#LightBlue|Группировка · глобальная|
+:Вычислить курсор батча из пула;
+note right
+Курсор не хранится:
+N = COUNT новых,
+max-wait = now - MIN fetched_at.
+end note
+if (Накопилось N новостей? приоритет размера) then (да)
+  :Запуск по размеру;
+else (нет)
+  if (Прошёл max-wait?) then (да)
+    :Запуск по времени, страховка;
+  else (нет)
+    :Ждать следующий тик;
+    stop
+  endif
+endif
+:Взять глобальный лок группировки;
+:Отобрать до 60 новостей из пула;
+:Отобрать кандидатов среди живых групп;
+note right
+Окно = горячий TTL 12 ч.
+Отбор по лексической похожести,
+не «самые свежие». Лимит 30–50.
+Fallback: самые свежие, если похожих нет.
+end note
+:DeepSeek: items + existing_groups;
+note right
+DeepSeek кэширует повторяющийся префикс.
+Существующие группы — стабильный префикс.
+end note
+if (Ответ валиден?) then (нет)
+  :Откат, новости не удаляем;
+  :Дробим батч и повторяем;
+  stop
+else (да)
+endif
+
+|#LightGreen|MySQL|
+:grouped_news: TTL 12 ч, fingerprint от external_id;
+:grouped_news_sources: title, body, snippet, url, image_urls;
+:event_history: append-only 14 дней, только группировка;
+:Назначить broad-метки: наследование от сайтов в группе;
+:Удалить исходные news_items;
+note right
+Синтетические группы не персистятся.
+Ручной пост и стилизация не создают строк
+в grouped_news и в grouped_news_sources.
+end note
+stop
+@enduml

@@ -1,0 +1,47 @@
+@startuml
+title NewsShifter — приглашения админов и личные уведомления
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+actor "Владелец" as O
+actor "Новый админ" as A
+participant "Telegram" as TG
+participant "TG-бот" as B
+database "MySQL" as DB
+
+== /invite: создание ==
+O -> B : /invite
+B -> DB : resolve_active_channel; require_role(owner)
+alt не owner
+  B --> O : "Создавать приглашения может только владелец"
+else owner
+  B -> DB : create_invite(channel_id, created_by,\nttl=24h, max_uses=1)
+  B --> O : https://t.me/<bot>?start=inv_<token>
+end
+note right : Приглашение нельзя создать по @username:\nTelegram не даёт боту написать пользователю первым.\nПоэтому используется deep-link.
+
+== /start inv_<token>: принятие ==
+A -> B : /start inv_<token>
+B -> DB : UPSERT clients
+B -> DB : consume_invite(token, client_id)
+alt токен просрочен / отозван / исчерпан
+  B --> A : "Ссылка недействительна или истекла"
+else токен валиден
+  B -> DB : UPDATE used_count += 1
+  B -> DB : add_member(role='admin', invited_by=owner)
+  B --> A : "Ты подключён к каналу как админ"
+  B -> TG : уведомить владельца о новом админе
+end
+note right : Повторный /start по тому же токену\nне сработает: max_uses=1.
+
+== /notifications ==
+A -> B : /notifications
+B -> DB : require_role(owner или admin)
+B --> A : личные флаги:\nсогласования / публикации
+A -> B : переключить флаг
+B -> DB : set_member_flags(channel_id, client_id, ...)
+B --> A : обновлённое состояние
+note right : Это личные настройки участника,\nони не меняют уведомления других.
+
+@enduml

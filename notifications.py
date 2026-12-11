@@ -15,9 +15,10 @@ async def notify_chat(
     text: str,
     *,
     session_factory=None,
+    **kwargs,
 ) -> bool:
     try:
-        await bot.send_message(chat_id, text)
+        await bot.send_message(chat_id, text, **kwargs)
         return True
     except (TelegramBadRequest, TelegramForbiddenError) as exc:
         logger.warning(

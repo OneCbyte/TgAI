@@ -3,9 +3,11 @@ import os
 
 from db import repos
 from db.session import make_engine, make_session_factory
+from scripts._safety import require_test_database
 
 
 async def main() -> None:
+    require_test_database()
     engine = make_engine()
     session_factory = make_session_factory(engine)
     tg_user_id = int(os.getenv("TEST_TG_USER_ID", "1"))
@@ -41,7 +43,6 @@ async def main() -> None:
                 session,
                 channel_id,
                 mode="manual",
-                collect_interval_sec=120,
                 generate_interval_sec=900,
             )
             await repos.set_channel_topics(

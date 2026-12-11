@@ -1,0 +1,89 @@
+@startuml
+title NewsShifter — Отбор для канала, черновик, публикация
+skinparam ConditionEndStyle hline
+
+|#LightBlue|Worker: генерация|
+start
+:Тик генерации канала;
+if (Спит, тихие часы или лимит черновиков?) then (да)
+  :Пропустить тик, журнал не трогаем;
+  stop
+else (нет)
+endif
+:Кандидаты: grouped_news status=fresh, только группировка;
+if (Свежесть до 5 ч по published_at?) then (просрочена)
+  :Не предлагать;
+  stop
+else (свежая)
+endif
+if (Есть источник, разрешённый ЭТОМУ каналу?) then (нет)
+  :Чужой источник, каналу не показываем;
+  stop
+else (да)
+endif
+
+|#LightGreen|MySQL: журнал|
+if (Уже получено? по group_id или anchor_key) then (да)
+  :Не предлагать повторно;
+  stop
+else (нет)
+endif
+
+|#LightBlue|Worker: генерация|
+if (Есть новые непроутённые кандидаты?) then (нет)
+  :Роутинг пропускаем, LLM не зовём;
+  stop
+else (да)
+endif
+:Лексический скоринг по title + snippet;
+:Ключи и синонимы; стоп-слова = veto;
+if (Есть кандидаты с ненулевым скором?) then (нет)
+  :Не зовём LLM, событие вернётся позже;
+  stop
+else (да)
+endif
+:Топ-K, K=20 потолок;
+
+|#LightYellow|DeepSeek: роутинг|
+:Один вызов: батч title+snippet на АКТИВНЫЕ темы канала;
+:Вернуть только совпадения;
+note right
+Оппортунистический батч.
+Паузированные темы исключены.
+Сниппет остаётся, он небольшой.
+Кэш DeepSeek на профиле тем.
+end note
+if (Вердикт проходит строгость? Шире/Норм/Уже) then (нет)
+  :В журнал не пишем, событие вернётся;
+  stop
+else (да)
+endif
+
+|#LightBlue|Worker: генерация|
+:Проекция канала: только разрешённые источники;
+:Создать draft;
+
+|#LightGreen|MySQL: журнал|
+:Записать kind = draft;
+
+|#LightBlue|Worker: генерация|
+if (Режим канала?) then (manual)
+  |#AntiqueWhite|Бот и участники|
+  :Превью с Approve, Reject, Edit;
+  if (Approve?) then (нет)
+    :Reject, запись в журнале остаётся;
+    stop
+  else (да)
+  endif
+  :ARQ publish_draft;
+  |#LightBlue|Worker: генерация|
+else (auto)
+  if (Текст не пуст и без запрещённых ссылок?) then (нет)
+    :Перевести в ручное согласование;
+    detach
+  else (да)
+  endif
+endif
+:publications: sending, затем пост в канале;
+stop
+@enduml

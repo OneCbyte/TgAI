@@ -1,0 +1,66 @@
+@startuml
+title NewsShifter — генерация 1/2: выбор канала и группы
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+participant "ARQ cron\nкаждые 30 сек" as ARQ
+participant "Worker" as W
+queue "Redis" as Redis
+database "MySQL" as DB
+
+ARQ -> W : tick_generator (секунды 15 и 45)
+W -> DB : get_channels_due_for_generation()
+note right
+  active-канал + owner в channel_members +
+  channel_settings.sleep_enabled=0 +
+  job.status='scheduled' +
+  (next_run_at IS NULL OR next_run_at <= now).
+end note
+DB --> W : [channel_info, ...]
+
+loop каждый канал
+  W -> Redis : SET lock:channel:{id} NX EX 300
+  alt lock не получен
+    W -> W : пропуск (цикл уже идёт)
+  else lock получен
+    W -> DB : get_channel_generation_info(channel_id)
+    alt канал не active / нет owner / нет settings
+      W -> W : пропуск
+    else sleep_enabled=1 и это не force
+      W -> DB : reschedule(next_run_at += generate_interval)
+      W -> W : пропуск
+    else тихие часы в channels.timezone\n(fallback clients.timezone) и это не force
+      W -> DB : reschedule(next_run_at += generate_interval)
+      W -> W : пропуск
+    else можно генерировать
+      W -> W : batch = 1 для auto,\nдо generate_batch_size для manual;\nлимита pending-очереди нет
+      W -> DB : pick_fresh_grouped_news_batch(channel_id, batch)
+      note right
+        Только fresh, expires_at > now,
+        есть видимый каналу источник,
+        broad ИЛИ активная custom_topic,
+        без draft и без consumption_journal.
+        Сортировка FIFO: created_at ASC, id ASC.
+      end note
+      alt групп нет
+        W -> DB : reschedule(next_run_at += generate_interval)
+        W -> W : тихий пропуск
+      else есть группы
+        W -> DB : get_channel_prompt_selection()\nstyle/persona/emotion + settings
+        W -> W : max_chars = resolve_max_chars(\npost_length, post_length_custom)
+        W -> W : groups готовы к обработке
+        note right : Lock удерживается до конца seq 08b.\nRelease выполняется в finally.
+      end
+    end
+    note right : При пропусках lock освобождается сразу;\nпри генерации — после seq 08b.
+  end
+end
+
+note over W, DB
+  Если канал не попал в выборку (sleep, quiet,
+  pending, нет groups), он получает новый next_run_at
+  и не создаёт черновик в этом цикле.
+end note
+
+@enduml

@@ -15,15 +15,14 @@ class NewPostStates(StatesGroup):
 
 class SettingsStates(StatesGroup):
     choosing_topics = State()
-    choosing_collect_interval = State()
-    choosing_collect_interval_custom = State()
+    schedule_menu = State()
     choosing_generate_interval = State()
     choosing_generate_interval_custom = State()
-    choosing_generate_batch = State()
-    choosing_mode = State()
     choosing_quiet = State()
     choosing_quiet_custom = State()
     choosing_source_links = State()
+    choosing_publication = State()
+    choosing_publication_batch = State()
 
 
 class ContentStates(StatesGroup):
@@ -34,3 +33,16 @@ class ContentStates(StatesGroup):
 
 class EditDraft(StatesGroup):
     waiting_content = State()
+
+
+class CustomTopicStates(StatesGroup):
+    waiting_name = State()
+    waiting_description = State()
+    choosing_scope = State()
+    choosing_broad_topics = State()
+    choosing_keywords = State()
+    waiting_keywords_edit = State()
+    choosing_strictness = State()
+    preview = State()
+    waiting_feedback_numbers = State()
+    confirming_delete = State()

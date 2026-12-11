@@ -1,6 +1,8 @@
 # Запуск NewsShifter локально (Windows / PowerShell)
 
-> **Текущее состояние:** ядро MVP работает: сбор Lenta → `grouped_news`/`grouped_news_sources` → генерация по всем источникам → превью/согласование → публикация. Реализованы ссылки на источники и режим сна `/sleep`. DeepSeek-клиент проверен живыми запросами, но по умолчанию локально включены заглушки (`USE_STUBS=1`). Не реализованы Telegram-пресет, интеграция источника `news_tbd` и circuit breaker.
+> **Текущее состояние:** production-поток собирает новости Lenta.ru, РБК и Telegram-источников в глобальный пул, группирует события, роутит кастомные темы через DeepSeek, создаёт черновики для каналов и публикует их вручную после согласования или автоматически. Bot, ARQ Worker, TG-parser, MySQL и Redis контейнеризованы через `docker-compose.prod.yml`; пока весь стек запускается на ПК, перенос на VPS отложен. Флага `USE_STUBS` в runtime нет. Не реализованы парсер `t.me/s`, источник `news_tbd` и DeepSeek circuit breaker.
+>
+> Канонические PlantUML-диаграммы — [`uml_diagrams/README.md`](uml_diagrams/README.md): обзорная ERD на 31 таблицу, пять доменных ERD, C4 и sequence. Mermaid-дубли и старые схемы — в `uml_diagrams/_archive/`.
 
 ## 1. Открыть проект и активировать окружение
 
@@ -37,35 +39,34 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-Укажите настоящий `BOT_TOKEN`. Для локального запуска оставьте заглушки включёнными и проверьте DSN:
+Укажите настоящий `BOT_TOKEN` и DeepSeek-ключи для локального запуска:
 
 ```dotenv
 BOT_TOKEN=ваш_токен
 PROXY_URL=
 MYSQL_DSN=mysql+aiomysql://tgai:tgai@localhost:3306/tgai
 REDIS_URL=redis://localhost:6379/0
-DEEPSEEK_API_KEY=
-DEEPSEEK_BASE_URL=https://api.deepseek.com
-DEEPSEEK_MODEL=deepseek-chat
-USE_STUBS=1
+DEEPSEEK_GROUPER_API_KEY=
+DEEPSEEK_GENERATOR_API_KEY=
 OPERATOR_CHAT_ID=
 ```
 
-`BOT_TOKEN` обязателен при загрузке `config.settings`, в том числе при запуске Alembic и DB-скриптов. Не коммитьте `.env` и не вставляйте секреты в `config.py`. `OPERATOR_CHAT_ID` (необязательно) — chat_id оператора: бот шлёт туда сообщение о запуске, а воркер — инциденты генерации и зависших публикаций. `USE_STUBS=0` включает `DeepSeekClient` и `GroupingSplitter`; для этого нужен `DEEPSEEK_API_KEY`.
+`BOT_TOKEN` обязателен при загрузке `config.settings`, в том числе при запуске Alembic и DB-скриптов. Не коммитьте `.env` и не вставляйте секреты в `config.py`. `OPERATOR_CHAT_ID` (необязательно) — chat_id оператора: бот шлёт туда сообщение о запуске, а воркер — инциденты генерации и зависших публикаций. Production Worker использует реальные DeepSeek-клиенты. Можно задать отдельные grouper/generator ключи, base URL и model; если role-specific ключи пусты, используется общий legacy `DEEPSEEK_API_KEY`.
 
-### Переключение на DeepSeek
+### Ключи DeepSeek
 
-Для локальной разработки удобно оставить `USE_STUBS=1`: сбор работает, но группировка идёт через `DevSplit` (одна новость = одна группа), а текст поста — детерминированная заглушка `MockLLMClient` (кроме ручной стилизации, которая всегда ходит в DeepSeek).
-
-Для реальной группировки и генерации:
+Worker в текущем production-пути использует DeepSeek и для группировки, и для генерации. Рекомендуется задавать отдельные ключи и модели:
 
 ```dotenv
-USE_STUBS=0
-DEEPSEEK_API_KEY=sk-...
-DEEPSEEK_MODEL=deepseek-chat
+DEEPSEEK_GROUPER_API_KEY=...
+DEEPSEEK_GROUPER_BASE_URL=https://api.deepseek.com
+DEEPSEEK_GROUPER_MODEL=deepseek-chat
+DEEPSEEK_GENERATOR_API_KEY=...
+DEEPSEEK_GENERATOR_BASE_URL=https://api.deepseek.com
+DEEPSEEK_GENERATOR_MODEL=deepseek-chat
 ```
 
-После изменения `.env` перезапустите воркер: `DeepSeekClient` и `GroupingSplitter` создаются в `on_startup`. Бот LLM напрямую не использует. Сбор остаётся общим: `GroupingSplitter` наследует `collect` у `DevSplit`, меняется только `cluster`.
+Если role-specific ключи не заданы, клиент может использовать общий legacy `DEEPSEEK_API_KEY` и параметры `DEEPSEEK_BASE_URL`/`DEEPSEEK_MODEL`. После изменения `.env` перезапустите Worker: клиенты создаются при его запуске. Ручная стилизация запускается процессом бота и также требует generator key. `MockLLMClient` используется только в тестах; runtime-флага `USE_STUBS` нет.
 
 Проверка ключа и сети без запуска воркера:
 
@@ -88,9 +89,9 @@ asyncio.run(main())
 
 Если команда печатает ответ, ключ и сеть в порядке. Для проверки JSON mode передайте `json_mode=True` и попросите вернуть JSON. Ошибка `402` означает недостаточно средств и не ретраится; `429`/5xx клиент повторяет до трёх раз с backoff. `DEEPSEEK_BASE_URL` можно заменить на совместимый gateway, если прямой доступ к `api.deepseek.com` недоступен.
 
-## 3. Запустить инфраструктуру
+## 3. Запустить dev-инфраструктуру
 
-Запустите Docker Desktop и дождитесь запуска Linux Engine. Затем выполните:
+Этот режим поднимает только MySQL и Redis в Docker; bot и worker запускаются из conda. Запустите Docker Desktop и дождитесь запуска Linux Engine. Затем выполните:
 
 ```powershell
 docker compose up -d
@@ -99,18 +100,40 @@ docker compose ps
 
 Дождитесь, пока MySQL и Redis будут healthy. MySQL нужен боту и воркеру; Redis используется ARQ-воркером и aiogram FSM.
 
-## 4. Создать схему и начальные данные
+### Альтернативный режим: Production Compose на ПК
 
-Примените миграции и заполните источники, темы и маппинги рубрик:
+Это альтернативный путь вместо dev-шагов 4–6 ниже: `docker-compose.prod.yml` запускает отдельный production-проект `tgai-prod` со всеми четырьмя сервисами. MySQL/Redis не публикуются наружу; для локальной работы DBeaver включайте `docker-compose.prod.local.yml` и указывайте `127.0.0.1:3307`. Не запускайте dev и prod-процессы одновременно с одним bot token.
+
+Соберите образ и запустите стек с миграцией/seed:
+
+```powershell
+docker build -t tgai:latest .
+docker compose -f docker-compose.prod.yml up -d mysql redis
+docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
+docker compose -f docker-compose.prod.yml up -d bot worker
+docker compose -f docker-compose.prod.yml ps
+```
+
+Для DBeaver локально добавьте override ко всем командам Compose, меняющим сервисы:
+
+```powershell
+docker compose -f docker-compose.prod.yml -f docker-compose.prod.local.yml up -d mysql
+```
+
+В production Compose runtime guard сверяет ожидаемое имя бота, MySQL-базу и Redis DB. Не запускайте dev и prod-контейнеры с одинаковыми токеном/БД/Redis DB. Удалённое развёртывание на VPS пока не входит в этот runbook.
+
+## 4. Dev-режим: создать схему и начальные данные
+
+Только для dev-пути с локальными MySQL/Redis. В production Compose миграции и сиды запускаются сервисом `migrate` в предыдущем блоке.
 
 ```powershell
 alembic upgrade head
 python -m scripts.seed_data
 ```
 
-Текущая голова миграций: `b8d4e6f2a1c3`.
+Текущая голова миграций: `c4d5e6f7a8b9`.
 
-`seed_data` идемпотентен: создаёт 3 источника, 13 тем (9 рубрик Lenta + «Все рубрики» + алиасы `security`/`economy`/`tech`), 10 маппингов `source_topic_rubrics` (Lenta `bloc` 0–9) и системные блоки `prompt_blocks` для стиля, персоны и эмоций. Новые топики и источники подключаются функциями `db.repos.create_topic` и `upsert_source_topic`.
+`seed_data` идемпотентен: создаёт 2 источника (Lenta.ru и РБК), 13 тем, 15 маппингов `source_topic_rubrics` (10 для Lenta и 5 для РБК) и системные блоки `prompt_blocks` для стилей, персон и эмоций. Новые темы и источники подключаются функциями репозитория.
 
 При обновлении существующей БД до `f5b8c2d3a4e6` сначала перенесите legacy-настройки в блоки, остановив бота и воркер:
 
@@ -123,21 +146,13 @@ alembic upgrade head
 После миграции колонок `post_style`, `post_style_prompt`, `post_emotion`,
 `post_emotion_prompt` больше нет.
 
-При обновлении до `a7c9e1f3b5d2` сначала сделайте бэкап БД. Миграция:
+Для обновления существующей БД используйте `alembic upgrade head`. Актуальная
+схема потребления — `consumption_journal`; старые таблицы архива групп и
+потребления удалены миграциями Этапов 3 и 12. Исторические миграции сохраняют
+свои upgrade/downgrade-ветки, но в текущем runtime этих таблиц нет.
 
-- создаёт `news_seen`, `grouped_news_buffer`, `grouped_news_consumption`;
-- добавляет `grouped_news_sources.image_urls`;
-- делает `publications.draft_id` nullable с `ON DELETE SET NULL`;
-- заполняет `news_seen` и `grouped_news_consumption` из текущих данных;
-- сокращает TTL существующих `grouped_news` до 12 часов.
-
-Миграция `b8d4e6f2a1c3` дополнительно:
-
-- снижает TTL `grouped_news` до 2 часов;
-- снижает TTL `grouped_news_buffer` до 6 часов;
-- добавляет `skipped` в `grouped_news_consumption.kind` для `/clear_queue`.
-
-После миграции первый `cleanup_ttl` архивирует и удалит старые группы, а `cleanup_drafts` — старые черновики. Бота и воркер на время миграции лучше остановить.
+После миграции `cleanup_ttl` удалит просроченные группы, а `cleanup_drafts` —
+старые черновики. Бота и воркер на время миграции лучше остановить.
 
 Для старых новостей с пустым `body`:
 
@@ -153,9 +168,9 @@ python -m scripts.seed_test_channel
 
 Сид можно запускать повторно; тестовый канал будет найден по `tg_channel_id`. По умолчанию тестовый клиент получает `tg_chat_id=1` и сразу помечается `is_bot_blocked=1`, чтобы не пытаться доставлять ему превью. Для живой проверки задайте реальные `TEST_TG_USER_ID` и `TEST_TG_CHAT_ID`.
 
-## 5. Запустить бота
+## 5. Dev-режим: запустить бота
 
-Запускайте модулем из корня проекта, не прямым путём к `bot/main.py`:
+Этот и следующий шаг относятся только к локальному dev-режиму; в production Compose bot уже запускается контейнером. В dev запускайте модулем из корня проекта, не прямым путём к `bot/main.py`:
 
 ```powershell
 python -m bot.main
@@ -165,9 +180,9 @@ python -m bot.main
 
 Откройте Telegram и отправьте боту `/start`: он покажет главное меню. Пользовательские команды, подключение канала, настройки, согласование и публикация описаны в [`user_readme.md`](user_readme.md). Активный канал пользователя хранится в `client_preferences.active_channel_id`.
 
-## 6. Запустить воркер
+## 6. Dev-режим: запустить воркер
 
-Откройте второй PowerShell в `E:\TgAI` и активируйте то же окружение:
+Для dev откройте второй PowerShell в `E:\TgAI` и активируйте то же окружение. В production Compose Worker уже запущен контейнером:
 
 ```powershell
 conda activate tgai
@@ -179,13 +194,11 @@ conda activate tgai
 arq worker.main.WorkerSettings
 ```
 
-Воркер запускает сбор при старте и далее каждые 30 секунд; генератор каналов проверяется в секунды 15 и 45; TTL-очистка выполняется раз в час (включая `notification_log` старше 5 дней и `image_cache` старше 7 дней), очистка черновиков — каждые 15 минут, восстановление зависших публикаций (`sending` старше 15 минут) — каждые 5 минут. На канал действует Redis-lock, чтобы цикл генерации не выполнялся параллельно. Тихие часы учитываются в генерации по часовому поясу владельца (`clients.timezone`). В manual-режиме за цикл создаётся до `generate_batch_size` черновиков (по умолчанию 5), в auto — всегда один; порядок выбора групп — FIFO. Минимальный интервал сбора и генерации — 120 секунд, максимальный — 86400 секунд (24 часа); у обоих есть пресеты 2/5/15/30 минут и свой вариант. Группировка при сне всех каналов темы выполняется не чаще раза в час.
+Воркер запускает сбор при старте и далее каждые 30 секунд; генератор каналов проверяется в секунды 15 и 45; TTL-очистка выполняется раз в час (включая `notification_log` старше 5 дней и `image_cache` старше 7 дней), очистка черновиков — каждые 15 минут, восстановление зависших публикаций (`sending` старше 15 минут) — каждые 5 минут. На канал действует Redis-lock, чтобы цикл генерации не выполнялся параллельно; источники защищены `lock:source`, LLM-роутинг — `lock:routing`. Тихие часы учитываются по часовому поясу канала (`channels.timezone`) с fallback на часовой пояс владельца (`clients.timezone`). В manual-режиме за цикл создаётся до `generate_batch_size` черновиков (по умолчанию 5), в auto — всегда один; порядок выбора групп — FIFO. Минимальный интервал сбора и генерации — 120 секунд, максимальный — 86400 секунд (24 часа); у обоих есть пресеты 2/5/15/30 минут и свой вариант. Группировка при сне всех каналов темы выполняется не чаще раза в час.
 
-При `USE_STUBS=1` для сбора используется `DevSplit` с `LentaParser` (async, `type=1`, ретраи, пагинация) и fallback-схемой «одна новость — одна `grouped_news`». Если поисковый API не отдал полный текст, парсер дозагружает страницу статьи и извлекает абзацы `topic-body__content-text`. При создании группы источник копируется в `grouped_news_sources` (`title`, `body`, `url`, `image_urls`), после чего исходный `news_items` удаляется, а `news_seen` хранит дедупликацию 72 часа.
+Реестр `parsers/registry.py` содержит Lenta и РБК. Collector использует `source_topic_rubrics`; новости дедуплицируются через `news_seen` 72 часа. Production Worker всегда использует `GroupingSplitter`: DeepSeek группирует заголовки полностью или инкрементально, затем Worker сохраняет `grouped_news_sources` как снимок и удаляет исходные `news_items`. `DevSplit` — базовый сборщик и упрощённый алгоритм группировки, он не выбирается production Worker отдельным env-флагом.
 
-При `USE_STUBS=0` используется `GroupingSplitter`: группировка по заголовку и `snippet` через DeepSeek, полная и инкрементальная. Для существующих групп передаются заголовки за 2 часа; новые источники добавляются в `grouped_news_sources`. После успешной группировки исходные `news_items` удаляются. Сбор при этом не меняется: `GroupingSplitter` наследует `collect` у `DevSplit`, отличие только в `cluster`.
-
-Генерация использует настройки `/length`, `/style`, `/persona`, `/emotions` и `grouped_news` со всеми источниками: `topic`, `grouped_news.title`, `source_title`, полный `body` с лимитами 8 000/32 000 символов. Имя издания и URL в промпт не передаются: ссылку добавляет публикация через `show_source_links`. System prompt собирается из `prompts/base_prompt.txt` и блоков `prompt_blocks` (стиль + персона + эмоции + лимит длины); тексты блоков загружаются seed-скриптом из `prompts/Style|Persona|Emotion`. `drafts.generation_meta` хранит коды/версии блоков, модель и `max_chars`, без legacy-полей. В manual-режиме за цикл обрабатывается до `generate_batch_size` групп (по умолчанию 5), в auto — одна; группы выбираются FIFO. При `USE_STUBS=1` работает `MockLLMClient`, при `USE_STUBS=0` — DeepSeek. Публикация — отдельная ARQ-задача с кэшем `image_cache` (URL → `tg_file_id`).
+Генератор получает тему, заголовок события и все источники; тексты ограничиваются 8 000 UTF-16 units на источник и 32 000 суммарно. Имя издания и URL в prompt не передаются. System prompt собирается из base prompt, выбранных `prompt_blocks` и лимита поста; `drafts.generation_meta` хранит коды/версии блоков, модель и `max_chars`. В manual-режиме обрабатывается до `generate_batch_size` групп за цикл, в auto — одна. Публикация выполняется отдельной ARQ-задачей, повторная загрузка изображений использует `image_cache` (URL → Telegram `file_id`).
 
 ### Пользовательские сценарии
 
@@ -240,7 +253,7 @@ Named volumes не удаляются этой командой, поэтому 
 - `python -m scripts.dump_fixture` делает реальный запрос к Lenta.ru и записывает ответ в `tests/fixtures/lenta.json`.
 - `python -m scripts.smoke_db` записывает тестовые строки в БД.
 - Для DB-команд и миграций также требуется корректный `.env`, поскольку они импортируют `config.settings`.
-- `parsers/legacy_LentaRu.py` — исходный legacy-парсер, `parsers/fallback_lenta_legacy.py` — fallback; в работе используется `parsers/lenta.py`.
+- `parsers/legacy_LentaRu.py` — не подключённый legacy-парсер; production-реестр `parsers/registry.py` использует `parsers/lenta.py` и `parsers/rbc.py`.
 - `news_items.body` — полный текст новости, `news_items.snippet` — короткий лид до 1000 символов.
 
 ## Тесты
@@ -255,13 +268,13 @@ alembic upgrade head
 python -m pytest tests -q
 ```
 
-Для тестов нужны `pytest` и `pytest-asyncio` (в `requirements.txt` их нет):
+Для тестов нужны dev-зависимости из `requirements-dev.txt`:
 
 ```powershell
-python -m pip install pytest pytest-asyncio
+python -m pip install -r requirements-dev.txt
 ```
 
-Тесты не ходят в реальный Telegram/Lenta/DeepSeek: сеть и бот замоканы (`AsyncMock`). Последний полный прогон — **261 passed**.
+Тесты не ходят в реальный Telegram/Lenta/РБК/DeepSeek: сетевые вызовы и бот замоканы. Запускайте актуальный набор командой `python -m pytest tests -q`; фиксированное число тестов здесь не указывается.
 
 Дополнительные проверки:
 
@@ -391,11 +404,12 @@ Get-CimInstance Win32_Process |
 
 - Telegram-пресет и интеграция источника `news_tbd`.
 - Circuit breaker и расширенная обработка инцидентов DeepSeek.
-- Production-hardening: CI/CD, контейнеризация бота и воркера, метрики/трейсинг, нагрузочные тесты.
+- VPS-перенос, CI/CD, метрики/трейсинг и нагрузочные тесты; текущий Docker Compose stack запускается на ПК.
 
 ## Ограничения текущего состояния
 
-- `USE_STUBS=1` по умолчанию: `DevSplit` (одна новость = одна `grouped_news`) и `MockLLMClient`; для реальной группировки и автогенерации нужны `USE_STUBS=0` и `DEEPSEEK_API_KEY`. Ручная стилизация `/new_post` всегда использует DeepSeek и не зависит от `USE_STUBS`.
-- Источник новостей пока один — Lenta. Топик `forces` скрыт из picker'а: в Lenta `bloc` 1–9 нет подходящей рубрики.
-- В тестах внешние вызовы замоканы; живые проверки Telegram и DeepSeek выполняются вручную.
-- Бот и воркер запускаются локально; в Docker подняты только MySQL и Redis.
+- Production Worker использует реальные DeepSeek API для группировки и генерации; нужны `DEEPSEEK_GROUPER_API_KEY` и `DEEPSEEK_GENERATOR_API_KEY` либо общий legacy `DEEPSEEK_API_KEY`. `MockLLMClient` используется в тестах, переключателя `USE_STUBS` в runtime нет.
+- Подключены источники Lenta.ru и РБК. Telegram-пресет и источник `news_tbd` не реализованы. Для темы `forces` нет активного маппинга источников.
+- Просроченные необработанные группы удаляются без архива; `event_history` хранит якоря событий 14 дней.
+- Тесты мокают внешние вызовы; живые проверки Telegram и DeepSeek выполняются отдельно.
+- `docker-compose.yml` — dev-инфраструктура (MySQL/Redis); `docker-compose.prod.yml` контейнеризует также bot/worker. На текущем этапе production stack запускается на ПК, VPS-перенос отложен.

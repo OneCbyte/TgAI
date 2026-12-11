@@ -4,6 +4,7 @@ import logging
 import aiohttp
 
 from config import settings
+from llm.usage import record_usage
 
 
 logger = logging.getLogger(__name__)
@@ -12,7 +13,16 @@ RETRY_BACKOFF_SEC = (1, 3, 5)
 
 
 class DeepSeekError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
 
 
 class DeepSeekBalanceError(DeepSeekError):
@@ -26,12 +36,27 @@ class DeepSeekClient:
         base_url: str | None = None,
         model: str | None = None,
         timeout: float = 60,
+        key_name: str = "DEEPSEEK_GENERATOR_API_KEY",
     ) -> None:
         self.api_key = (
-            settings.deepseek_api_key if api_key is None else api_key
+            (
+                settings.deepseek_generator_api_key
+                or settings.deepseek_api_key
+            )
+            if api_key is None
+            else api_key
         )
-        self.base_url = (base_url or settings.deepseek_base_url).rstrip("/")
-        self.model = model or settings.deepseek_model
+        self.base_url = (
+            base_url
+            or settings.deepseek_generator_base_url
+            or settings.deepseek_base_url
+        ).rstrip("/")
+        self.model = (
+            model
+            or settings.deepseek_generator_model
+            or settings.deepseek_model
+        )
+        self.key_name = key_name
         self.timeout = timeout
 
     async def chat(
@@ -39,10 +64,10 @@ class DeepSeekClient:
         messages: list[dict],
         *,
         json_mode: bool = False,
-        timeout: float = 30,
+        timeout: float | None = None,
     ) -> str:
         if not self.api_key:
-            raise DeepSeekError("DEEPSEEK_API_KEY не задан")
+            raise DeepSeekError(f"{self.key_name} не задан")
 
         payload = {
             "model": self.model,
@@ -57,6 +82,7 @@ class DeepSeekClient:
         for attempt in range(MAX_ATTEMPTS):
             try:
                 data = await self._request(payload, timeout or self.timeout)
+                await record_usage(self.model, data.get("usage"))
                 choices = data.get("choices") or []
                 if not choices:
                     raise DeepSeekError("DeepSeek response has no choices")
@@ -72,9 +98,11 @@ class DeepSeekClient:
                     break
                 status = getattr(exc, "status", None)
                 if status == 429:
-                    delay = getattr(exc, "retry_after", None) or RETRY_BACKOFF_SEC[
-                        attempt
-                    ]
+                    delay = min(
+                        getattr(exc, "retry_after", None)
+                        or RETRY_BACKOFF_SEC[attempt],
+                        60,
+                    )
                 elif status is not None and status < 500:
                     break
                 else:
@@ -99,24 +127,94 @@ class DeepSeekClient:
         async with aiohttp.ClientSession(timeout=client_timeout) as session:
             async with session.post(url, json=payload, headers=headers) as response:
                 if response.status == 402:
-                    raise DeepSeekBalanceError("DeepSeek: недостаточно средств (402)")
+                    raise DeepSeekBalanceError(
+                        "DeepSeek: недостаточно средств (402)",
+                        status=402,
+                    )
                 if response.status == 429:
-                    error = DeepSeekError("DeepSeek rate limit (429)")
-                    error.status = 429  # type: ignore[attr-defined]
                     retry_after = response.headers.get("Retry-After")
-                    if retry_after and retry_after.isdigit():
-                        error.retry_after = int(retry_after)  # type: ignore[attr-defined]
-                    raise error
+                    raise DeepSeekError(
+                        "DeepSeek rate limit (429)",
+                        status=429,
+                        retry_after=(
+                            int(retry_after)
+                            if retry_after and retry_after.isdigit()
+                            else None
+                        ),
+                    )
                 if response.status >= 500:
-                    error = DeepSeekError(f"DeepSeek server error ({response.status})")
-                    error.status = response.status  # type: ignore[attr-defined]
-                    raise error
+                    raise DeepSeekError(
+                        f"DeepSeek server error ({response.status})",
+                        status=response.status,
+                    )
                 if response.status >= 400:
                     body = await response.text()
                     raise DeepSeekError(
-                        f"DeepSeek HTTP {response.status}: {body[:500]}"
+                        f"DeepSeek HTTP {response.status}: {body[:500]}",
+                        status=response.status,
                     )
                 return await response.json()
 
 
-__all__ = ["DeepSeekClient", "DeepSeekError", "DeepSeekBalanceError"]
+def build_grouper_client() -> DeepSeekClient:
+    return DeepSeekClient(
+        api_key=(
+            settings.deepseek_grouper_api_key
+            or settings.deepseek_api_key
+        ),
+        base_url=(
+            settings.deepseek_grouper_base_url
+            or settings.deepseek_base_url
+        ),
+        model=(
+            settings.deepseek_grouper_model
+            or settings.deepseek_model
+        ),
+        key_name="DEEPSEEK_GROUPER_API_KEY",
+    )
+
+
+def build_generator_client() -> DeepSeekClient:
+    return DeepSeekClient(
+        api_key=(
+            settings.deepseek_generator_api_key
+            or settings.deepseek_api_key
+        ),
+        base_url=(
+            settings.deepseek_generator_base_url
+            or settings.deepseek_base_url
+        ),
+        model=(
+            settings.deepseek_generator_model
+            or settings.deepseek_model
+        ),
+        key_name="DEEPSEEK_GENERATOR_API_KEY",
+    )
+
+
+def build_router_client() -> DeepSeekClient:
+    return DeepSeekClient(
+        api_key=(
+            settings.deepseek_router_api_key
+            or settings.deepseek_api_key
+        ),
+        base_url=(
+            settings.deepseek_router_base_url
+            or settings.deepseek_base_url
+        ),
+        model=(
+            settings.deepseek_router_model
+            or settings.deepseek_model
+        ),
+        key_name="DEEPSEEK_ROUTER_API_KEY",
+    )
+
+
+__all__ = [
+    "DeepSeekClient",
+    "DeepSeekError",
+    "DeepSeekBalanceError",
+    "build_grouper_client",
+    "build_generator_client",
+    "build_router_client",
+]

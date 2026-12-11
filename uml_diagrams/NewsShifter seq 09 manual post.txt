@@ -1,0 +1,52 @@
+@startuml
+title NewsShifter — ручной пост /new_post
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 235
+
+actor "Владелец / админ" as U
+participant "TG-бот" as B
+participant "Telegram" as TG
+database "MySQL" as DB
+
+U -> B : /new_post
+B -> DB : UPSERT clients; resolve_active_channel;\nrequire_role(owner или admin);\nпроверить channel.status='active'
+alt нет канала / нет доступа / канал не active
+  B --> U : ошибка
+else доступ есть
+  B -> B : FSM NewPostStates.collecting_content
+  B --> U : "Пришлите текст и/или фото,\nзатем нажмите Готово"
+  loop пока пользователь присылает контент
+    U -> B : текст / фото / фото с подписью
+    B -> B : накопить text_parts и image_file_ids
+    B --> U : счётчики фрагментов и фото
+  end
+  U -> B : "Готово"
+  B -> DB : перепроверить доступ и active
+  B -> DB : create_draft(channel_id,\ngrouped_news_id=NULL,\ntext, image_file_ids,\nsource='manual', status='pending')
+  note right
+    Лимит pending проверяется под блокировкой.
+    consumption_journal не создаётся (grouped_news_id=NULL),
+    source_links не заполняется.
+  end note
+  alt DraftLimitExceeded
+    B --> U : "Достигнут лимит ожидающих черновиков"
+  else черновик создан
+    B -> DB : get_draft_context + list_members
+    loop участники с notify_approvals=1 и не blocked
+      B -> TG : sendMessage / sendPhoto\n"Канал: ..." + текст + кнопки
+      TG --> B : message_id
+      B -> DB : draft_previews(draft_id, client_id,\nchat_id, message_id)
+    end
+    B --> U : превью с Approve / Reject / Edit
+  end
+end
+
+note over B, DB
+  /new_post создаёт draft.source='manual'.
+  Ссылки на источники не добавляются.
+  Стилизация такого черновика — seq 09b.
+  Approve / Reject / Edit — seq 10.
+end note
+
+@enduml

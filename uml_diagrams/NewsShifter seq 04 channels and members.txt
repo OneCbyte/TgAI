@@ -1,0 +1,56 @@
+@startuml
+title NewsShifter — каналы и участники
+autonumber
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 230
+
+actor "Пользователь" as U
+actor "Владелец" as O
+participant "Telegram" as TG
+participant "TG-бот" as B
+database "MySQL" as DB
+
+== /list и текущий канал ==
+U -> B : /list
+B -> DB : UPSERT clients;\nlist_client_channels(client_id);\nresolve_active_channel(client_id)
+alt каналов нет
+  B --> U : "Нет подключённых каналов"
+else есть каналы
+  B --> U : список + кнопки каналов
+  U -> B : нажать канал
+  B -> DB : get_membership(client_id, channel_id)
+  alt доступа нет
+    B --> U : "Канал не найден или нет доступа"
+  else доступ есть
+    B -> DB : set_active_channel(client_id, channel_id)
+    B -> TG : getChat(tg_channel_id)
+    B -> DB : update_channel_identity(title, username,\nrights_checked_at)
+    B --> U : карточка канала (роль, статус, посты)
+  end
+end
+note right : Текущий канал хранится в client_preferences.\nЕсли он удалён/недоступен, бот выберет первый\nдоступный канал из channel_members.
+
+== /members ==
+O -> B : /members
+B -> DB : resolve_active_channel; require_role(owner)
+alt не owner
+  B --> O : "Список участников доступен только владельцу"
+else owner
+  B -> DB : list_members(channel_id);\ncount_pending_invite_uses()
+  B --> O : владелец, админы,\nожидающие использования инвайтов
+end
+
+== /kick ==
+O -> B : /kick @username или /kick N
+B -> DB : require_role(owner); list_members()
+alt выбран owner
+  B --> O : "Владельца удалить нельзя"
+else выбран сам себя
+  B --> O : "Нельзя удалить самого себя"
+else найден админ
+  B -> DB : remove_member(channel_id, client_id)
+  B --> O : "Участник удалён"
+end
+note right : /kick меняет только channel_members.\nДоступ к боту у пользователя остаётся.
+
+@enduml

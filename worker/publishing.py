@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import Counter
 
 from aiogram.exceptions import (
     TelegramBadRequest,
@@ -11,17 +12,34 @@ from aiogram.exceptions import (
 
 from aiogram.types import InputMediaPhoto, LinkPreviewOptions
 
+from bot.previews import fanout_draft_preview
 from bot.render import render_post_html, utf16_len
 from db import models as m
 from db import repos
 from db.session import utcnow
+from text.links import contains_bare_url
 
 
 logger = logging.getLogger(__name__)
 
 MAX_SEND_RETRIES = 3
 RETRY_BACKOFF_SEC = (30, 120, 600)
+MAX_CAPTION_CHARS = 1024
+MAX_TEXT_CHARS = 4096
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
+PUBLICATION_METRICS: Counter[str] = Counter()
+
+
+def _is_image_url_fetch_error(exc: Exception) -> bool:
+    return (
+        isinstance(exc, TelegramBadRequest)
+        and "failed to get http url content" in str(exc).lower()
+    )
+
+
+def _record_image_url_fetch_failure() -> int:
+    PUBLICATION_METRICS["image_url_fetch_failed"] += 1
+    return PUBLICATION_METRICS["image_url_fetch_failed"]
 
 
 async def _send_with_retry(send):
@@ -98,9 +116,15 @@ async def _send_post(
             session,
             [url for url in images if isinstance(url, str) and url.startswith("http")],
         )
+        # End the read transaction before Telegram network calls.
+        await session.commit()
         images = [cached.get(url, url) for url in images]
 
-    caption = html_text if utf16_len(html_text) <= 1024 else None
+    caption = (
+        html_text
+        if utf16_len(html_text) <= MAX_CAPTION_CHARS
+        else None
+    )
     first_message = None
     try:
         if caption is None and html_text:
@@ -150,11 +174,21 @@ async def _send_post(
     except (TelegramForbiddenError, TelegramBadRequest) as exc:
         if _access_channel_status(exc) is not None or not draft.text.strip():
             raise
-        logger.warning(
-            "Не удалось отправить изображения публикации draft=%s; отправляю текст",
-            draft.id,
-            exc_info=True,
-        )
+        if _is_image_url_fetch_error(exc):
+            failures = _record_image_url_fetch_failure()
+            logger.warning(
+                "Не удалось отправить изображения публикации draft=%s: "
+                "Telegram не смог получить изображение по URL; "
+                "image_url_fetch_failures_total=%s; отправляю текст",
+                draft.id,
+                failures,
+            )
+        else:
+            logger.warning(
+                "Не удалось отправить изображения публикации draft=%s; отправляю текст",
+                draft.id,
+                exc_info=True,
+            )
     except Exception:
         if not draft.text.strip():
             raise
@@ -219,6 +253,53 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             logger.info("канал %s неактивен", channel.id)
             return
 
+        generation_meta = (
+            dict(draft.generation_meta)
+            if isinstance(draft.generation_meta, dict)
+            else {}
+        )
+        if (
+            generation_meta.get("auto_approved")
+            and contains_bare_url(draft.text)
+        ):
+            generation_meta["auto_approved"] = False
+            reset = await repos.reset_draft_for_review(
+                session,
+                draft_id,
+                generation_meta=generation_meta,
+            )
+            await session.commit()
+            if not reset:
+                logger.info(
+                    "черновик %s уже обработан, авто-публикация с ссылкой отменена",
+                    draft_id,
+                )
+                return
+            logger.warning(
+                "авто-публикация draft=%s остановлена: в тексте голая ссылка; "
+                "черновик переведён в ручное согласование",
+                draft_id,
+            )
+            channel_title = (
+                channel.title or channel.username or str(channel.id)
+            )
+            try:
+                await fanout_draft_preview(
+                    ctx["bot"],
+                    session,
+                    draft_id,
+                    draft.text,
+                    draft.version,
+                    channel_title,
+                )
+                await session.commit()
+            except Exception:
+                logger.exception(
+                    "не удалось отправить превью ручного согласования draft=%s",
+                    draft_id,
+                )
+            return
+
         publication = await repos.get_publication_by_draft(session, draft_id)
         if publication is not None and publication.status == "sent":
             return
@@ -237,14 +318,18 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
         if has_image:
             html_text = render_post_html(
                 draft.text,
-                limit=1024,
+                limit=MAX_TEXT_CHARS,
                 source_links=draft.source_links,
             )
-            mode = "photo" if utf16_len(html_text) <= 1024 else "text"
+            mode = (
+                "photo"
+                if utf16_len(html_text) <= MAX_CAPTION_CHARS
+                else "text"
+            )
         else:
             html_text = render_post_html(
                 draft.text,
-                limit=4096,
+                limit=MAX_TEXT_CHARS,
                 source_links=draft.source_links,
             )
             mode = "text"
@@ -264,19 +349,20 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             await repos.mark_publication_failed(session, publication_id, str(exc))
             channel.status = channel_status
             await repos.set_job_status(session, channel.id, status="paused")
-            session.add(
-                m.NotificationLog(
-                    client_id=owner_client_id,
-                    channel_id=channel.id,
-                    kind=(
-                        "channel_deleted"
-                        if channel_status == "deleted"
-                        else "rights_lost"
-                    ),
-                    payload={"draft_id": draft_id, "error": str(exc)[:512]},
-                    created_at=utcnow(),
+            if owner_client_id is not None:
+                session.add(
+                    m.NotificationLog(
+                        client_id=owner_client_id,
+                        channel_id=channel.id,
+                        kind=(
+                            "channel_deleted"
+                            if channel_status == "deleted"
+                            else "rights_lost"
+                        ),
+                        payload={"draft_id": draft_id, "error": str(exc)[:512]},
+                        created_at=utcnow(),
+                    )
                 )
-            )
             await session.commit()
             if owner_chat_id:
                 await _notify_chat(
@@ -309,15 +395,16 @@ async def publish_draft(ctx: dict, draft_id: int) -> None:
             author_client_id=draft.created_by_client_id,
             include_author=draft.source == "manual",
         )
-        session.add(
-            m.NotificationLog(
-                client_id=owner_client_id,
-                channel_id=channel.id,
-                kind="published",
-                payload={"draft_id": draft_id, "message_id": message.message_id},
-                created_at=utcnow(),
+        if owner_client_id is not None:
+            session.add(
+                m.NotificationLog(
+                    client_id=owner_client_id,
+                    channel_id=channel.id,
+                    kind="published",
+                    payload={"draft_id": draft_id, "message_id": message.message_id},
+                    created_at=utcnow(),
+                )
             )
-        )
         await session.commit()
 
         channel_label = channel.title or channel.username or f"ID {channel.id}"

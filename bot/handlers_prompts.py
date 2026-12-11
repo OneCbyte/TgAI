@@ -4,11 +4,13 @@ from aiogram import F, Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
+from bot import menu as menu_ui
 from bot.content_common import active_owner_channel, channel_label
 from bot.deps import session_factory
 from bot.keyboards import menu_back_keyboard, prompt_blocks_keyboard
 from bot.render import utf16_len
 from bot.states import ContentStates
+from bot.ui import safe_edit_text
 from db import repos
 from gen.generate import resolve_max_chars
 
@@ -20,14 +22,32 @@ TITLE_MAX = 64
 PERSONA_TITLE_MAX = 32
 PREVIEW_LIMIT = 3800
 KIND_LABELS = {
-    "style": "оформление",
+    "style": "структура",
     "persona": "стиль речи",
     "emotion": "эмоциональный тон",
 }
 KIND_HEADERS = {
-    "style": ("🎨", "Оформление"),
+    "style": ("🎨", "Структура"),
     "persona": ("🗣", "Стиль речи"),
     "emotion": ("🎭", "Эмоциональный тон"),
+}
+CUSTOM_PROMPT_HINTS = {
+    "style": (
+        "Опишите структуру поста: сколько абзацев, что должно быть "
+        "в первом, нужна ли авторская реакция в конце, допустимы ли "
+        "списки и эмодзи. Опирайтесь на факты источников и не "
+        "добавляйте служебные заголовки."
+    ),
+    "persona": (
+        "Опишите, кто говорит: роль, лексику, обращение к читателю, "
+        "чего избегать. Персона меняет манеру речи, но не факты "
+        "и не выводы."
+    ),
+    "emotion": (
+        "Опишите эмоциональный тон: интенсивность, допустимые эмоции, "
+        "слова и знаки, которые нужно избегать. Эмоция окрашивает "
+        "текст, но не меняет факты."
+    ),
 }
 
 
@@ -40,9 +60,7 @@ def _escape(value: str | None) -> str:
 
 
 def _block_back_callback(kind: str | None) -> str:
-    if kind in KIND_LABELS:
-        return f"menu:settings:{kind}"
-    return "menu:settings"
+    return menu_ui.MENU_CONTENT_STYLE
 
 
 async def _menu(user, chat_id, kind: str):
@@ -70,7 +88,12 @@ async def _menu(user, chat_id, kind: str):
     )
     if selected is not None and not selected.is_system:
         text += f"\n\n<blockquote>{_escape(selected.body)}</blockquote>"
-    return text, prompt_blocks_keyboard(kind, blocks, selected)
+    return text, prompt_blocks_keyboard(
+        kind,
+        blocks,
+        selected,
+        back_callback=menu_ui.MENU_CONTENT_STYLE,
+    )
 
 
 async def _refresh(callback: types.CallbackQuery, kind: str) -> None:
@@ -79,7 +102,7 @@ async def _refresh(callback: types.CallbackQuery, kind: str) -> None:
         callback.message.chat.id,
         kind,
     )
-    await callback.message.edit_text(
+    await safe_edit_text(callback.message, 
         text,
         reply_markup=keyboard,
         parse_mode="HTML",
@@ -110,8 +133,8 @@ async def _callback_channel(callback: types.CallbackQuery):
         return channel
 
 
-@router.message(Command("style"))
-async def cmd_style(message: types.Message, state: FSMContext) -> None:
+@router.message(Command("structure", "style"))
+async def cmd_structure(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     await _send_menu(message, "style")
 
@@ -243,10 +266,18 @@ async def receive_block_title(
         return
     await state.update_data(block_title=title)
     await state.set_state(ContentStates.waiting_block_body)
+    hint = CUSTOM_PROMPT_HINTS.get(kind)
+    text = ""
+    if hint is not None:
+        text += f"<blockquote>{hint}</blockquote>\n\n"
+    text += (
+        "Напишите ваш промпт "
+        f"(до {PROMPT_MAX} символов):"
+    )
     await message.answer(
-        "Теперь пришли текст промпта "
-        f"(до {PROMPT_MAX} символов):",
+        text,
         reply_markup=menu_back_keyboard(_block_back_callback(kind)),
+        parse_mode="HTML",
     )
 
 
@@ -268,7 +299,10 @@ async def receive_block_body(
     title = data.get("block_title")
     if kind not in KIND_LABELS or not title:
         await state.clear()
-        await message.answer("Сценарий устарел. Запусти /style, /persona или /emotions заново.")
+        await message.answer(
+            "Сценарий устарел. Запусти /structure, /persona "
+            "или /emotions заново."
+        )
         return
 
     async with session_factory() as session:
@@ -287,7 +321,8 @@ async def receive_block_body(
             await session.rollback()
             await state.clear()
             await message.answer(
-                "Активный канал изменился. Запусти /style, /persona или /emotions заново."
+                "Активный канал изменился. Запусти /structure, /persona "
+                "или /emotions заново."
             )
             return
         client_id = await repos.upsert_client(
@@ -324,7 +359,7 @@ def _preview_sections(selection: dict) -> list[tuple[str, str, str, str]]:
     style_block = selection["style"]
     if style_block is not None and not style_block.is_system:
         sections.append(
-            ("🎨", "Оформление", style_block.title, style_block.body)
+            ("🎨", "Структура", style_block.title, style_block.body)
         )
 
     persona_block = selection["persona"]
@@ -378,7 +413,7 @@ def _format_preview(
         return (
             header
             + "\n\n<blockquote>Свои промпты не заданы. Создайте свой "
-            "блок в /style, /persona или /emotions.</blockquote>"
+            "блок в /structure, /persona или /emotions.</blockquote>"
         )
 
     section_headers = [
@@ -493,7 +528,7 @@ async def show_system_prompt(
     )
     sections: list[tuple[str, str]] = []
     if style_block is not None:
-        sections.append(("Стиль и структура", style_block.body))
+        sections.append(("Структура и подача", style_block.body))
     if persona_block is not None:
         sections.append(("Образ автора", persona_block.body))
     if emotion_block is not None:
@@ -506,7 +541,7 @@ async def show_system_prompt(
     )
     await message.answer(
         text,
-        reply_markup=menu_back_keyboard("menu:settings"),
+        reply_markup=menu_back_keyboard(menu_ui.MENU_CONTENT_STYLE),
         parse_mode="HTML",
     )
 
