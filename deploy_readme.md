@@ -268,10 +268,10 @@ alembic upgrade head
 python -m pytest tests -q
 ```
 
-Для тестов нужны `pytest` и `pytest-asyncio` (в `requirements.txt` их нет):
+Для тестов нужны dev-зависимости из `requirements-dev.txt`:
 
 ```powershell
-python -m pip install pytest pytest-asyncio
+python -m pip install -r requirements-dev.txt
 ```
 
 Тесты не ходят в реальный Telegram/Lenta/РБК/DeepSeek: сетевые вызовы и бот замоканы. Запускайте актуальный набор командой `python -m pytest tests -q`; фиксированное число тестов здесь не указывается.

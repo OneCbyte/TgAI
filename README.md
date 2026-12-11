@@ -164,7 +164,7 @@ publications            — результат публикации
 - Docker Desktop с работающим Linux Engine — для MySQL и Redis.
 - MySQL 8.0, Redis 7.
 
-Зависимости приложения зафиксированы в `requirements.txt`: aiogram, SQLAlchemy async, Alembic, aiomysql, ARQ, Redis и pydantic-settings. Для тестов дополнительно нужны `pytest` и `pytest-asyncio` — сейчас они не перечислены в `requirements.txt`.
+Зависимости приложения зафиксированы в `requirements.txt`: aiogram, SQLAlchemy async, Alembic, aiomysql, ARQ, Redis и pydantic-settings. Для тестов используйте `requirements-dev.txt`: там `pytest`, `pytest-asyncio`, `pytest-timeout` и остальные dev-инструменты.
 
 ## Локальный запуск
 
@@ -318,7 +318,7 @@ python -m scripts.collect_once 1
 Установите тестовые зависимости (их нет в `requirements.txt`):
 
 ```powershell
-python -m pip install pytest pytest-asyncio
+python -m pip install -r requirements-dev.txt
 ```
 
 Тесты работают только с тестовой БД: `tests/conftest.py` завершает запуск с
@@ -328,7 +328,7 @@ python -m pip install pytest pytest-asyncio
 docker exec tgai-mysql mysql -uroot -proot -e "CREATE DATABASE IF NOT EXISTS tgai_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; GRANT ALL ON tgai_test.* TO 'tgai'@'%'; FLUSH PRIVILEGES;"
 $env:MYSQL_DSN="mysql+aiomysql://tgai:tgai@localhost:3306/tgai_test"
 alembic upgrade head
-python -m pytest tests -q
+python -m pytest tests -q --timeout=120
 ```
 
 Перед каждым тестом `tests/conftest.py` очищает прикладные таблицы (включая `channel_members`, `channel_invites`, `draft_previews`, `client_preferences`, `source_topic_rubrics`, `image_cache`) и заново применяет сиды `topics`/`sources`/маппинги. Сеть и Telegram мокаются (`AsyncMock`); реальные вызовы Lenta/DeepSeek не выполняются.
