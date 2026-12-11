@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import Counter
 
 from aiogram.exceptions import (
     TelegramBadRequest,
@@ -26,6 +27,19 @@ RETRY_BACKOFF_SEC = (30, 120, 600)
 MAX_CAPTION_CHARS = 1024
 MAX_TEXT_CHARS = 4096
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
+PUBLICATION_METRICS: Counter[str] = Counter()
+
+
+def _is_image_url_fetch_error(exc: Exception) -> bool:
+    return (
+        isinstance(exc, TelegramBadRequest)
+        and "failed to get http url content" in str(exc).lower()
+    )
+
+
+def _record_image_url_fetch_failure() -> int:
+    PUBLICATION_METRICS["image_url_fetch_failed"] += 1
+    return PUBLICATION_METRICS["image_url_fetch_failed"]
 
 
 async def _send_with_retry(send):
@@ -160,11 +174,21 @@ async def _send_post(
     except (TelegramForbiddenError, TelegramBadRequest) as exc:
         if _access_channel_status(exc) is not None or not draft.text.strip():
             raise
-        logger.warning(
-            "Не удалось отправить изображения публикации draft=%s; отправляю текст",
-            draft.id,
-            exc_info=True,
-        )
+        if _is_image_url_fetch_error(exc):
+            failures = _record_image_url_fetch_failure()
+            logger.warning(
+                "Не удалось отправить изображения публикации draft=%s: "
+                "Telegram не смог получить изображение по URL; "
+                "image_url_fetch_failures_total=%s; отправляю текст",
+                draft.id,
+                failures,
+            )
+        else:
+            logger.warning(
+                "Не удалось отправить изображения публикации draft=%s; отправляю текст",
+                draft.id,
+                exc_info=True,
+            )
     except Exception:
         if not draft.text.strip():
             raise
