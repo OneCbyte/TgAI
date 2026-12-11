@@ -210,7 +210,7 @@ async def test_news_upsert_updates_image_urls(session_factory):
 
 
 @pytest.mark.asyncio
-async def test_default_drafts_limit_is_50(session_factory, make_client):
+async def test_channel_settings_has_no_drafts_limit(session_factory, make_client):
     async with session_factory() as session:
         client_id = await make_client(session, tg_user_id=810105)
         channel_id = await repos.bind_channel(
@@ -219,7 +219,7 @@ async def test_default_drafts_limit_is_50(session_factory, make_client):
         await repos.save_settings(session, channel_id, mode="manual")
         await session.commit()
         settings = await repos.get_channel_settings(session, channel_id)
-    assert settings.drafts_limit == 50
+    assert not hasattr(settings, "drafts_limit")
     assert settings.sleep_enabled == 0
     assert settings.show_source_links == 0
     assert settings.generate_interval_sec == 900
@@ -581,23 +581,25 @@ async def test_detach_channel_soft_deletes_and_keeps_history(
 
 
 @pytest.mark.asyncio
-async def test_create_draft_limit(session_factory, make_channel, make_grouped_news):
+async def test_create_draft_has_no_pending_limit(session_factory, make_channel):
     async with session_factory() as session:
         channel = await make_channel(
-            session, tg_user_id=810102, tg_channel_id=-100810000102, drafts_limit=2
+            session,
+            tg_user_id=810102,
+            tg_channel_id=-100810000102,
         )
-        c1 = await make_grouped_news(session)
-        c2 = await make_grouped_news(session)
-        c3 = await make_grouped_news(session)
         await session.commit()
 
-        await repos.create_draft(session, channel.id, c1.id, "first")
-        await repos.create_draft(session, channel.id, c2.id, "second")
+        for index in range(55):
+            await repos.create_draft(
+                session,
+                channel.id,
+                None,
+                f"draft {index}",
+            )
         await session.commit()
 
-        assert await repos.count_pending_drafts(session, channel.id) == 2
-        with pytest.raises(repos.DraftLimitExceeded):
-            await repos.create_draft(session, channel.id, c3.id, "third")
+        assert await repos.count_pending_drafts(session, channel.id) == 55
 
 
 @pytest.mark.asyncio

@@ -67,8 +67,8 @@ publications            — результат публикации
 ### Публикация
 
 - `worker/publishing.py`: отправка одобренных постов, ретраи 429/5xx с backoff, кэш `image_cache` (URL → `tg_file_id`), восстановление зависших `sending` (`recover_stale_publications`, порог 15 минут). `notification_log` пишет `published`, `rights_lost`, `channel_deleted`, `reactivated`, `publish_stale`.
-- Лимит ожидающих черновиков общий для всего канала (по умолчанию 50): черновики всех авторов и администраторов учитываются в одном `channel_settings.drafts_limit`.
-- Черновики очищаются автоматически: `published` — через час после публикации, остальные — через 3 часа от создания. Если pending больше `drafts_limit`, самые старые pending удаляются до лимита. Вместе с черновиком удаляются его `publications` со статусом не `sending`; Telegram-превью удаляются перед этим.
+- Пользовательского лимита ожидающих черновиков нет: очередь на согласовании не блокирует генерацию и не удаляется по счётчику. Если pending канала превышает 200, оператор получает предупреждение с cooldown 6 часов.
+- Черновики очищаются автоматически: `published` — через час после публикации, остальные — через 7 дней от создания. Вместе с черновиком удаляются его `publications` со статусом не `sending`; Telegram-превью удаляются перед этим.
 - `worker/main.py`: ARQ-воркер. Collector запускается каждые 30 секунд, генератор — со сдвигом на 15 секунд относительно collector, TTL-очистка — раз в час, очистка черновиков — каждые 15 минут, восстановление зависших публикаций — раз в 5 минут. `cleanup_ttl` также удаляет `notification_log` старше 5 дней и `image_cache` старше 7 дней. Интервал генерации — от 2 минут до 24 часов; интервал сбора задаётся на источнике (`sources.poll_interval_sec`). На канал действует Redis-lock генерации, на источник — `lock:source`; тихие часы и время следующей генерации считаются по `channels.timezone` с fallback на `clients.timezone`. В manual-режиме генератор создаёт до `generate_batch_size` черновиков за цикл (по умолчанию 5), в auto — всегда один. Worker также исполняет задачи публикации и приоритетной генерации `generate_now` (кнопка «⚡ Сгенерировать сейчас» в главном меню).
 
 ### Новости и топики
@@ -107,11 +107,11 @@ publications            — результат публикации
 - `event_history` — append-only история событий на 14 дней; пишется при создании группы, не имеет FK на `grouped_news` и переживает её удаление.
 - `custom_topics` — кастомные темы канала (лимит 10); `grouped_news_topics` — broad-метки события, унаследованные от сайтов-источников.
 - `publications.draft_id` nullable; `sent`/`failed` publications удаляются вместе с черновиком, `sending` защищает незавершённую публикацию.
-- Черновики: TTL 3 часа, published — 1 час, pending ограничены `drafts_limit`.
+- Черновики: pending/rejected — 7 дней, published — 1 час; пользовательского `drafts_limit` нет.
 - `notification_log` удаляется через 5 дней, `image_cache` — через 7 дней.
 - `channel_settings` содержит `sleep_enabled`, `show_source_links`, `generate_interval_sec` (120–86400 секунд), `generate_batch_size` и выбранные `style_block_id`/`persona_block_id`/`emotion_block_id`.
 - `prompt_blocks` хранит системные и кастомные блоки промпта; `drafts.source_links` — JSON-снимок ссылок, `drafts.generation_meta` — коды/версии блоков, модель, `max_chars` и `original_text` ручной стилизации.
-- Текущая голова Alembic: `d2e3f4a5b6c7`.
+- Текущая голова Alembic: `e4f5a6b7c8d9`.
 - `alembic/env.py`: асинхронное подключение Alembic к MySQL через DSN из `config.settings`.
 
 ### Надёжность и сервисные события

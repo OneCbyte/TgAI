@@ -343,11 +343,6 @@ class ChannelSetting(TimestampMixin, Base):
         ForeignKey("prompt_blocks.id", ondelete="SET NULL"),
         nullable=True,
     )
-    drafts_limit: Mapped[int] = mapped_column(
-        SMALLINT_UNSIGNED_AS_TINYINT,
-        default=50,
-        nullable=False,
-    )
     notify_publications: Mapped[int] = mapped_column(
         SMALLINT_AS_TINYINT,
         default=1,

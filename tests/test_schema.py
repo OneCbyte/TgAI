@@ -150,6 +150,18 @@ async def test_expected_tables_exist(engine):
 
 
 @pytest.mark.asyncio
+async def test_channel_settings_has_no_drafts_limit_column(engine):
+    async with engine.connect() as conn:
+        columns = await conn.run_sync(
+            lambda c: [
+                column["name"]
+                for column in inspect(c).get_columns("channel_settings")
+            ]
+        )
+    assert "drafts_limit" not in columns
+
+
+@pytest.mark.asyncio
 async def test_key_unique_constraints(engine):
     async with engine.connect() as conn:
         def collect(conn):

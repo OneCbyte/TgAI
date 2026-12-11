@@ -33,12 +33,8 @@ loop каждый канал
     else тихие часы в channels.timezone\n(fallback clients.timezone) и это не force
       W -> DB : reschedule(next_run_at += generate_interval)
       W -> W : пропуск
-    else mode='manual' и pending >= drafts_limit
-      W -> DB : reschedule()
-      W -> W : пропуск
     else можно генерировать
-      W -> DB : count_pending_drafts()
-      W -> W : batch = 1 для auto,\nдо generate_batch_size для manual,\nне больше свободного места drafts_limit
+      W -> W : batch = 1 для auto,\nдо generate_batch_size для manual;\nлимита pending-очереди нет
       W -> DB : pick_fresh_grouped_news_batch(channel_id, batch)
       note right
         Только fresh, expires_at > now,

@@ -76,8 +76,8 @@ async def test_tick_generator_isolates_channel_failure(session_factory, monkeypa
         "get_channels_due_for_generation",
         AsyncMock(
             return_value=[
-                {"channel_id": 1, "generate_interval_sec": 900, "drafts_limit": 10, "mode": "manual"},
-                {"channel_id": 2, "generate_interval_sec": 900, "drafts_limit": 10, "mode": "manual"},
+                {"channel_id": 1, "generate_interval_sec": 900, "mode": "manual"},
+                {"channel_id": 2, "generate_interval_sec": 900, "mode": "manual"},
             ]
         ),
     )

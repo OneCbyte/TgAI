@@ -142,7 +142,6 @@ async def generate_for_channel(ctx: dict, info: dict) -> int | None:
 async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
     channel_id = info["channel_id"]
     interval_sec = info["generate_interval_sec"]
-    drafts_limit = info["drafts_limit"]
     mode = info["mode"]
     batch_size = int(info.get("generate_batch_size") or 1)
     if mode != "manual":
@@ -168,15 +167,6 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
             await _reschedule(session, channel_id, interval_sec)
             await session.commit()
             return 0
-
-        if mode == "manual":
-            pending = await repos.count_pending_drafts(session, channel_id)
-            if pending >= drafts_limit:
-                logger.info("очередь черновиков полна channel=%s", channel_id)
-                await _reschedule(session, channel_id, interval_sec)
-                await session.commit()
-                return 0
-            batch_size = min(batch_size, drafts_limit - pending)
 
         visible_source_ids = await repos.get_visible_source_ids(
             session,
@@ -327,24 +317,20 @@ async def _generate_for_channel_locked(ctx: dict, info: dict) -> int:
         if auto_approved:
             generation_meta["auto_approved"] = True
 
-        try:
-            async with session_factory() as session:
-                draft_id = await repos.create_draft(
-                    session,
-                    channel_id,
-                    group.id,
-                    text,
-                    image_urls=image_urls,
-                    source_links=source_links,
-                    generation_meta=generation_meta,
-                    consumption_kind="auto" if auto_approved else "draft",
-                )
-                if auto_approved:
-                    await repos.set_draft_status(session, draft_id, "approved")
-                await session.commit()
-        except repos.DraftLimitExceeded:
-            logger.info("очередь черновиков полна channel=%s", channel_id)
-            break
+        async with session_factory() as session:
+            draft_id = await repos.create_draft(
+                session,
+                channel_id,
+                group.id,
+                text,
+                image_urls=image_urls,
+                source_links=source_links,
+                generation_meta=generation_meta,
+                consumption_kind="auto" if auto_approved else "draft",
+            )
+            if auto_approved:
+                await repos.set_draft_status(session, draft_id, "approved")
+            await session.commit()
 
         created.append((draft_id, text, needs_manual_review))
         logger.info(
@@ -427,7 +413,6 @@ async def generate_now(
             session,
             channel_id,
         )
-        pending = await repos.count_pending_drafts(session, channel_id)
 
     if info is None:
         if chat_id is not None:
@@ -444,15 +429,6 @@ async def generate_now(
                 ctx["bot"],
                 chat_id,
                 "Нет свежих новостей для генерации.",
-            )
-        return
-
-    if pending >= info["drafts_limit"]:
-        if chat_id is not None:
-            await notify_chat(
-                ctx["bot"],
-                chat_id,
-                "Очередь черновиков заполнена.",
             )
         return
 

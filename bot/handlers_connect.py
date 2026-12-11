@@ -1302,7 +1302,6 @@ async def cmd_status(message: types.Message) -> None:
         else:
             channel_settings = await repos.get_channel_settings(session, channel.id)
             pending = await repos.count_pending_drafts(session, channel.id)
-            drafts_limit = channel_settings.drafts_limit if channel_settings else 50
             prompt_selection = await repos.get_channel_prompt_selection(
                 session,
                 channel.id,
@@ -1329,7 +1328,6 @@ async def cmd_status(message: types.Message) -> None:
                 "settings": channel_settings,
                 "prompt_selection": prompt_selection,
                 "pending": pending,
-                "drafts_limit": drafts_limit,
                 "event_queue": event_queue,
                 "sleep_enabled": bool(
                     channel_settings.sleep_enabled if channel_settings else 0

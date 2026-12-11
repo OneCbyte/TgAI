@@ -39,10 +39,8 @@ loop каждая grouped_news из batch
     end
     W -> DB : create_draft(pending,\ngrouped_news_id, text, image_urls,\nsource_links, generation_meta)
     note right
-      create_draft блокирует settings/drafts_limit,
-      проверяет pending < drafts_limit,
+      create_draft не проверяет лимит pending,
       пишет consumption_journal(kind='auto'|'draft').
-      DraftLimitExceeded → прервать batch.
     end note
     alt mode='auto' и нет голой ссылки
       W -> DB : draft.status='approved', auto_approved=true
@@ -91,7 +89,7 @@ end
 note over W, DB
   /generate_now (кнопка "Сгенерировать сейчас")
   ставит force=1: пропускает sleep и тихие часы,
-  но всё равно проверяет waiting, pending и drafts_limit.
+  но всё равно проверяет waiting.
   При force=true канал всё равно должен быть active.
 end note
 

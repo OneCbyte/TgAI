@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select, update
 
+import worker.drafts_cleanup as cleanup_module
 from db import models as m
 from db import repos
 from db.session import utcnow
@@ -11,10 +12,12 @@ from worker.drafts_cleanup import cleanup_drafts
 
 
 @pytest.mark.asyncio
-async def test_cleanup_deletes_old_pending_and_keeps_fresh(
+@pytest.mark.parametrize("status", ["pending", "rejected"])
+async def test_cleanup_deletes_unpublished_after_seven_days_and_keeps_fresh(
     session_factory,
     make_channel,
     make_draft,
+    status,
 ):
     async with session_factory() as session:
         channel = await make_channel(
@@ -22,14 +25,29 @@ async def test_cleanup_deletes_old_pending_and_keeps_fresh(
             tg_user_id=940001,
             tg_channel_id=-100940000001,
         )
-        old = await make_draft(session, channel.id, text="old")
-        fresh = await make_draft(session, channel.id, text="fresh")
+        old = await make_draft(
+            session,
+            channel.id,
+            text="old",
+            status=status,
+        )
+        fresh = await make_draft(
+            session,
+            channel.id,
+            text="fresh",
+            status=status,
+        )
         old_id = old.id
         fresh_id = fresh.id
         await session.execute(
             update(m.Draft)
             .where(m.Draft.id == old_id)
-            .values(created_at=utcnow() - timedelta(hours=4))
+            .values(created_at=utcnow() - timedelta(days=8))
+        )
+        await session.execute(
+            update(m.Draft)
+            .where(m.Draft.id == fresh_id)
+            .values(created_at=utcnow() - timedelta(days=6, hours=23))
         )
         await session.commit()
 
@@ -85,6 +103,40 @@ async def test_cleanup_deletes_published_with_publication(
 
 
 @pytest.mark.asyncio
+async def test_cleanup_keeps_published_less_than_one_hour(
+    session_factory,
+    make_channel,
+    make_draft,
+):
+    async with session_factory() as session:
+        channel = await make_channel(
+            session,
+            tg_user_id=940006,
+            tg_channel_id=-100940000006,
+        )
+        draft = await make_draft(
+            session,
+            channel.id,
+            text="recent published",
+            status="published",
+        )
+        draft_id = draft.id
+        await session.execute(
+            update(m.Draft)
+            .where(m.Draft.id == draft_id)
+            .values(decided_at=utcnow() - timedelta(minutes=30))
+        )
+        await session.commit()
+
+        await cleanup_drafts(
+            {"session_factory": session_factory, "bot": None}
+        )
+
+        async with session_factory() as check:
+            assert await check.get(m.Draft, draft_id) is not None
+
+
+@pytest.mark.asyncio
 async def test_cleanup_skips_sending_publication(
     session_factory,
     make_channel,
@@ -102,7 +154,7 @@ async def test_cleanup_skips_sending_publication(
         await session.execute(
             update(m.Draft)
             .where(m.Draft.id == draft_id)
-            .values(created_at=utcnow() - timedelta(hours=4))
+            .values(created_at=utcnow() - timedelta(days=8))
         )
         await session.commit()
 
@@ -115,34 +167,50 @@ async def test_cleanup_skips_sending_publication(
 
 
 @pytest.mark.asyncio
-async def test_cleanup_enforces_pending_limit(
+async def test_cleanup_alerts_operator_above_threshold_without_deleting(
     session_factory,
     make_channel,
     make_draft,
+    monkeypatch,
 ):
     async with session_factory() as session:
         channel = await make_channel(
             session,
             tg_user_id=940004,
             tg_channel_id=-100940000004,
-            drafts_limit=10,
         )
-        first = await make_draft(session, channel.id, text="first")
-        second = await make_draft(session, channel.id, text="second")
-        third = await make_draft(session, channel.id, text="third")
-        first_id, second_id, third_id = first.id, second.id, third.id
+        for index in range(3):
+            await make_draft(
+                session,
+                channel.id,
+                text=f"pending {index}",
+            )
         await session.commit()
-        await repos.save_settings(session, channel.id, drafts_limit=2)
-        await session.commit()
+        channel_id = channel.id
 
-        await cleanup_drafts(
-            {"session_factory": session_factory, "bot": None}
-        )
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        cleanup_module,
+        "PENDING_DRAFTS_ALERT_THRESHOLD",
+        2,
+    )
+    monkeypatch.setattr(cleanup_module, "notify_operator", notify)
+    redis = AsyncMock()
+    redis.set = AsyncMock(side_effect=[True, None])
 
-        async with session_factory() as check:
-            assert await check.get(m.Draft, first_id) is None
-            assert await check.get(m.Draft, second_id) is not None
-            assert await check.get(m.Draft, third_id) is not None
+    ctx = {
+        "session_factory": session_factory,
+        "bot": AsyncMock(),
+        "redis": redis,
+    }
+    await cleanup_drafts(ctx)
+    await cleanup_drafts(ctx)
+
+    notify.assert_awaited_once()
+    assert "3" in notify.await_args.args[1]
+    assert "порог 2" in notify.await_args.args[1]
+    async with session_factory() as check:
+        assert await repos.count_pending_drafts(check, channel_id) == 3
 
 
 @pytest.mark.asyncio
@@ -170,7 +238,7 @@ async def test_cleanup_deletes_preview_messages(
         await session.execute(
             update(m.Draft)
             .where(m.Draft.id == draft_id)
-            .values(created_at=utcnow() - timedelta(hours=4))
+            .values(created_at=utcnow() - timedelta(days=8))
         )
         await session.commit()
 

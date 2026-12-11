@@ -320,7 +320,6 @@ async def test_generation_projects_sources_title_and_links(
         "channel_id": channel_id,
         "generate_interval_sec": 900,
         "generate_batch_size": 1,
-        "drafts_limit": 10,
         "mode": "auto",
         "show_source_links": 1,
     }

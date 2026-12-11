@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from contracts.news import NewsItem
 from db import models as m
 from db.repos import (
-    DraftLimitExceeded,
     bind_channel,
     count_pending_drafts,
     create_draft,
@@ -18,7 +17,6 @@ from db.repos import (
     insert_grouped_news_topics,
     mark_publication_sent,
     pick_fresh_grouped_news,
-    save_settings,
     set_channel_topics,
     upsert_client,
     upsert_news_item,
@@ -172,9 +170,10 @@ async def test_news_dedup(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_draft_limit(session: AsyncSession) -> None:
+async def test_create_draft_does_not_enforce_pending_limit(
+    session: AsyncSession,
+) -> None:
     channel_id = await _create_channel(session)
-    await save_settings(session, channel_id, drafts_limit=2)
 
     first_grouped_news_id = await _create_grouped_news(session, "draft-limit-1")
     second_grouped_news_id = await _create_grouped_news(session, "draft-limit-2")
@@ -186,12 +185,12 @@ async def test_draft_limit(session: AsyncSession) -> None:
     second_draft_id = await create_draft(
         session, channel_id, second_grouped_news_id, "Second draft"
     )
+    third_draft_id = await create_draft(
+        session, channel_id, third_grouped_news_id, "Third draft"
+    )
 
-    assert first_draft_id != second_draft_id
-    assert await count_pending_drafts(session, channel_id) == 2
-
-    with pytest.raises(DraftLimitExceeded):
-        await create_draft(session, channel_id, third_grouped_news_id, "Third draft")
+    assert len({first_draft_id, second_draft_id, third_draft_id}) == 3
+    assert await count_pending_drafts(session, channel_id) == 3
 
 
 @pytest.mark.asyncio

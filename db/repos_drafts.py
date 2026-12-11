@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 import hashlib
 from typing import Any
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import exists, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -10,7 +10,6 @@ from sqlalchemy.orm import aliased
 from db import models as m
 from db.repos_content import mark_group_consumed
 from db.repos_core import (
-    DraftLimitExceeded,
     _owner_member_rank_subquery,
     resolve_timezone_name,
 )
@@ -32,31 +31,6 @@ async def create_draft(
     generation_meta: dict | None = None,
     consumption_kind: str = "draft",
 ) -> int:
-    drafts_limit = await session.scalar(
-        select(m.ChannelSetting.drafts_limit)
-        .where(m.ChannelSetting.channel_id == channel_id)
-        .with_for_update()
-    )
-    if drafts_limit is None:
-        # Serialize inserts for channels without a settings row as well.
-        await session.scalar(
-            select(m.Channel.id)
-            .where(m.Channel.id == channel_id)
-            .with_for_update()
-        )
-        drafts_limit = 50
-
-    pending_count = await session.scalar(
-        select(func.count(m.Draft.id))
-        .where(
-            m.Draft.channel_id == channel_id,
-            m.Draft.status == "pending",
-        )
-        .with_for_update()
-    )
-    if (pending_count or 0) >= drafts_limit:
-        raise DraftLimitExceeded(f"Pending draft limit reached for channel {channel_id}")
-
     normalized_image_urls = list(dict.fromkeys(image_urls or []))
     if image_url and image_url not in normalized_image_urls:
         normalized_image_urls.insert(0, image_url)
@@ -498,7 +472,6 @@ async def get_channel_generation_info(
             m.Channel.id.label("channel_id"),
             m.ChannelSetting.generate_interval_sec,
             m.ChannelSetting.generate_batch_size,
-            m.ChannelSetting.drafts_limit,
             m.ChannelSetting.mode,
             m.ChannelSetting.quiet_enabled,
             m.ChannelSetting.quiet_from,
@@ -542,7 +515,6 @@ async def get_channels_due_for_generation(
             m.Channel.id.label("channel_id"),
             m.ChannelSetting.generate_interval_sec,
             m.ChannelSetting.generate_batch_size,
-            m.ChannelSetting.drafts_limit,
             m.ChannelSetting.mode,
             m.ChannelSetting.quiet_enabled,
             m.ChannelSetting.quiet_from,

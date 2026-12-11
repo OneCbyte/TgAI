@@ -132,7 +132,6 @@ async def test_generate_for_channel_no_grouped_news_skips_llm(
     info = {
         "channel_id": channel_id,
         "generate_interval_sec": 900,
-        "drafts_limit": 10,
         "mode": "manual",
     }
     await generate_for_channel(ctx, info)
@@ -140,16 +139,39 @@ async def test_generate_for_channel_no_grouped_news_skips_llm(
 
 
 @pytest.mark.asyncio
-async def test_generate_for_channel_full_queue_skips_llm(
-    session_factory, make_channel, make_draft, mock_bot
+async def test_generate_for_channel_does_not_skip_due_to_pending_queue(
+    session_factory,
+    make_channel,
+    make_draft,
+    make_grouped_news,
+    mock_bot,
 ):
     llm = AsyncMock()
     llm.chat = AsyncMock(return_value="post")
     async with session_factory() as session:
         channel = await make_channel(
-            session, tg_user_id=820002, tg_channel_id=-100820000002, drafts_limit=1
+            session,
+            tg_user_id=820002,
+            tg_channel_id=-100820000002,
         )
+        await repos.set_channel_topics(session, channel.id, ["russia"])
         await make_draft(session, channel.id, text="already pending")
+        group = await make_grouped_news(
+            session,
+            title="Queue does not block generation",
+        )
+        await repos.insert_grouped_news_source_data(
+            session,
+            grouped_news_id=group.id,
+            news_item_id=None,
+            source_id=await _lenta_source_id(session),
+            source_name="Lenta.ru",
+            title="Source title",
+            body="Source body",
+            url="https://example.test/queue",
+            published_at=None,
+            position=0,
+        )
         await session.commit()
         channel_id = channel.id
 
@@ -162,11 +184,13 @@ async def test_generate_for_channel_full_queue_skips_llm(
     info = {
         "channel_id": channel_id,
         "generate_interval_sec": 900,
-        "drafts_limit": 1,
         "mode": "manual",
     }
     await generate_for_channel(ctx, info)
-    assert llm.chat.call_count == 0
+
+    assert llm.chat.call_count == 1
+    async with session_factory() as session:
+        assert await repos.count_pending_drafts(session, channel_id) == 2
 
 
 @pytest.mark.asyncio
@@ -208,7 +232,6 @@ async def test_generate_for_channel_auto_creates_approved_draft(
         "channel_id": channel_id,
         "generate_interval_sec": 900,
         "generate_batch_size": 5,
-        "drafts_limit": 10,
         "mode": "auto",
         "show_source_links": 1,
     }
@@ -279,7 +302,6 @@ async def test_generate_for_channel_auto_with_bare_url_goes_to_manual_review(
         "channel_id": channel_id,
         "generate_interval_sec": 900,
         "generate_batch_size": 5,
-        "drafts_limit": 10,
         "mode": "auto",
     }
     await generate_for_channel(ctx, info)
@@ -432,7 +454,6 @@ async def test_generate_for_channel_uses_persona_block(
         "channel_id": channel_id,
         "generate_interval_sec": 900,
         "generate_batch_size": 1,
-        "drafts_limit": 10,
         "mode": "auto",
     }
     await generate_for_channel(ctx, info)
@@ -460,7 +481,6 @@ async def test_generate_for_channel_manual_batch_creates_five_drafts(
             session,
             tg_user_id=820004,
             tg_channel_id=-100820000004,
-            drafts_limit=10,
         )
         await repos.set_channel_topics(session, channel.id, ["russia"])
         for index in range(5):
@@ -494,7 +514,6 @@ async def test_generate_for_channel_manual_batch_creates_five_drafts(
         "channel_id": channel_id,
         "generate_interval_sec": 120,
         "generate_batch_size": 5,
-        "drafts_limit": 10,
         "mode": "manual",
     }
     await generate_for_channel(ctx, info)
@@ -532,7 +551,6 @@ async def test_generate_for_channel_ignores_group_without_visible_sources(
     info = {
         "channel_id": channel_id,
         "generate_interval_sec": 900,
-        "drafts_limit": 10,
         "mode": "manual",
     }
     await generate_for_channel(ctx, info)
@@ -549,6 +567,40 @@ async def test_generate_for_channel_ignores_group_without_visible_sources(
 
 
 @pytest.mark.asyncio
+async def test_generate_now_ignores_pending_queue(
+    session_factory,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        repos,
+        "get_channel_generation_info",
+        AsyncMock(return_value={"channel_id": 1}),
+    )
+    monkeypatch.setattr(
+        repos,
+        "count_fresh_grouped_news_for_channel",
+        AsyncMock(return_value=1),
+    )
+    generate = AsyncMock(return_value=1)
+    monkeypatch.setattr(
+        "worker.generation.generate_for_channel",
+        generate,
+    )
+
+    await generate_now(
+        {
+            "session_factory": session_factory,
+            "bot": SimpleNamespace(),
+        },
+        1,
+        None,
+    )
+
+    generate.assert_awaited_once()
+    assert generate.await_args.args[1]["force"] is True
+
+
+@pytest.mark.asyncio
 async def test_generate_now_notifies_when_queue_is_empty(
     session_factory,
     monkeypatch,
@@ -556,16 +608,11 @@ async def test_generate_now_notifies_when_queue_is_empty(
     monkeypatch.setattr(
         repos,
         "get_channel_generation_info",
-        AsyncMock(return_value={"drafts_limit": 50}),
+        AsyncMock(return_value={}),
     )
     monkeypatch.setattr(
         repos,
         "count_fresh_grouped_news_for_channel",
-        AsyncMock(return_value=0),
-    )
-    monkeypatch.setattr(
-        repos,
-        "count_pending_drafts",
         AsyncMock(return_value=0),
     )
     notify = AsyncMock(return_value=True)

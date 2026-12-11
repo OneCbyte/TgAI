@@ -74,7 +74,7 @@ note right : Ручной пост доступен и при сне,\nи в т�
 U -> B : "Сгенерировать сейчас"
 B -> ARQ : generate_now(force=1)
 ARQ -> W : генерация
-note right : force обходит sleep и тихие часы,\nно не отменяет проверки waiting,\npending и drafts_limit.
+note right : force обходит sleep и тихие часы,\nно не отменяет проверку waiting.
 
 == Просроченные группы ==
 ARQ -> W : cleanup_ttl (раз в час)

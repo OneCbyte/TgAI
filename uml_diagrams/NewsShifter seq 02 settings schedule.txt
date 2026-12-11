@@ -59,6 +59,6 @@ B -> DB : save_settings(mode)
 U -> B : "Черновиков за цикл" 1..5
 B -> DB : save_settings(generate_batch_size)
 B --> U : обновлённый экран
-note right : В auto worker всё равно создаёт 1 черновик за цикл.\nВ manual — до batch_size, но не больше свободного места\nв drafts_limit.
+note right : В auto worker всё равно создаёт 1 черновик за цикл.\nВ manual — до batch_size; лимита очереди нет.
 
 @enduml

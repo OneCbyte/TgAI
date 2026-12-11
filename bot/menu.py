@@ -342,7 +342,6 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
             "prompt_selection": None,
             "topics": [],
             "pending": 0,
-            "drafts_limit": 0,
             "waiting": 0,
             "event_queue": 0,
             "channels_count": 0,
@@ -381,9 +380,6 @@ async def load_menu_context(session, user, chat_id: int) -> dict:
         "prompt_selection": selection,
         "topics": topics,
         "pending": pending,
-        "drafts_limit": (
-            settings.drafts_limit if settings is not None else 50
-        ),
         "waiting": event_queue,
         "event_queue": event_queue,
         "channels_count": channels_count,
@@ -410,7 +406,7 @@ def main_menu_text(ctx: dict, user) -> str:
     channel = ctx["channel"]
     if channel is None:
         return (
-            "🎛 <b>Пульт управления</b>\n\n"
+            "📋 <b>Главное меню</b>\n\n"
             f"{format_bullet('Канал', 'нет подключённого канала')}\n\n"
             "<blockquote>🚀 Подключите канал — настроим рубрики, "
             "источники и стиль.</blockquote>"
@@ -418,7 +414,6 @@ def main_menu_text(ctx: dict, user) -> str:
 
     settings = ctx["settings"]
     mode = settings.mode if settings is not None else "manual"
-    drafts = f"{ctx['pending']} из {ctx['drafts_limit']}"
     event_queue = ctx.get("event_queue", ctx.get("waiting", 0))
     paused = bool(ctx.get("sleep_enabled")) or ctx.get("job_status") == "paused"
     if paused:
@@ -434,9 +429,9 @@ def main_menu_text(ctx: dict, user) -> str:
             f"{next_run}"
         )
     return (
-        "🎛 <b>Пульт управления</b>\n\n"
+        "📋 <b>Главное меню</b>\n\n"
         f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '» · ' + mode_label(mode))}\n"
-        f"{format_bullet('Черновиков', drafts)}\n"
+        f"{format_bullet('Черновиков на согласовании', str(ctx['pending']))}\n"
         f"{format_bullet('В очереди событий', str(event_queue))}\n\n"
         f"<blockquote>{generation_status}</blockquote>"
     )
@@ -512,7 +507,6 @@ def detailed_status_text(
     mode = getattr(settings, "mode", None) or "manual"
     style, persona, emotion = _prompt_titles(ctx)
     event_queue = ctx.get("event_queue", ctx.get("waiting", 0))
-    drafts = f"{ctx.get('pending', 0)} из {ctx.get('drafts_limit', 0)}"
     if ctx.get("sleep_enabled"):
         next_run_label = "на паузе"
     else:
@@ -535,7 +529,7 @@ def detailed_status_text(
         "<blockquote>"
         "🔁 <b>Пайплайн и очереди</b>\n"
         f"{format_bullet('В очереди событий', str(event_queue))}\n"
-        f"{format_bullet('Черновики', drafts)}\n"
+        f"{format_bullet('Черновиков на согласовании', str(ctx.get('pending', 0)))}\n"
         f"{format_bullet('Следующая генерация', next_run_label)}\n"
         f"{format_bullet('Последняя группировка', last_grouping_label)}"
         "</blockquote>\n\n"
@@ -574,13 +568,12 @@ def cabinet_text(ctx: dict, user) -> str:
             "участниками и публикациями.</blockquote>"
         )
 
-    drafts = f"{ctx['pending']} из {ctx['drafts_limit']}"
     return (
         "👤 <b>Личный кабинет</b>\n\n"
         f"{format_bullet('Пользователь', html.escape(username))}\n"
         f"{format_bullet('Канал', '«' + html.escape(channel_label(channel)) + '»')}\n"
         f"{format_bullet('Роль', role_label(ctx['role']))}\n"
-        f"{format_bullet('Черновики', drafts)}\n\n"
+        f"{format_bullet('Черновиков на согласовании', str(ctx['pending']))}\n\n"
         f"{format_hint('Подключение нового канала, выбор текущего, участники и уведомления.')}"
     )
 
@@ -621,12 +614,11 @@ def channel_text(ctx: dict) -> str:
     channel = ctx["channel"]
     settings = ctx["settings"]
     mode = settings.mode if settings is not None else "manual"
-    drafts = f"{ctx['pending']} из {ctx['drafts_limit']}"
     return (
         "📝 <b>Канал</b>\n"
         f"{format_hint('«' + html.escape(channel_label(channel)) + '»')}\n\n"
         f"{format_bullet('Режим', mode_label(mode))}\n"
-        f"{format_bullet('Черновики', drafts)}\n"
+        f"{format_bullet('Черновиков на согласовании', str(ctx['pending']))}\n"
         f"{format_bullet('Режим сна', sleep_label(settings))}\n\n"
         f"{_next_run_block(ctx)}\n\n"
         f"{format_hint('Создайте пост вручную или откройте полный статус.')}"
@@ -647,7 +639,7 @@ def main_menu_keyboard(ctx: dict) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = [
         [_button("⚡ Сгенерировать сейчас", MENU_GENERATE_NOW)],
         [
-            _button("✍️ + Создать пост", MENU_CHANNEL_NEW_POST),
+            _button("✍️ Создать пост", MENU_CHANNEL_NEW_POST),
             _button(pause_label(ctx["settings"]), MENU_TOGGLE_PAUSE),
         ],
     ]

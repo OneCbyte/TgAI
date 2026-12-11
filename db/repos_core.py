@@ -22,7 +22,7 @@ CUSTOM_TOPICS_LIMIT = 10
 ROUTING_CANDIDATE_LIMIT = 20
 EVENT_HISTORY_TTL_DAYS = 14
 CONSUMPTION_JOURNAL_TTL_DAYS = 30
-DRAFT_TTL_HOURS = 3
+DRAFT_TTL_HOURS = 7 * 24
 PUBLISHED_DRAFT_TTL_HOURS = 1
 NOTIFICATION_LOG_TTL_DAYS = 5
 IMAGE_CACHE_TTL_DAYS = 7
@@ -39,10 +39,6 @@ class InviteInvalid(Exception):
 
 
 class ChannelAlreadyBound(Exception):
-    pass
-
-
-class DraftLimitExceeded(Exception):
     pass
 
 
@@ -717,7 +713,6 @@ async def save_settings(
     quiet_to: time | None = None,
     show_source_links: int | None = None,
     sleep_enabled: int | None = None,
-    drafts_limit: int | None = None,
     post_length: str | None = None,
     post_length_custom: int | None = None,
     clear_post_length_custom: bool = False,
@@ -738,7 +733,6 @@ async def save_settings(
         "quiet_to": quiet_to,
         "show_source_links": show_source_links,
         "sleep_enabled": sleep_enabled,
-        "drafts_limit": drafts_limit,
         "post_length": post_length,
         "post_length_custom": post_length_custom,
     }

@@ -62,7 +62,6 @@ async def test_generate_for_channel_skips_when_lock_held(session_factory):
     info = {
         "channel_id": 1,
         "generate_interval_sec": 900,
-        "drafts_limit": 10,
         "mode": "manual",
         "quiet_enabled": 0,
     }
@@ -94,7 +93,6 @@ async def test_generate_for_channel_releases_lock(
     info = {
         "channel_id": channel_id,
         "generate_interval_sec": 900,
-        "drafts_limit": 10,
         "mode": "manual",
         "quiet_enabled": 0,
     }

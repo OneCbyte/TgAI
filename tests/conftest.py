@@ -119,7 +119,6 @@ def make_channel(make_client):
         tg_channel_id=-100700000001,
         title="Test channel",
         username="test_channel",
-        drafts_limit=50,
         mode="manual",
     ):
         if owner_client_id is None:
@@ -134,7 +133,6 @@ def make_channel(make_client):
         await save_settings(
             session,
             channel_id,
-            drafts_limit=drafts_limit,
             mode=mode,
         )
         return await session.get(m.Channel, channel_id)

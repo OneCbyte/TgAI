@@ -34,11 +34,9 @@ note right : /status доступен owner и admin;\nнастройки мен
 
 == Ручной запуск генерации ==
 U -> B : "Сгенерировать сейчас"
-B -> DB : resolve_active_channel;\nпроверить waiting > 0 и pending < drafts_limit
+B -> DB : resolve_active_channel;\nпроверить waiting > 0
 alt нечего генерировать
   B --> U : "Нет свежих новостей"
-else очередь заполнена
-  B --> U : "Очередь черновиков заполнена"
 else можно запускать
   B -> R : enqueue generate_now(channel_id, chat_id)
   B --> U : "⚡ Генерация запущена"

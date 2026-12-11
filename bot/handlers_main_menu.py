@@ -292,13 +292,6 @@ async def generate_now(
             show_alert=True,
         )
         return
-    if context["pending"] >= context["drafts_limit"]:
-        await callback.answer(
-            "Очередь черновиков заполнена",
-            show_alert=True,
-        )
-        return
-
     try:
         arq = await get_arq()
         await arq.enqueue_job(

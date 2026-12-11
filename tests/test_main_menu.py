@@ -88,7 +88,6 @@ def _context(role: str, has_channel: bool = True) -> dict:
         "settings": SimpleNamespace(
             mode="manual",
             sleep_enabled=0,
-            drafts_limit=50,
             generate_interval_sec=900,
             generate_batch_size=3,
             quiet_enabled=1,
@@ -107,7 +106,6 @@ def _context(role: str, has_channel: bool = True) -> dict:
             SimpleNamespace(code="world", name_ru="Мир"),
         ],
         "pending": 2,
-        "drafts_limit": 50,
         "waiting": 3,
         "event_queue": 3,
         "channels_count": 2,
@@ -271,6 +269,9 @@ def test_main_menu_next_generation_is_shown_locally():
     text = main_menu_text(context, user)
 
     assert "01.12 в 01:40 (МСК)" in text
+    assert "Черновиков на согласовании" in text
+    assert "2" in text
+    assert "2 из 50" not in text
     assert "В очереди событий" in text
     assert "3" in text
     assert "UTC" not in text
@@ -474,6 +475,8 @@ async def test_status_screen_has_pipeline_and_no_raw_pool_controls(
     keyboard = message.answer.await_args.kwargs["reply_markup"]
     assert "Пайплайн и очереди" in text
     assert "В очереди событий" in text
+    assert "Черновиков на согласовании" in text
+    assert "0 из" not in text
     assert "Последняя группировка" in text
     assert "Сырых новостей" not in text
     assert "Последний сбор" not in text
@@ -611,7 +614,7 @@ async def test_start_shows_main_menu(
     message.answer.assert_awaited_once()
     text = message.answer.await_args.args[0]
     keyboard = message.answer.await_args.kwargs["reply_markup"]
-    assert "Пульт управления" in text
+    assert "Главное меню" in text
     assert "В очереди событий" in text
     assert "<blockquote>" in text
     assert MENU_CONTENT_STYLE in _callbacks(keyboard)

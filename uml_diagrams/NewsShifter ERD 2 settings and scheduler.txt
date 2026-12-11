@@ -22,7 +22,6 @@ entity "channel_settings\nПоведение канала" as settings {
   style_block_id : BIGINT UNSIGNED NULL <<FK prompt_blocks, SET NULL>>
   persona_block_id : BIGINT UNSIGNED NULL <<FK prompt_blocks, SET NULL>>
   emotion_block_id : BIGINT UNSIGNED NULL <<FK prompt_blocks, SET NULL>>
-  * drafts_limit : TINYINT UNSIGNED = 50
   * notify_publications : TINYINT(1) = 1
   * post_length : ENUM('short','medium','long','custom') = 'medium'
   post_length_custom : SMALLINT UNSIGNED NULL

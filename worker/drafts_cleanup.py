@@ -9,9 +9,17 @@ from sqlalchemy import delete, func, select
 from db import models as m
 from db import repos
 from db.session import utcnow
+from notifications import notify_operator
 
 
 logger = logging.getLogger(__name__)
+
+PENDING_DRAFTS_ALERT_THRESHOLD = 200
+PENDING_DRAFTS_ALERT_TTL_SEC = 6 * 60 * 60
+
+
+def _pending_alert_key(channel_id: int) -> str:
+    return f"alert:pending_drafts:{channel_id}"
 
 
 def _sending_publication_exists():
@@ -62,11 +70,12 @@ async def _collect_draft_ids(session) -> list[int]:
     )
     old_ids = list(old.all())
 
-    limit_rows = await session.execute(
-        select(m.ChannelSetting.channel_id, m.ChannelSetting.drafts_limit)
-    )
-    limits = dict(limit_rows.all())
-    pending_rows = await session.execute(
+    combined = list(dict.fromkeys([*published_ids, *old_ids]))
+    return combined[: repos.DRAFTS_CLEANUP_BATCH]
+
+
+async def _collect_pending_counts(session) -> dict[int, int]:
+    rows = await session.execute(
         select(m.Draft.channel_id, func.count(m.Draft.id))
         .where(
             m.Draft.status == "pending",
@@ -74,27 +83,63 @@ async def _collect_draft_ids(session) -> list[int]:
         )
         .group_by(m.Draft.channel_id)
     )
-    excess_ids: list[int] = []
-    for channel_id, pending_count in pending_rows:
-        limit = int(limits.get(channel_id) or 50)
-        excess = int(pending_count or 0) - limit
-        if excess <= 0:
-            continue
-        ids = await session.scalars(
-            select(m.Draft.id)
-            .where(
-                m.Draft.channel_id == channel_id,
-                m.Draft.status == "pending",
-                ~_sending_publication_exists(),
-            )
-            .order_by(m.Draft.created_at.asc(), m.Draft.id.asc())
-        )
-        excess_ids.extend(list(ids.all())[:excess])
+    return {
+        int(channel_id): int(pending_count or 0)
+        for channel_id, pending_count in rows
+    }
 
-    combined = list(
-        dict.fromkeys([*published_ids, *old_ids, *excess_ids])
-    )
-    return combined[: repos.DRAFTS_CLEANUP_BATCH]
+
+async def _alert_pending_overflow(
+    ctx: dict,
+    pending_counts: dict[int, int],
+) -> None:
+    over_limit = [
+        (channel_id, count)
+        for channel_id, count in pending_counts.items()
+        if count > PENDING_DRAFTS_ALERT_THRESHOLD
+    ]
+    if not over_limit:
+        return
+
+    bot = ctx.get("bot")
+    if bot is None:
+        logger.warning(
+            "pending drafts over threshold, but bot is unavailable: %s",
+            over_limit,
+        )
+        return
+
+    redis = ctx.get("redis")
+    for channel_id, count in over_limit:
+        if redis is not None:
+            try:
+                allowed = await redis.set(
+                    _pending_alert_key(channel_id),
+                    "1",
+                    nx=True,
+                    ex=PENDING_DRAFTS_ALERT_TTL_SEC,
+                )
+            except Exception:
+                logger.exception(
+                    "Не удалось поставить cooldown алерта очереди channel=%s",
+                    channel_id,
+                )
+                allowed = True
+            if not allowed:
+                continue
+
+        try:
+            await notify_operator(
+                bot,
+                f"⚠️ Канал {channel_id}: на согласовании {count} черновиков "
+                f"(порог {PENDING_DRAFTS_ALERT_THRESHOLD}). "
+                "Автоматического удаления нет — проверьте очередь.",
+            )
+        except Exception:
+            logger.exception(
+                "Не удалось отправить алерт переполнения очереди channel=%s",
+                channel_id,
+            )
 
 
 async def _delete_previews(bot: Bot | None, previews: list[tuple[int, int]]) -> int:
@@ -140,36 +185,44 @@ async def cleanup_drafts(ctx: dict) -> None:
 
     async with session_factory() as session:
         draft_ids = await _collect_draft_ids(session)
-        if not draft_ids:
-            return
-        previews = list(
-            (
-                await session.execute(
-                    select(m.DraftPreview.chat_id, m.DraftPreview.message_id)
-                    .where(m.DraftPreview.draft_id.in_(draft_ids))
-                )
-            ).all()
-        )
+        previews = []
+        if draft_ids:
+            previews = list(
+                (
+                    await session.execute(
+                        select(
+                            m.DraftPreview.chat_id,
+                            m.DraftPreview.message_id,
+                        )
+                        .where(m.DraftPreview.draft_id.in_(draft_ids))
+                    )
+                ).all()
+            )
 
-    deleted_previews = await _delete_previews(bot, previews)
+    if draft_ids:
+        deleted_previews = await _delete_previews(bot, previews)
+
+        async with session_factory() as session:
+            publications = await session.execute(
+                delete(m.Publication).where(
+                    m.Publication.draft_id.in_(draft_ids),
+                    m.Publication.status != "sending",
+                )
+            )
+            result = await session.execute(
+                delete(m.Draft).where(m.Draft.id.in_(draft_ids))
+            )
+            deleted_drafts = result.rowcount or 0
+            await session.commit()
+
+        logger.info(
+            "Drafts cleanup: drafts=%s previews=%s messages=%s publications=%s",
+            deleted_drafts,
+            len(previews),
+            deleted_previews,
+            publications.rowcount or 0,
+        )
 
     async with session_factory() as session:
-        publications = await session.execute(
-            delete(m.Publication).where(
-                m.Publication.draft_id.in_(draft_ids),
-                m.Publication.status != "sending",
-            )
-        )
-        result = await session.execute(
-            delete(m.Draft).where(m.Draft.id.in_(draft_ids))
-        )
-        deleted_drafts = result.rowcount or 0
-        await session.commit()
-
-    logger.info(
-        "Drafts cleanup: drafts=%s previews=%s messages=%s publications=%s",
-        deleted_drafts,
-        len(previews),
-        deleted_previews,
-        publications.rowcount or 0,
-    )
+        pending_counts = await _collect_pending_counts(session)
+    await _alert_pending_overflow(ctx, pending_counts)
